@@ -27,5 +27,9 @@ fix:
 verify-pty-fuzz:
     cargo test --package cockpit-testing --test pty_fuzz_test -- --nocapture
 
+# Air-gapped, resource-capped container exploration (anti-host-starvation: 2GB RAM, 2 CPUs, 256 PIDs, :ro host mount)
+verify-e2e:
+    ./crates/cockpit-testing/scripts/run_sandboxed_e2e.sh
+
 # Complete verification pipeline (compile check, linter, unit tests, fuzzing)
 verify: check lint test

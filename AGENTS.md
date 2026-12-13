@@ -43,3 +43,15 @@ Before completing a task, the agent must generate verification receipts in `.coc
 * `01_VERIFICATION_REPORT.md` (Assertions and benchmark metrics)
 * `02_terminal_session.cast` (Asciinema v2 playback stream)
 * `03_websocket_trace.jsonl` (Protocol message audit)
+
+---
+
+## 5. Host Safety & Sandbox Resource Caps (Mandatory)
+
+* **Zero Host Shell Execution:** Never spawn unconstrained `/bin/bash` or `/bin/sh` on the host. Local tests use `VirtualPtyHarness` (in-memory duplex streams) or `--pty-backend=mock`.
+* **Air-Gapped Container Exploration (`just verify-e2e`):** Full browser and PTY exploration runs inside a container with the host repository mounted `:ro`.
+* **Anti-Starvation Resource Quotas:** The exploration sandbox MUST enforce strict cgroups limits:
+  * `--memory=2048m --memory-swap=2048m` (Prevents host RAM exhaustion and OOM thrashing).
+  * `--cpus=2.0` (Capped at 2 cores or max 50% CPU allocation so the host remains completely smooth).
+  * `--pids-limit=256` (Eliminates fork bombs and dangling subshells).
+* **Pure XDG Compliance:** Zero proprietary directory variables (`COCKPIT_*_DIR` is strictly forbidden). Sandbox isolation strictly overrides standard `$XDG_*` variables (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`).

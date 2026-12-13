@@ -70,13 +70,28 @@ An automated compile-time test asserts that `crates/cockpit-core` transitively i
 
 ## 3. Layer 3: Autonomous Verification & E2E Exploration Harness
 
-Agents must prove behavioral correctness with concrete receipts before asking for human review.
+Agents must prove behavioral correctness with concrete receipts without risking, corrupting, or starving the host workstation.
 
-### A. Headless Exploration (Playwright & Chrome DevTools Protocol)
+### A. Strict Host Protection & Sandboxing Invariants
+* **Zero Host Shell Execution:** Exploratory tests MUST NOT spawn unconstrained `/bin/bash` or `/bin/sh` processes on the host. Fast local unit tests use `VirtualPtyHarness` (in-memory duplex streams) or `--pty-backend=mock`.
+* **Containerized E2E Verification (`just verify-e2e`):** Full browser and PTY exploration executes inside an air-gapped, containerized sandbox.
+* **Hard Resource Quotas (Anti-Starvation Mandate):**
+  * **Memory Cap:** Hard ceiling of 2048 MB (`--memory=2048m --memory-swap=2048m`). Prevents OOM memory pressure on the host.
+  * **CPU Allocation Quota:** Capped at 2.0 cores (`--cpus=2.0` or max 50% host CPU allocation). Guarantees the host remains smooth and responsive for human work.
+  * **Process Limit:** Capped at 256 PIDs (`--pids-limit=256`). Eliminates runaway fork bombs and dangling subshells.
+* **Filesystem Isolation:** The host repository is mounted strictly Read-Only (`:ro`). The container uses an ephemeral `tmpfs` for temporary workspaces (`:rw,size=512m`).
+* **Strict XDG Base Directory Compliance:** Zero proprietary directory variables (`COCKPIT_*_DIR` is strictly forbidden). Sandbox isolation strictly overrides standard XDG variables:
+  * `XDG_CONFIG_HOME="/tmp/cockpit-sandbox/config"`
+  * `XDG_DATA_HOME="/tmp/cockpit-sandbox/share"`
+  * `XDG_STATE_HOME="/tmp/cockpit-sandbox/state"`
+  * `XDG_CACHE_HOME="/tmp/cockpit-sandbox/cache"`
+  * `XDG_RUNTIME_DIR="/tmp/cockpit-sandbox/run"`
+
+### B. Headless Exploration (Playwright & Chrome DevTools Protocol)
 * **Xterm.js Buffer Interrogation:** Rather than relying on accessibility trees (which cannot read `<canvas>` terminal text), the harness interacts with `@xterm/addon-serialize` and directly inspects cell memory (`buffer.active.getLine(y).getCell(x)`) to assert ANSI escape styling, colors, and prompt output.
 * **Semantic UI Distillation:** DOM buttons, tabs, and layout splits are interacted with via synthetic CDP input dispatch (`Input.dispatchKeyEvent`, `Input.dispatchMouseEvent`).
 
-### B. In-Memory Virtual PTY Fuzzing (`proptest`)
+### C. In-Memory Virtual PTY Fuzzing (`proptest`)
 * State machines (PTY streams, OCC buffer edits, Ingress toggles) are tested using `proptest` across 5,000+ random inputs per run.
 * A dedicated fuzzer blasts alternating `Resize` and `Data` chunks through an in-memory `tokio::io::duplex` stream to mathematically prove zero lock contention or UTF-8 slicing corruption.
 
@@ -84,7 +99,7 @@ Agents must prove behavioral correctness with concrete receipts before asking fo
 
 ## 4. Layer 4: Multi-Modal Proof Artifacts
 
-Every completed task must produce verifiable receipts stored in `.pilotix/proofs/<task-name>/`:
+Every completed task must produce verifiable receipts stored in `.cockpit/proofs/<task-name>/`:
 1. `01_VERIFICATION_REPORT.md`: Quantitative execution metrics and assertion logs.
 2. `02_terminal_session.cast`: Replayable Asciinema v2 terminal recording.
 3. `03_websocket_trace.jsonl`: Frame-by-frame protocol inspection log.
