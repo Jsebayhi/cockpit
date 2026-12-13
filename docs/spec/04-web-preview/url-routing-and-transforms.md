@@ -35,10 +35,16 @@ The preview routing engine SHALL classify incoming preview targets into one of t
 *   If the target string begins with `./` or `../`, the engine SHALL resolve the path against the active workspace root. The engine SHALL classify the result as a `FilesystemTarget`.
 *   If the target string contains no scheme and exists on the filesystem, the engine SHALL classify it as a `FilesystemTarget`.
 
-### 3.2 Path Canonicalization
+### 3.2 Path Canonicalization & Hierarchical Routing
 *   For a `FilesystemTarget`, the engine SHALL resolve symbolic links using `std::fs::canonicalize`.
 *   The engine SHALL verify that the canonical path resides within the authorized workspace boundaries.
 *   If the path escapes the workspace root, the engine MUST return HTTP status `403 Forbidden`.
+*   The daemon SHALL expose verified filesystem targets under the hierarchical path structure:
+    ```
+    /_cockpit/preview/workspace/<workspace_id>/<relative_path>
+    ```
+    *   Example: Target `workspace/src/index.html` serves from `/_cockpit/preview/workspace/ws-1/src/index.html`.
+    *   This hierarchical structure preserves native browser relative URI resolution for child scripts and stylesheets.
 
 ---
 
@@ -71,10 +77,12 @@ When loading external productivity documents, the preview manager SHALL transfor
 
 The host daemon SHALL route traffic to local development servers through an authenticated reverse proxy.
 
-### 5.1 Loopback Detection
+### 5.1 Loopback Detection & Port Blacklist
 The engine SHALL inspect the destination host and port of every `WebTarget`.
 *   A target matches loopback routing if the host equals `localhost`, `127.0.0.1`, or `[::1]`.
 *   The target port MUST fall within the range `1024` through `65535`.
+*   **Port Blacklist (SSRF Defense):** The engine MUST reject any target whose port matches active Cockpit daemon listeners (for example: port 4040, 8765, 8766, or any port configured in `cockpit.toml`).
+*   If a request targets a blacklisted port, the engine MUST return HTTP status `403 Forbidden` with error code `ERR_LOOPBACK_TARGET_BLOCKED`.
 
 ### 5.2 Proxy Route Path Structure
 The daemon SHALL expose local development servers under the following deterministic path:
@@ -91,13 +99,15 @@ The proxy gateway SHALL rewrite request headers before forwarding packets to the
 *   **`X-Forwarded-For`:** The proxy SHALL append the client IP address.
 *   **`Origin`:** The proxy SHALL rewrite `Origin` to `http://localhost:<port>`.
 
-### 5.4 Response Header Rewriting
+### 5.4 Response Header Rewriting & Frame-Busting Defense
 The proxy gateway SHALL rewrite response headers before returning packets to the client:
 *   **`Location`:** If the server returns a redirect matching `http://localhost:<port>/<dest>`, the proxy SHALL rewrite the header to `/_cockpit/proxy/<port>/<dest>`.
 *   **`Set-Cookie`:** The proxy SHALL rewrite cookie paths:
     *   Original: `Path=/`
     *   Rewritten: `Path=/_cockpit/proxy/<port>/`
 *   **`Access-Control-Allow-Origin`:** The proxy SHALL replace the header with the Cockpit client origin.
+*   **`X-Frame-Options` Stripping:** The proxy gateway MUST strip incoming `X-Frame-Options` headers (for example: `DENY` or `SAMEORIGIN` emitted by Django, Rails, or Spring Boot) to permit rendering inside the preview iframe.
+*   **`Content-Security-Policy: frame-ancestors` Sanitization:** The proxy gateway MUST strip or sanitize any incoming `frame-ancestors` directive from the development server's CSP headers to prevent browser frame-busting.
 
 ### 5.5 WebSocket and HMR Forwarding
 *   When a client sends an `Upgrade: websocket` header, the proxy SHALL establish a tunnel.

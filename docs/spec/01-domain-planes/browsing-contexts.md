@@ -22,8 +22,8 @@ A user MAY define global Browsing Contexts (e.g., "Personal", "Work"). The user 
 
 ### BrowsingContext Object
 *   **id** (string): A unique UUID for the context.
-*   **name** (string): A human-readable label for the context (e.g., "Project X Default", "Work Identity").
-*   **storage_path** (string): The absolute path to the local directory holding the partition data (cookies, IndexedDB, etc.).
+*   **name** (string): A human-readable label for the context (for example: "Project X Default" or "Work Identity").
+*   **storage_path** (string): The absolute path to the local directory holding partition data (cookies, storage, cache). Follows XDG standard: `~/.config/cockpit/browsing_contexts/{id}/`.
 *   **is_global** (boolean): True if the context can be shared across multiple workspaces.
 
 ### JSON Example
@@ -31,7 +31,7 @@ A user MAY define global Browsing Contexts (e.g., "Personal", "Work"). The user 
 {
   "id": "browse-98765",
   "name": "E-Commerce Project Dev",
-  "storage_path": "/home/user/.cockpit/browsing_data/browse-98765",
+  "storage_path": "/home/user/.config/cockpit/browsing_contexts/browse-98765",
   "is_global": false
 }
 ```

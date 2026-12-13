@@ -24,7 +24,7 @@ This directory contains the canonical functional and behavioral specifications f
 ### Terminal Engine Specifications (`02-terminal-engine/`)
 *   **[PTY Allocation & Lifecycle](02-terminal-engine/pty-allocation-and-lifecycle.md):** POSIX master and slave PTY allocation. RAII file descriptor cleanup, child process supervision, and signal dispatching.
 *   **[Streaming Protocol](02-terminal-engine/streaming-protocol.md):** Binary WebSocket framing (`[channel_id, seq, payload]`). Zero-copy byte slicing, backpressure flow control, and 1MB sliding fast-forward ring buffer scrollback.
-*   **[Geometry & Multiplexing](02-terminal-engine/geometry-and-multiplexing.md):** Multi-device terminal geometry decoupling. Virtual window multiplexing and complete isolation between desktop (e.g. 160x48) and mobile (e.g. 42x28) viewport resize events.
+*   **[Geometry & Multiplexing](02-terminal-engine/geometry-and-multiplexing.md):** Multi-device terminal geometry decoupling. Virtual window multiplexing and complete isolation between desktop (for example: 160x48) and mobile (for example: 42x28) viewport resize events.
 
 ### Editor & Buffer Specifications (`03-editor-and-buffers/`)
 *   **[Monaco Integration](03-editor-and-buffers/monaco-integration.md):** Monaco editor container hierarchy and lifecycle. Tab management (`editor`, `preview`, `terminal`, `drawing`), binary split-pane layouts, and multi-cursor tracking.
@@ -32,7 +32,7 @@ This directory contains the canonical functional and behavioral specifications f
 
 ### In-Studio Web Preview Specifications (`04-web-preview/`)
 *   **[URL Routing & Transforms](04-web-preview/url-routing-and-transforms.md):** Target classification separating filesystem paths from web URLs. Automated transforms for Google Workspace assets (`/preview`, `/embed`) and local dev server reverse-proxy tunneling.
-*   **[Sandbox & Security Boundaries](04-web-preview/sandbox-and-security.md):** Strict iframe sandboxing permissions (`allow-scripts`, `allow-popups-to-escape-sandbox`, `allow-storage-access-by-user-activation`). Raw file serving with opaque origin CSP (`Content-Security-Policy: sandbox allow-scripts ...`) protecting Cockpit administrative APIs and WebSockets.
+*   **[Sandbox & Security Boundaries](04-web-preview/sandbox-and-security.md):** Strict iframe sandboxing permissions (`allow-scripts`, `allow-popups`, `allow-storage-access-by-user-activation`). Raw file serving with opaque origin CSP (`Content-Security-Policy: sandbox allow-scripts ...`) protecting Cockpit administrative APIs and WebSockets.
 
 ### Network Ingress Specifications (`05-network-ingress/`)
 *   **[Multi-Socket Listeners](05-network-ingress/multi-socket-listeners.md):** Zero-VPN-dependency multi-socket TCP binding (Loopback `127.0.0.1`, Tailscale CGNAT `100.64.0.0/10`, Home LAN `0.0.0.0`). Live runtime UI toggling with zero daemon restarts.
@@ -48,4 +48,4 @@ This directory contains the canonical functional and behavioral specifications f
 
 *   **Status:** Reserved / Architecture Brainstorming Gate Required.
 *   **Definition:** Cockpit natively supports a `drawing` tab kind alongside `editor`, `preview`, and `terminal` tabs within Navigation Contexts and split layouts.
-*   **Implementation Mandate:** Prior to implementing the drawing canvas (e.g. evaluating Excalidraw, tldraw, or an offline SVG/canvas engine), a dedicated architectural brainstorming session SHALL be conducted to determine state persistence, vector data schemas, and touch/stylus latency optimizations.
+*   **Implementation Mandate:** Prior to implementing the drawing canvas (for example: evaluating Excalidraw, tldraw, or an offline SVG/canvas engine), a dedicated architectural brainstorming session SHALL be conducted to determine state persistence, vector data schemas, and touch/stylus latency optimizations.

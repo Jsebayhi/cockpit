@@ -32,8 +32,8 @@ The host application SHALL embed all preview content inside a strictly sandboxed
 The client application MUST configure the `sandbox` attribute of the preview iframe with exact tokens:
 ```html
 <iframe
-  src="/_cockpit/preview/render?path=index.html"
-  sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation allow-forms allow-modals"
+  src="/_cockpit/preview/workspace/ws-1/index.html"
+  sandbox="allow-scripts allow-popups allow-storage-access-by-user-activation allow-forms allow-modals"
   csp="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:;"
   loading="lazy"
   referrerpolicy="no-referrer"
@@ -45,12 +45,11 @@ The client application MUST configure the `sandbox` attribute of the preview ifr
 *   **`allow-forms`:** Enables submission of interactive HTML forms.
 *   **`allow-modals`:** Enables `window.alert`, `window.confirm`, and `window.prompt`.
 *   **`allow-popups`:** Enables opening links targeted to `_blank`.
-*   **`allow-popups-to-escape-sandbox`:** Allows opened popup windows to inherit clean security contexts. This flag enables identity authentication popups to function correctly.
 *   **`allow-storage-access-by-user-activation`:** Allows child documents to request first-party storage access via the Storage Access API.
 
 ### 3.3 Prohibited Sandbox Capabilities
-*   The `sandbox` attribute MUST NOT include `allow-same-origin`.
-*   Combining `allow-scripts` with `allow-same-origin` creates a fatal vulnerability. That combination would allow child scripts to remove the sandbox attribute.
+*   The `sandbox` attribute MUST NOT include `allow-same-origin`. Combining `allow-scripts` with `allow-same-origin` creates a fatal vulnerability.
+*   The `sandbox` attribute MUST NOT include `allow-popups-to-escape-sandbox`. That flag allows child popups to drop the sandbox and inherit host credentials.
 *   The `sandbox` attribute MUST NOT include `allow-top-navigation`.
 *   The `sandbox` attribute MUST NOT include `allow-top-navigation-by-user-activation`.
 *   Child iframes MUST NOT hijack parent window navigation.
@@ -89,22 +88,30 @@ The server exposes two distinct URL hierarchies:
 *   **Preview Hierarchy (`/_cockpit/preview/*` and `/_cockpit/proxy/*`):** Delivers rendered user assets and proxied ports.
 
 ### 5.2 Authentication and Header Injection Defense
-*   All administrative endpoints REQUIRE a cryptographically signed Bearer token:
-    *   `Authorization: Bearer <session_token>`
-*   The browser sandbox blocks child iframes from reading parent storage.
-*   Child iframes cannot obtain the Bearer token.
-*   Child iframes cannot attach the required `Authorization` header to automated requests.
+*   All administrative endpoints REQUIRE authentication via one of two mutually approved methods:
+    1.  `Authorization: Bearer <session_token>` header (for CLI tools, desktop shell IPC, and automated scripts).
+    2.  `cockpit_session` cookie accompanied by `X-Cockpit-CSRF: <csrf_token>` header (for browser web and mobile clients).
+*   The browser sandbox blocks child iframes from reading parent storage or parent cookies.
+*   Child iframes cannot obtain the Bearer token or CSRF token.
+*   Child iframes cannot attach valid authentication headers to automated requests.
 
 ### 5.3 CORS and Origin Validation Rules
 *   The server MUST reject Cross-Origin Resource Sharing (CORS) preflight requests from `Origin: null`.
 *   The server MUST NOT emit `Access-Control-Allow-Origin: *` on any administrative endpoint.
 *   The server MUST NOT emit `Access-Control-Allow-Credentials: true` when `Origin: null`.
+*   The server exposes a dedicated endpoint to acquire CSRF tokens:
+    *   `GET /_cockpit/api/auth/csrf`
+    *   **Secure Context Response (Mode A):** Emits cookie: `Set-Cookie: cockpit_csrf_token=<token>; Path=/; Secure; SameSite=Strict; HttpOnly=false`.
+    *   **Plain-HTTP Context Response (Mode B):** Emits cookie: `Set-Cookie: cockpit_csrf_token=<token>; Path=/; SameSite=Lax; HttpOnly=false` (omitting the `Secure` flag per RFC 6265bis to prevent plain-HTTP browser rejection).
+    *   Response body emits payload: `{"csrf_token": "<token>", "expires_in": 86400}`
 *   Every mutating administrative request (`POST`, `PUT`, `DELETE`, `PATCH`) MUST supply a valid CSRF token header:
     *   `X-Cockpit-CSRF: <csrf_token>`
+*   The server MUST validate the `X-Cockpit-CSRF` header against the cookie value using constant-time comparison.
 *   If the CSRF header is missing or invalid, the server MUST return HTTP status `403 Forbidden`.
 
 ### 5.4 WebSocket Hijacking Defense
-*   The daemon exposes the terminal PTY and buffer synchronization over WebSockets at `/api/v1/ws`.
+*   The daemon exposes the terminal PTY over WebSockets at `/api/v1/terminal/ws`.
+*   The daemon exposes buffer synchronization over WebSockets at `/api/v1/buffers/ws`.
 *   During the WebSocket handshake, the server inspects the `Origin` header.
 *   If the `Origin` header is `null`, the server MUST abort the handshake with HTTP status `403 Forbidden`.
 *   If the `Origin` header differs from the configured Cockpit host, the server MUST abort the handshake.
@@ -121,7 +128,7 @@ Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-mo
 X-Content-Type-Options: nosniff
 X-Frame-Options: SAMEORIGIN
 Referrer-Policy: no-referrer
-Cross-Origin-Resource-Policy: same-origin
+Cross-Origin-Resource-Policy: cross-origin
 Cache-Control: no-cache, no-store, must-revalidate
 ```
 
@@ -181,7 +188,6 @@ export const DEFAULT_PREVIEW_SECURITY_CONFIG: PreviewSecurityConfig = {
   iframeSandbox: [
     "allow-scripts",
     "allow-popups",
-    "allow-popups-to-escape-sandbox",
     "allow-storage-access-by-user-activation",
     "allow-forms",
     "allow-modals"

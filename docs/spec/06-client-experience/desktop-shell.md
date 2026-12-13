@@ -107,16 +107,16 @@ The desktop shell SHALL isolate application storage from other web contexts.
 
 ---
 
-## 6. Supported Tab Kinds
+## 6. Supported Tab Kinds & Navigation Mapping
 
-The desktop shell coordinates the top-level tab switching matrix.
-The shell supports the following core tab kinds:
+The desktop shell coordinates the top-level window switching matrix.
+The shell views map deterministically to the core `NavigationContext` tab kinds:
 
-*   **`files` Tab:** Displays the workspace file tree, git status, and file operations.
-*   **`code` Tab:** Displays Monaco editor buffers, syntax highlighting, and LSP diagnostics.
-*   **`terminal` Tab:** Displays interactive terminal multiplexer grids and PTY sessions.
-*   **`web` Tab:** Displays live web application previews and transformed documents.
-*   **`drawing` Tab:** Reserved for freehand sketching and diagramming scratchpads.
+*   **`files` View:** Displays the workspace file tree drawer.
+*   **`code` View (Maps to `editor` Tab):** Displays Monaco editor buffers, syntax highlighting, and LSP diagnostics.
+*   **`terminal` View (Maps to `terminal` Tab):** Displays interactive terminal multiplexer grids and PTY sessions.
+*   **`web` View (Maps to `preview` Tab):** Displays live web application previews and transformed documents.
+*   **`drawing` View (Maps to `drawing` Tab):** Reserved for freehand sketching and diagramming scratchpads.
     *   **Planning Requirement:** The team MUST brainstorm and specify the exact drawing engine once implementation reaches this phase.
     *   **Scope Gate:** No drawing canvas code shall be merged until completing the dedicated architectural brainstorm.
 
@@ -168,7 +168,9 @@ The shell supports the following core tab kinds:
 
 ### 7.3 TypeScript Interfaces
 ```typescript
-export type TabKind = 'files' | 'code' | 'terminal' | 'web' | 'drawing';
+export type ShellViewKind = 'files' | 'code' | 'terminal' | 'web' | 'drawing';
+
+export type NavigationTabKind = 'editor' | 'terminal' | 'preview' | 'drawing' | 'files';
 
 export type ShortcutAction = 
   | 'close_tab' 

@@ -33,12 +33,14 @@ Execution Sessions MUST persist across client disconnects. The system SHALL use 
 *   **environment** (object): Key-value pairs of environment variables.
 *   **created_at** (string): ISO 8601 timestamp of creation.
 *   **exited_at** (string, optional): ISO 8601 timestamp of termination.
+*   **exit_code** (integer, optional): Process exit code (0 for success, non-zero for error).
+*   **exit_signal** (string, optional): Terminating signal name (for example: `"SIGKILL"`, `"SIGTERM"`).
 
 ### JSON Example
 ```json
 {
   "id": "sess-a1b2c3d4",
-  "state": "RUNNING",
+  "state": "TERMINATED",
   "pid": 10452,
   "working_directory": "/home/user/project",
   "command": ["npm", "run", "dev"],
@@ -46,6 +48,9 @@ Execution Sessions MUST persist across client disconnects. The system SHALL use 
     "NODE_ENV": "development",
     "PORT": "3000"
   },
-  "created_at": "2026-12-01T10:00:00Z"
+  "created_at": "2026-12-01T10:00:00Z",
+  "exited_at": "2026-12-01T10:30:00Z",
+  "exit_code": 0,
+  "exit_signal": null
 }
 ```

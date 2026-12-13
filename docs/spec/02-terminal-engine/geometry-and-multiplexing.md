@@ -1,54 +1,77 @@
 # Geometry and Multiplexing
 
-## Purpose
-This document specifies how terminal geometries are managed across different client form factors and how a single Execution Session supports multiple viewing windows.
+## 1. Purpose
+This document specifies how terminal geometries are managed across different client form factors and how a single Execution Session supports concurrent multi-device viewing without terminal distortion.
 
-## Core Concepts
-A single Execution Session MUST support concurrent viewing from multiple clients (e.g., a desktop window and a mobile device). The system SHALL decouple the physical PTY geometry from the logical client view geometry.
+## 2. Core Concepts
+A single Execution Session MUST support concurrent viewing from multiple clients (for example: a primary desktop workstation and a nomadic mobile phone). The system SHALL decouple the physical PTY geometry from logical client viewport geometries.
 
-## Multiplexed Windows
-When multiple clients connect to the same Execution Session, they form a multiplexed view. The daemon MUST broadcast all PTY output to all connected and subscribed clients. Input from any client MUST be forwarded to the PTY master device.
+## 3. Multiplexed Viewing Model
+When multiple clients attach to the same Execution Session:
+*   The daemon MUST broadcast all PTY output frames to all connected and subscribed clients.
+*   Input keystrokes from any attached client MUST be forwarded to the PTY master device.
+*   The daemon maintains an active client registry tracking client types and requested viewports.
 
-## Geometry Decoupling
-The PTY device requires a single active geometry (rows and columns). If clients have different screen sizes, the system MUST enforce a geometry policy.
+---
 
-### Smallest-Fit Policy
-The daemon SHOULD implement a smallest-fit policy. The active PTY geometry MUST be set to the minimum rows and minimum columns across all currently connected clients. This ensures that no client receives output that exceeds its viewable area.
+## 4. Geometry Decoupling & Authoritative Viewport Policy
 
-## SIGWINCH Isolation
-The daemon MUST intercept and manage all resize events. The daemon SHALL update the underlying PTY geometry via the `TIOCSWINSZ` ioctl. This action causes the OS to send a `SIGWINCH` signal to the child process.
+The system SHALL NOT apply a naive smallest-fit policy that crushes large displays.
 
-The system MUST isolate mobile client rotations or resizes from disrupting the desktop experience unnecessarily. The daemon MAY throttle resize events if clients change geometry rapidly.
+### 4.1 Authoritative Desktop Viewport
+*   The primary connected desktop client SHALL act as the Authoritative Geometry Controller.
+*   The daemon applies the desktop client's row and column dimensions directly to the physical PTY device using the `TIOCSWINSZ` ioctl.
+*   The operating system kernel dispatches `SIGWINCH` to the child process only when the authoritative viewport changes.
 
-## Data Schema
+### 4.2 Mobile Virtual Windowing & 2D Touch Panning
+*   Secondary satellite clients (for example: mobile phones with 42x28 displays) SHALL NOT resize the physical PTY.
+*   The mobile client emulates a virtual viewing window into the larger authoritative terminal grid (for example: 160x48).
+*   The mobile client provides smooth 2D touch panning, allowing the developer to scroll around the active terminal grid without disrupting the running command.
+*   Opening or closing the mobile soft keyboard SHALL NOT transmit physical resize events to the PTY. This completely eliminates `SIGWINCH` storm corruption.
 
-### GeometryState Object
-*   **session_id** (string): The UUID of the Execution Session.
-*   **active_pty_columns** (integer): The current column count applied to the PTY.
-*   **active_pty_rows** (integer): The current row count applied to the PTY.
-*   **connected_clients** (array of ClientGeometry Objects): The list of connected views.
+### 4.3 Client Authority Handoff
+*   If no desktop client is connected, the newest active mobile client becomes the authoritative controller.
+*   When a desktop client connects, it automatically reclaims authoritative geometry control.
 
-### ClientGeometry Object
-*   **client_id** (string): A unique UUID for the connected client view.
-*   **requested_columns** (integer): The column capacity of this specific client.
-*   **requested_rows** (integer): The row capacity of this specific client.
+---
 
-### JSON Example
+## 5. Data Schema
+
+### 5.1 GeometryState Schema
+*   **session_id** (string): UUID of the Execution Session.
+*   **active_pty_columns** (integer): Active column count applied to the kernel PTY.
+*   **active_pty_rows** (integer): Active row count applied to the kernel PTY.
+*   **authoritative_client_id** (integer): Identifier of the active authoritative client.
+*   **connected_clients** (array of ClientGeometry Objects): All attached viewports.
+
+### 5.2 ClientGeometry Schema
+*   **client_id** (integer, unsigned 32-bit): Unique numeric identifier for the client connection.
+*   **client_type** (string, enum: `"desktop"`, `"mobile"`, `"tablet"`, `"web"`).
+*   **requested_columns** (integer): Column capacity of this client.
+*   **requested_rows** (integer): Row capacity of this client.
+*   **is_authoritative** (boolean): True if this client dictates the physical PTY geometry.
+
+### 5.3 JSON Example
 ```json
 {
-  "session_id": "sess-a1b2c3d4",
-  "active_pty_columns": 80,
-  "active_pty_rows": 24,
+  "session_id": "sess-01HN8XZQ4M9R2K8T7V1B5P0D3E",
+  "active_pty_columns": 160,
+  "active_pty_rows": 48,
+  "authoritative_client_id": 1,
   "connected_clients": [
     {
-      "client_id": "client-desktop",
-      "requested_columns": 120,
-      "requested_rows": 40
+      "client_id": 1,
+      "client_type": "desktop",
+      "requested_columns": 160,
+      "requested_rows": 48,
+      "is_authoritative": true
     },
     {
-      "client_id": "client-mobile",
-      "requested_columns": 80,
-      "requested_rows": 24
+      "client_id": 2,
+      "client_type": "mobile",
+      "requested_columns": 42,
+      "requested_rows": 28,
+      "is_authoritative": false
     }
   ]
 }

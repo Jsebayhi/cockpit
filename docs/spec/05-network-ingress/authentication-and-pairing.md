@@ -69,7 +69,8 @@ The daemon SHALL prevent unauthorized local network access through a server-side
 *   The daemon generates the PIN using a CSPRNG (`000000` through `999999`).
 *   The daemon displays the PIN on the host desktop window and CLI console.
 *   The PIN SHALL expire 300 seconds (5 minutes) after creation.
-*   The daemon SHALL support exactly one active pairing PIN at any given time.
+*   The daemon SHALL support up to ten (10) concurrent active pairing sessions keyed by `pairing_id`.
+*   The daemon SHALL enforce rate limiting on `POST /_cockpit/api/auth/pairing/request` (maximum 5 requests per minute per IP address) returning `429 Too Many Requests` on violation.
 
 ### 4.2 Brute-Force Protection and Lockout Rules
 *   The daemon SHALL track failed verification attempts per client IP address.
@@ -95,6 +96,7 @@ The protocol uses an authenticated Diffie-Hellman key agreement followed by visu
 5.  Both parties compute a HKDF-SHA256 expansion: `SAS_BYTES = HKDF(K, salt="cockpit-sas-v1", info="sas-display")`.
 6.  Both parties derive a 4-word mnemonic from `SAS_BYTES` using the standard PGP word list.
 7.  Both parties format the 4 words as a hyphenated string (for example: `falcon-river-timber-beacon`).
+8.  Both parties SHALL derive the SAS string locally and independently. The daemon SHALL NEVER transmit the SAS string over the network in plaintext HTTP response payloads.
 
 ### 5.2 Visual Confirmation Gate
 *   The host desktop UI displays the derived SAS string prominently.
@@ -181,7 +183,7 @@ The protocol uses an authenticated Diffie-Hellman key agreement followed by visu
 ```json
 {
   "status": "pin_verified",
-  "sas": "falcon-river-timber-beacon",
+  "pairing_id": "pair_01HN8XZQ4M9R2K8T7V1B5P0D3E",
   "host_approval_pending": true
 }
 ```

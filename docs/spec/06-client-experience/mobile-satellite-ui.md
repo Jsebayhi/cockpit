@@ -72,6 +72,12 @@ The mobile UI SHALL provide persistent navigation at the bottom of the display.
 *   The layout MUST apply bottom padding via `env(safe-area-inset-bottom, 0px)`.
 *   The navigation bar z-index SHALL equal `1000`.
 *   Each tab item SHALL provide a touch target of at least 48 pixels by 48 pixels.
+*   The navigation bar SHALL present exactly five (5) items in order:
+    1.  `[Files]` (Folder icon): Displays file tree.
+    2.  `[Code]` (Code brackets icon): Displays active editor buffer.
+    3.  `[Terminal]` (Console prompt icon): Displays interactive PTY shell.
+    4.  `[Web]` (Globe icon): Displays web preview.
+    5.  `[Drawing]` (Stylus / canvas icon): Reserved for sketching, subject to the dedicated architecture gate.
 
 ### 4.2 Tab Status Indicators
 *   The navigation bar SHALL display an active indicator on the selected tab icon.

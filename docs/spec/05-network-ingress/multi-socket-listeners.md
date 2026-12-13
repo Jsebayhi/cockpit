@@ -65,10 +65,11 @@ Active terminal sessions, editor buffers, and web previews MUST continue operati
 ### 4.1 Listener Activation Sequence
 1.  The client transmits a socket activation request over the authenticated loopback or admin channel.
 2.  The listener manager inspects host network interfaces to verify target IP availability.
-3.  The listener manager instantiates a non-blocking TCP socket (`SO_REUSEADDR` and `SO_REUSEPORT` enabled).
-4.  The listener manager binds the socket to the requested IP and port.
-5.  The listener manager attaches the new socket to the async Tokio HTTP runtime.
-6.  The listener manager broadcasts the updated listener state to all connected clients.
+3.  If the listener is currently in the `draining` state, the manager SHALL reject the activation request until draining finishes.
+4.  The listener manager instantiates a non-blocking TCP socket (`SO_REUSEADDR` enabled, `SO_REUSEPORT` strictly prohibited to prevent port hijacking).
+5.  The listener manager binds the socket to the requested IP and port.
+6.  The listener manager attaches the new socket to the async Tokio HTTP runtime.
+7.  The listener manager broadcasts the updated listener state to all connected clients.
 
 ### 4.2 Listener Deactivation and Drain Sequence
 1.  The client transmits a socket deactivation request for a target listener ID.
@@ -146,6 +147,7 @@ The daemon SHALL dynamically discover available network interfaces on the host s
 *   **Headers:**
     *   `Content-Type: application/json`
     *   `Authorization: Bearer <token>`
+    *   `X-Cockpit-CSRF: <csrf_token>`
 *   **Request Schema:**
 
 ```json

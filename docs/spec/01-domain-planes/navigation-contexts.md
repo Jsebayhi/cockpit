@@ -14,12 +14,13 @@ A split container MUST define a direction.
 *   **HORIZONTAL**: Child nodes arrange from left to right.
 *   **VERTICAL**: Child nodes arrange from top to bottom.
 
-## Tab Types
-Leaf nodes represent viewable content. The system SHALL support the following tab types:
-*   **EDITOR**: A text editing interface for files.
-*   **TERMINAL**: A view attached to an Execution Session.
-*   **PREVIEW**: A rendered view of web content or markdown.
-*   **DRAWING**: A canvas for freehand drawing or diagramming. The exact implementation details and features of this tab type MUST be brainstormed in a future phase.
+## Tab Kinds
+Leaf nodes represent viewable content. The system SHALL support the following canonical lowercase tab kinds:
+*   **`editor`:** A text editing interface for files.
+*   **`terminal`:** A view attached to an Execution Session.
+*   **`preview`:** A rendered view of web content or markdown.
+*   **`drawing`:** A canvas for freehand drawing or diagramming (`resource_uri: "drawing://workspace/<id>"`). The exact implementation details and features of this tab type MUST be brainstormed in a dedicated future architecture milestone.
+*   **`files`:** An explorer drawer viewing the workspace file tree.
 
 ## Auto-binding and Snapshots
 The system MUST save the Navigation Context automatically on every state change. The system SHALL allow users to save named snapshots of a Navigation Context for later restoration.
@@ -35,15 +36,15 @@ The system MUST save the Navigation Context automatically on every state change.
 ### SplitNode Object
 *   **type** (string): MUST be "split".
 *   **id** (string): A unique UUID for the node.
-*   **orientation** (string): "HORIZONTAL" or "VERTICAL".
+*   **orientation** (string): "horizontal" or "vertical".
 *   **children** (array of SplitNode | LeafNode): The nested layout elements.
 *   **sizes** (array of integers): The percentage width or height of each child.
 
 ### LeafNode Object
 *   **type** (string): MUST be "leaf".
 *   **id** (string): A unique UUID for the node.
-*   **tab_type** (string): "EDITOR", "TERMINAL", "PREVIEW", or "DRAWING".
-*   **resource_uri** (string): The path to the file or the ID of the Execution Session.
+*   **tab_type** (string): "editor", "terminal", "preview", "drawing", or "files".
+*   **resource_uri** (string): The path to the file (`file://...`), session URI (`session://...`), or drawing URI (`drawing://...`).
 
 ### JSON Example
 ```json
@@ -54,18 +55,18 @@ The system MUST save the Navigation Context automatically on every state change.
   "root_node": {
     "type": "split",
     "id": "split-1",
-    "orientation": "HORIZONTAL",
+    "orientation": "horizontal",
     "children": [
       {
         "type": "leaf",
         "id": "leaf-1",
-        "tab_type": "EDITOR",
+        "tab_type": "editor",
         "resource_uri": "file:///home/user/project/src/main.ts"
       },
       {
         "type": "leaf",
         "id": "leaf-2",
-        "tab_type": "TERMINAL",
+        "tab_type": "terminal",
         "resource_uri": "session://sess-a1b2c3d4"
       }
     ],
