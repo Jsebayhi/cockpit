@@ -9,7 +9,7 @@ Setup the new standalone **Cockpit vNext** repository to be 100% **Agent-Native*
 
 ## Task Roadmap
 - [ ] [Task 01: Cargo Workspace Scaffold & Weaponized Clippy Guardrails](todo/01-agent-native-workspace-and-clippy-guardrails.md)
-- [ ] [Task 02: High-Speed Linkers, Makefile Verbs & Cargo Nextest](todo/02-sub-second-fast-loop-and-cargo-nextest.md)
+- [ ] [Task 02: High-Speed Linkers, Justfile Verbs & Cargo Nextest](todo/02-sub-second-fast-loop-and-cargo-nextest.md)
 - [ ] [Task 03: Pure Core Architecture Boundary Assertion Test](todo/03-pure-core-architecture-boundary-assertion.md)
 - [ ] [Task 04: Headless Xterm Memory & Virtual PTY Exploration Harness](todo/04-headless-xterm-verification-harness.md)
 

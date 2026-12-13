@@ -59,12 +59,12 @@ The following lints are configured as hard compile errors (`-D warnings`):
 *Note on Arithmetic:* `clippy::arithmetic_side_effects` is kept as a `warn` (not hard deny) to prevent agents from resorting to silent data-clamping (`saturating_*`) workarounds. Buffer math uses explicit checked arithmetic (`checked_add`, `checked_sub`) with domain error bubbling (`BufferError::Overflow`).
 
 ### C. Architecture Boundary Assertion Test
-An automated compile-time test asserts that `crates/pilotix-core` transitively imports **zero** network (`tokio`, `hyper`, `axum`) and **zero** POSIX PTY crates. The domain core is 100% pure algebraic state.
+An automated compile-time test asserts that `crates/cockpit-core` transitively imports **zero** network (`tokio`, `hyper`, `axum`) and **zero** POSIX PTY crates. The domain core is 100% pure algebraic state.
 
 ### D. Sub-Second Feedback Loops (< 1.5 Seconds)
 * Development builds use the `mold` (Linux) or `lld` (macOS) high-speed linkers.
 * Tests run via `cargo nextest` with process-level isolation and fail-fast execution.
-* Target: `make check` executes in under 400ms; `make test` executes in under 1.5s.
+* Target: `just check` executes in under 400ms; `just test` executes in under 1.5s.
 
 ---
 

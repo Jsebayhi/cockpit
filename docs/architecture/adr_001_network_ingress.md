@@ -40,9 +40,9 @@ While ingress transport is external, exposing Cockpit to non-loopback networks (
   * **Bearer Token / Setup Passkey:** Configured via `COCKPIT_AUTH_TOKEN` or auto-generated on first launch into `~/.config/cockpit/auth.token`.
   * **Session Cookie:** Logging in once sets an `HttpOnly`, `SameSite=Lax` session cookie.
 
-### 2. Adaptive Web Preview Routing (LAN vs. Wildcard DNS)
-* **On Tailscale/DNS Meshes:** Cockpit detects wildcard availability and uses Subdomain Routing (`port-3000.my-host.tailnet.ts.net`).
-* **On Home LAN / Plain IP (`192.168.1.X`):** Wildcard subdomains do not exist. Cockpit automatically falls back to its built-in **Service Worker URL Rewriter** (`preview-sw.js`), ensuring root-relative assets (`/_next/static/...`) route cleanly without requiring local DNS servers.
+### 2. Reverse Proxy Port Routing
+* **Deterministic Reverse Proxy (`/_cockpit/proxy/<port>/<path>`):** Cockpit routes traffic to local development servers through an authenticated reverse proxy gateway with bidirectional header rewriting (Host, Origin, Location, Set-Cookie).
+* **Frame-Busting & Asset Resolution:** The reverse proxy strips `X-Frame-Options` and `frame-ancestors` from proxied development servers, allowing seamless rendering inside the sandboxed preview iframe without custom DNS or service workers.
 
 ### 3. Network Interface Isolation & Office Stealth Mode
 To prevent coworkers on a corporate office Wi-Fi / Ethernet subnet from scanning or reaching Cockpit, Cockpit must support strict **Interface & IP Binding Modes**:

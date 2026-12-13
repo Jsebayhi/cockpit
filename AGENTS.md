@@ -7,12 +7,12 @@ Refer to `docs/standards/agent_native_engineering_standard.md` for complete arch
 
 ## 1. Core Operating Commands (Sub-Second Feedback)
 
-All development tasks must be executed via standard `make` verbs:
-* `make check` — Fast compile check across all crates (< 400ms target).
-* `make test` — Fast process-isolated unit test runner via `cargo nextest` (< 1.5s target).
-* `make lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`).
-* `make fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
-* `make verify` — Complete verification pipeline: unit tests, architecture boundaries, and PTY fuzzing.
+All development tasks must be executed via standard `just` verbs (configured in `Justfile`):
+* `just check` — Fast compile check across all crates (< 400ms target).
+* `just test` — Fast process-isolated unit test runner via `cargo nextest` (< 1.5s target).
+* `just lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`).
+* `just fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
+* `just verify` — Complete verification pipeline: unit tests, architecture boundaries, and PTY fuzzing.
 
 ---
 
