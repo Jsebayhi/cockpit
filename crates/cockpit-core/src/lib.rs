@@ -33,6 +33,33 @@ pub struct ClientId(pub Uuid);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub Uuid);
 
+/// Unique identifier for a reusable Session Profile preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProfileId(pub Uuid);
+
+impl ProfileId {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for ProfileId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Reusable session launch preset (command + optional env vars).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionProfile {
+    pub id: ProfileId,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
 impl WorkspaceId {
     #[must_use]
     pub fn new() -> Self {
@@ -500,6 +527,8 @@ struct RawCockpitState {
     workspaces: Vec<Workspace>,
     sessions: Vec<SessionMetadata>,
     registry: SessionRegistry,
+    #[serde(default)]
+    profiles: Vec<SessionProfile>,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -510,6 +539,8 @@ pub struct CockpitState {
     workspaces: Vec<Workspace>,
     sessions: Vec<SessionMetadata>,
     registry: SessionRegistry,
+    #[serde(default)]
+    profiles: Vec<SessionProfile>,
 }
 
 impl Default for CockpitState {
@@ -549,6 +580,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             workspaces: raw.workspaces,
             sessions: raw.sessions,
             registry: raw.registry,
+            profiles: raw.profiles,
         })
     }
 }
@@ -561,7 +593,25 @@ impl CockpitState {
             workspaces: Vec::new(),
             sessions: Vec::new(),
             registry: SessionRegistry::new(),
+            profiles: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn profiles(&self) -> &[SessionProfile] {
+        &self.profiles
+    }
+
+    pub fn add_profile(&mut self, profile: SessionProfile) {
+        self.profiles.push(profile);
+    }
+
+    pub fn remove_profile(&mut self, id: ProfileId) -> bool {
+        let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        self.profiles.remove(pos);
+        true
     }
 
     #[must_use]

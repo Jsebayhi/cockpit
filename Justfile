@@ -93,3 +93,7 @@ dev-clean: dev-down
 # Atomic hot-redeploy via systemd --user with KillMode=process and automatic healthz rollback
 deploy:
     ./scripts/deploy.sh
+
+# Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
+explore python="python3": release
+    {{python}} scripts/explore.py

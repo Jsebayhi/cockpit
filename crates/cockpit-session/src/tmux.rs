@@ -130,6 +130,13 @@ impl SessionRuntime for TmuxSessionRuntime {
             .arg("-e")
             .arg("TERM=xterm-256color");
 
+        for (k, v) in &config.env {
+            let trimmed_k = k.trim();
+            if !trimmed_k.is_empty() && !trimmed_k.starts_with("COCKPIT_") {
+                cmd.arg("-e").arg(format!("{trimmed_k}={v}"));
+            }
+        }
+
         for arg in &config.command {
             cmd.arg(arg);
         }

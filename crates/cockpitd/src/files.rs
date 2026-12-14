@@ -1,10 +1,12 @@
 //! Canonical path-contained workspace file tree and read-only file viewer.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use thiserror::Error;
+use uuid::Uuid;
 
 const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for mobile/web viewing
 const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".cargo-cache"];
@@ -19,6 +21,13 @@ pub enum FileApiError {
 
     #[error("file '{0}' exceeds maximum viewable size (2 MiB)")]
     FileTooLarge(String),
+
+    #[error("ETag conflict on '{path}' (file changed on disk)")]
+    Conflict {
+        path: String,
+        current_etag: String,
+        current_content: String,
+    },
 
     #[error("filesystem I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -149,5 +158,54 @@ pub fn read_file_view(
         size_bytes: meta.len(),
         is_binary,
         content,
+    })
+}
+
+/// Atomically writes `content` to `workspace_root/rel_path` strictly if `expected_etag` matches.
+pub fn write_file_atomic(
+    workspace_root: &Path,
+    rel_path: &str,
+    expected_etag: &str,
+    content: &str,
+) -> Result<FileViewResponse, FileApiError> {
+    let target = resolve_contained_path(workspace_root, rel_path)?;
+    let existing_bytes = fs::read(&target)?;
+    let current_etag = blake3::hash(&existing_bytes).to_hex().to_string();
+    if current_etag != expected_etag {
+        return Err(FileApiError::Conflict {
+            path: rel_path.trim_start_matches('/').to_owned(),
+            current_etag,
+            current_content: String::from_utf8_lossy(&existing_bytes).into_owned(),
+        });
+    }
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| FileApiError::PathTraversal(rel_path.to_owned()))?;
+    let tmp_path = parent.join(format!(".cockpit-tmp-{}", Uuid::new_v4().simple()));
+    let new_bytes = content.as_bytes();
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(new_bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(FileApiError::Io(err));
+    }
+    if let Err(err) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(FileApiError::Io(err));
+    }
+
+    let new_etag = blake3::hash(new_bytes).to_hex().to_string();
+    Ok(FileViewResponse {
+        path: rel_path.trim_start_matches('/').to_owned(),
+        etag: new_etag,
+        size_bytes: new_bytes.len() as u64,
+        is_binary: false,
+        content: content.to_owned(),
     })
 }

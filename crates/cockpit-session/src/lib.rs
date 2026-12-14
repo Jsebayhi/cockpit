@@ -4,6 +4,7 @@ pub mod pty_attach;
 pub mod state_store;
 pub mod tmux;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use cockpit_core::{SessionId, ViewportGeometry};
@@ -20,6 +21,7 @@ pub struct SessionLaunchConfig {
     pub workspace_dir: PathBuf,
     pub command: Vec<String>,
     pub geometry: ViewportGeometry,
+    pub env: HashMap<String, String>,
 }
 
 /// Live session telemetry reported by the backing runtime.

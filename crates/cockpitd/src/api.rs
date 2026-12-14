@@ -1,6 +1,6 @@
 //! REST and WebSocket API handlers for `cockpitd`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,15 +10,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cockpit_core::{
-    ClientId, NavigationContext, SessionId, SessionMetadata, Tab, TabId, TabKind, ViewportGeometry,
-    ViewportLease, Workspace, WorkspaceId,
+    ClientId, NavigationContext, ProfileId, SessionId, SessionMetadata, SessionProfile, Tab, TabId,
+    TabKind, ViewportGeometry, ViewportLease, Workspace, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::files::{list_directory, read_file_view, FileApiError};
+use crate::files::{list_directory, read_file_view, write_file_atomic, FileApiError};
 use crate::state::AppState;
 
 /// Structured JSON API error response.
@@ -63,6 +63,7 @@ impl From<FileApiError> for ApiError {
             FileApiError::PathTraversal(_) => StatusCode::FORBIDDEN,
             FileApiError::NotFound(_) => StatusCode::NOT_FOUND,
             FileApiError::FileTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            FileApiError::Conflict { .. } => StatusCode::CONFLICT,
             FileApiError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, err.to_string())
@@ -112,6 +113,7 @@ pub struct StateSnapshotResponse {
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
+    pub profiles: Vec<SessionProfile>,
 }
 
 pub async fn get_state(
@@ -138,6 +140,7 @@ pub async fn get_state(
         .map_err(|_| ApiError::internal("state lock poisoned"))?;
 
     let workspaces = guard.workspaces().to_vec();
+    let profiles = guard.profiles().to_vec();
     let active_session = guard.registry().active_session();
     let sessions = guard
         .sessions()
@@ -153,6 +156,7 @@ pub async fn get_state(
         workspaces,
         sessions,
         active_session,
+        profiles,
     }))
 }
 
@@ -198,6 +202,8 @@ pub struct CreateSessionRequest {
     pub workspace_id: Uuid,
     pub name: String,
     pub command: Option<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -246,6 +252,7 @@ pub async fn create_session(
             workspace_dir,
             command: command_parts,
             geometry,
+            env: req.env,
         })
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     }
@@ -524,6 +531,93 @@ pub async fn get_workspace_file(
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
     let view = read_file_view(&root, &rel)?;
     Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+pub struct SaveFileRequest {
+    pub path: String,
+    pub etag: String,
+    pub content: String,
+}
+
+pub async fn save_workspace_file(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Json(req): Json<SaveFileRequest>,
+) -> Result<Json<crate::files::FileViewResponse>, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let root = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws = guard
+            .find_workspace(WorkspaceId(raw_ws_id))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+        std::path::PathBuf::from(ws.root_path())
+    };
+
+    let updated = write_file_atomic(&root, &req.path, &req.etag, &req.content)?;
+    Ok(Json(updated))
+}
+
+#[derive(Deserialize)]
+pub struct CreateProfileRequest {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+}
+
+pub async fn create_profile(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<CreateProfileRequest>,
+) -> Result<(StatusCode, Json<SessionProfile>), ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+    let trimmed = req.name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "profile name must not be empty",
+        ));
+    }
+    let profile = SessionProfile {
+        id: ProfileId::new(),
+        name: trimmed.to_owned(),
+        command: req.command.trim().to_owned(),
+        env: req.env,
+    };
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard.add_profile(profile.clone());
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok((StatusCode::CREATED, Json(profile)))
+}
+
+pub async fn delete_profile(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    if !guard.remove_profile(ProfileId(raw_id)) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+    }
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

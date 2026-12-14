@@ -53,6 +53,7 @@ fn viewport_lease_enforces_single_writer_and_coordinates_with_runtime(
         workspace_dir: PathBuf::from("/tmp"),
         command: vec!["agy".to_owned()],
         geometry: desktop_geom,
+        env: std::collections::HashMap::new(),
     })?;
     let mut lease = ViewportLease::new(desktop_geom);
 

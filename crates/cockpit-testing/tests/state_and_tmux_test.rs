@@ -144,6 +144,7 @@ fn private_tmux_session_and_open_files_survive_daemon_restart(
             workspace_dir: workspace_dir.clone(),
             command: vec!["sleep".to_owned(), "30".to_owned()],
             geometry: ViewportGeometry::new(120, 40)?,
+            env: std::collections::HashMap::new(),
         })?;
         store.save(&state)?;
 

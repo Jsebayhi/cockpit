@@ -8,6 +8,7 @@ Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed
 
 * **Corrections as Code (Zero Chat-Only Promises):** NEVER respond to a user correction or operational rule with a conversational promise alone. ALWAYS immediately encode it into a mechanical check (test, Clippy/deny gate, script assertion) and/or `AGENTS.md` before replying.
 * **Agent-Owned Deployment & Hot-Redeploy:** The human often directs work from a phone. Never ask the user to manually run build, launch, or deploy commands on the host. Once a stable slice passes `just verify`, the agent MUST execute `just deploy` (atomic swap, `systemd --user` `KillMode=process`, `/healthz` probe with automatic rollback) and report the live URL/status.
+* **Mandatory Visual Exploration Before UI Deploy:** NEVER deploy or declare a UI change done without first running hermetic Playwright exploration (`scripts/explore.py` / `just explore`) and **visually inspecting both desktop and mobile screenshots** yourself to catch layout, clipping, or UX defects before the human ever sees them.
 
 ---
 
