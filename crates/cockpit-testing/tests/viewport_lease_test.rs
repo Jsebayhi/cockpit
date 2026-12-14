@@ -54,6 +54,7 @@ fn viewport_lease_enforces_single_writer_and_coordinates_with_runtime(
         command: vec!["agy".to_owned()],
         geometry: desktop_geom,
         env: std::collections::HashMap::new(),
+        mouse_mode: true,
     })?;
     let mut lease = ViewportLease::new(desktop_geom);
 

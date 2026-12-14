@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -116,23 +116,54 @@ pub struct StateSnapshotResponse {
     pub profiles: Vec<SessionProfile>,
 }
 
+fn reap_exited_sessions(app: &AppState, live_names: &HashSet<String>) {
+    let dead_ids: Vec<SessionId> = {
+        let Ok(guard) = app.state.lock() else {
+            return;
+        };
+        guard
+            .sessions()
+            .iter()
+            .filter(|meta| !live_names.contains(&meta.tmux_target))
+            .map(|meta| meta.id)
+            .collect()
+    };
+    if dead_ids.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = app.state.lock() {
+        for sid in &dead_ids {
+            let _ = guard.remove_session(*sid);
+        }
+        let _ = app.store.save(&guard);
+    }
+    if let Ok(mut leases) = app.leases.lock() {
+        for sid in &dead_ids {
+            leases.remove(sid);
+        }
+    }
+}
+
 pub async fn get_state(
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
 ) -> Result<Json<StateSnapshotResponse>, ApiError> {
     check_tailscale_auth(&headers, &app)?;
 
-    let live_names: HashSet<String> = {
+    let live_names_result: Option<HashSet<String>> = {
         let rt = app
             .runtime
             .lock()
             .map_err(|_| ApiError::internal("runtime lock poisoned"))?;
         rt.list_live_sessions()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| s.tmux_name)
-            .collect()
+            .ok()
+            .map(|list| list.into_iter().map(|s| s.tmux_name).collect())
     };
+
+    if let Some(live_names) = &live_names_result {
+        reap_exited_sessions(&app, live_names);
+    }
+    let live_names = live_names_result.unwrap_or_default();
 
     let guard = app
         .state
@@ -157,6 +188,97 @@ pub async fn get_state(
         sessions,
         active_session,
         profiles,
+    }))
+}
+
+#[derive(Serialize)]
+pub struct HostDirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_git_repo: bool,
+}
+
+#[derive(Serialize)]
+pub struct BrowseDirsResponse {
+    pub current: String,
+    pub parent: Option<String>,
+    pub directories: Vec<HostDirEntry>,
+    pub shortcuts: Vec<HostDirEntry>,
+}
+
+pub async fn browse_host_dirs(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Query(query): Query<PathQuery>,
+) -> Result<Json<BrowseDirsResponse>, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/"));
+
+    let requested = query
+        .path
+        .filter(|p| !p.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.clone());
+
+    let canonical = std::fs::canonicalize(&requested)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid directory: {e}")))?;
+
+    if !canonical.is_dir() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "path is not a directory",
+        ));
+    }
+
+    let parent = canonical.parent().map(|p| p.display().to_string());
+    let mut directories = Vec::new();
+    let read_dir = std::fs::read_dir(&canonical)
+        .map_err(|e| ApiError::new(StatusCode::FORBIDDEN, format!("cannot read directory: {e}")))?;
+
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let is_git_repo = path.join(".git").exists();
+        directories.push(HostDirEntry {
+            name,
+            path: path.display().to_string(),
+            is_git_repo,
+        });
+    }
+    directories.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let mut shortcuts = Vec::new();
+    if home.is_dir() {
+        shortcuts.push(HostDirEntry {
+            name: "Home".to_owned(),
+            path: home.display().to_string(),
+            is_git_repo: false,
+        });
+    }
+    if let Ok(guard) = app.state.lock() {
+        for ws in guard.workspaces() {
+            shortcuts.push(HostDirEntry {
+                name: ws.name().to_owned(),
+                path: ws.root_path().to_owned(),
+                is_git_repo: Path::new(ws.root_path()).join(".git").exists(),
+            });
+        }
+    }
+
+    Ok(Json(BrowseDirsResponse {
+        current: canonical.display().to_string(),
+        parent,
+        directories,
+        shortcuts,
     }))
 }
 
@@ -197,13 +319,71 @@ pub async fn create_workspace(
     Ok((StatusCode::CREATED, Json(ws)))
 }
 
+pub async fn delete_workspace(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+    let ws_id = WorkspaceId(raw_id);
+
+    let session_ids: Vec<SessionId> = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        guard
+            .sessions()
+            .iter()
+            .filter(|s| s.workspace_id == ws_id)
+            .map(|s| s.id)
+            .collect()
+    };
+
+    if !session_ids.is_empty() {
+        let mut rt = app
+            .runtime
+            .lock()
+            .map_err(|_| ApiError::internal("runtime lock poisoned"))?;
+        for sid in &session_ids {
+            let _ = rt.terminate_session(*sid);
+        }
+    }
+
+    {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        guard
+            .remove_workspace(ws_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+    }
+
+    if let Ok(mut leases) = app.leases.lock() {
+        for sid in &session_ids {
+            leases.remove(sid);
+        }
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 pub struct CreateSessionRequest {
     pub workspace_id: Uuid,
     pub name: String,
     pub command: Option<String>,
     #[serde(default)]
+    pub args: Vec<String>,
+    pub label: Option<String>,
+    pub working_dir: Option<String>,
+    #[serde(default)]
     pub env: HashMap<String, String>,
+    pub mouse_mode: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -220,7 +400,7 @@ pub async fn create_session(
     check_tailscale_auth(&headers, &app)?;
 
     let workspace_id = WorkspaceId(req.workspace_id);
-    let workspace_dir = {
+    let workspace_root = {
         let guard = app
             .state
             .lock()
@@ -231,14 +411,36 @@ pub async fn create_session(
         std::path::PathBuf::from(ws.root_path())
     };
 
-    let command_str = req.command.unwrap_or_default().trim().to_owned();
-    let command_parts: Vec<String> = command_str.split_whitespace().map(str::to_owned).collect();
-    let display_cmd = if command_str.is_empty() {
-        "shell".to_owned()
-    } else {
-        command_str
+    let workspace_dir = match req.working_dir.as_deref().map(str::trim) {
+        Some(custom) if !custom.is_empty() => {
+            let p = std::path::PathBuf::from(custom);
+            if !p.is_dir() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("working directory '{}' does not exist", p.display()),
+                ));
+            }
+            p
+        }
+        _ => workspace_root,
     };
 
+    let command_str = req.command.unwrap_or_default().trim().to_owned();
+    let mut command_parts: Vec<String> =
+        command_str.split_whitespace().map(str::to_owned).collect();
+    for arg in &req.args {
+        let trimmed = arg.trim();
+        if !trimmed.is_empty() {
+            command_parts.push(trimmed.to_owned());
+        }
+    }
+    let display_cmd = if command_parts.is_empty() {
+        "shell".to_owned()
+    } else {
+        command_parts.join(" ")
+    };
+
+    let mouse_mode = req.mouse_mode.unwrap_or(true);
     let session_id = SessionId::new();
     let geometry = AppState::default_geometry().map_err(|e| ApiError::internal(e.to_string()))?;
 
@@ -253,6 +455,7 @@ pub async fn create_session(
             command: command_parts,
             geometry,
             env: req.env,
+            mouse_mode,
         })
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     }
@@ -265,6 +468,9 @@ pub async fn create_session(
         guard
             .register_session(session_id, workspace_id, req.name, display_cmd)
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        guard
+            .set_session_options(session_id, req.label, mouse_mode)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
         app.store
             .save(&guard)
             .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -439,6 +645,61 @@ pub async fn close_tab(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn focus_tab(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath((raw_session_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let session_id = SessionId(raw_session_id);
+    let tab_id = TabId(raw_tab_id);
+
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard
+        .registry_mut()
+        .context_mut(session_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
+        .focus_tab(tab_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct UpdateNavigationRequest {
+    pub expanded_dirs: Vec<String>,
+}
+
+pub async fn update_navigation(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_session_id): AxumPath<Uuid>,
+    Json(req): Json<UpdateNavigationRequest>,
+) -> Result<StatusCode, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let session_id = SessionId(raw_session_id);
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard
+        .registry_mut()
+        .context_mut(session_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
+        .set_expanded_dirs(req.expanded_dirs);
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 pub struct SessionInputRequest {
     pub text: Option<String>,
@@ -564,19 +825,19 @@ pub async fn save_workspace_file(
 }
 
 #[derive(Deserialize)]
-pub struct CreateProfileRequest {
+pub struct ProfilePayloadRequest {
     pub name: String,
+    pub icon: Option<String>,
     pub command: String,
     #[serde(default)]
+    pub args: Vec<String>,
+    pub default_dir: Option<String>,
+    #[serde(default)]
     pub env: HashMap<String, String>,
+    pub mouse_mode: Option<bool>,
 }
 
-pub async fn create_profile(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    Json(req): Json<CreateProfileRequest>,
-) -> Result<(StatusCode, Json<SessionProfile>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
     let trimmed = req.name.trim();
     if trimmed.is_empty() {
         return Err(ApiError::new(
@@ -584,12 +845,40 @@ pub async fn create_profile(
             "profile name must not be empty",
         ));
     }
-    let profile = SessionProfile {
-        id: ProfileId::new(),
+    let icon = req
+        .icon
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "⚡".to_owned());
+    let default_dir = req
+        .default_dir
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let args = req
+        .args
+        .into_iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    Ok(SessionProfile {
+        id,
         name: trimmed.to_owned(),
+        icon,
         command: req.command.trim().to_owned(),
+        args,
+        default_dir,
         env: req.env,
-    };
+        mouse_mode: req.mouse_mode.unwrap_or(true),
+    })
+}
+
+pub async fn create_profile(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<ProfilePayloadRequest>,
+) -> Result<(StatusCode, Json<SessionProfile>), ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+    let profile = build_profile(ProfileId::new(), req)?;
     let mut guard = app
         .state
         .lock()
@@ -599,6 +888,27 @@ pub async fn create_profile(
         .save(&guard)
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok((StatusCode::CREATED, Json(profile)))
+}
+
+pub async fn update_profile(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<ProfilePayloadRequest>,
+) -> Result<Json<SessionProfile>, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+    let profile = build_profile(ProfileId(raw_id), req)?;
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    if !guard.update_profile(profile.clone()) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+    }
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(profile))
 }
 
 pub async fn delete_profile(
@@ -666,6 +976,17 @@ async fn handle_session_ws(
     let mut pty = match attached {
         Ok(pty) => pty,
         Err(err) => {
+            let still_alive = is_session_alive_in_tmux(&app, session_id);
+            if !still_alive {
+                reap_single_session(&app, session_id);
+                let _ = sender
+                    .send(Message::Close(Some(CloseFrame {
+                        code: 4000,
+                        reason: "session_exited".into(),
+                    })))
+                    .await;
+                return;
+            }
             let _ = sender
                 .send(Message::Text(
                     format!("\r\n[cockpit: failed to attach tmux session: {err}]\r\n").into(),
@@ -706,10 +1027,12 @@ async fn handle_session_ws(
         lease.claim(client_id);
     }
 
+    let mut pty_eof = false;
     loop {
         tokio::select! {
             chunk = rx.recv() => {
                 let Some(bytes) = chunk else {
+                    pty_eof = true;
                     break;
                 };
                 if sender.send(Message::Binary(bytes.into())).await.is_err() {
@@ -760,4 +1083,39 @@ async fn handle_session_ws(
     }
     drop(pty);
     reader_task.abort();
+
+    if pty_eof {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if !is_session_alive_in_tmux(&app, session_id) {
+            reap_single_session(&app, session_id);
+            let _ = sender
+                .send(Message::Close(Some(CloseFrame {
+                    code: 4000,
+                    reason: "session_exited".into(),
+                })))
+                .await;
+            let _ = sender.close().await;
+        }
+    }
+}
+
+fn is_session_alive_in_tmux(app: &AppState, session_id: SessionId) -> bool {
+    let target = session_id.tmux_name();
+    let Ok(rt) = app.runtime.lock() else {
+        return true;
+    };
+    match rt.list_live_sessions() {
+        Ok(list) => list.iter().any(|s| s.tmux_name == target),
+        Err(_) => true,
+    }
+}
+
+fn reap_single_session(app: &AppState, session_id: SessionId) {
+    if let Ok(mut guard) = app.state.lock() {
+        let _ = guard.remove_session(session_id);
+        let _ = app.store.save(&guard);
+    }
+    if let Ok(mut leases) = app.leases.lock() {
+        leases.remove(&session_id);
+    }
 }

@@ -87,7 +87,16 @@ def main() -> int:
             page.click("#ws-modal button:has-text('Add Workspace')")
             page.wait_for_timeout(600)
 
-            # 2. Expand nested folder in file tree & open README.md in Monaco
+            # 2. Open Session Launch Wizard & capture screenshot
+            page.click("header button:has-text('+ New Session')")
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(OUT_DIR / "01_desktop_wizard.png"))
+
+            # Launch Bash Shell session from wizard
+            page.click("#sess-modal button:has-text('Launch Session')")
+            page.wait_for_timeout(1500)
+
+            # 3. Expand nested folder in file tree & open README.md inside session NavigationContext
             crates_row = page.locator("#file-tree .tree-node", has_text="crates")
             if crates_row.count() > 0:
                 crates_row.first.click()
@@ -96,15 +105,6 @@ def main() -> int:
             readme_row = page.locator("#file-tree .tree-node", has_text="README.md")
             readme_row.first.click()
             page.wait_for_timeout(1200)
-
-            # 3. Open Session Launch Wizard & capture screenshot
-            page.click("header button:has-text('+ New Session')")
-            page.wait_for_timeout(400)
-            page.screenshot(path=str(OUT_DIR / "01_desktop_wizard.png"))
-
-            # Launch Bash Shell session from wizard
-            page.click("#sess-modal button:has-text('Launch Session')")
-            page.wait_for_timeout(1800)
             page.screenshot(path=str(OUT_DIR / "02_desktop_studio.png"))
 
             # 4. Toggle Markdown Preview & capture screenshot

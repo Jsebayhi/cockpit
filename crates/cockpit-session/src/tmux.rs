@@ -84,6 +84,7 @@ impl TmuxSessionRuntime {
         let options: &[(&str, &str)] = &[
             ("prefix", "None"),
             ("status", "off"),
+            ("detach-on-destroy", "on"),
             ("mouse", "on"),
             ("extended-keys", "on"),
             ("allow-passthrough", "on"),
@@ -150,7 +151,22 @@ impl SessionRuntime for TmuxSessionRuntime {
             ));
         }
 
-        self.apply_server_options()
+        self.apply_server_options()?;
+        let mouse_val = if config.mouse_mode { "on" } else { "off" };
+        let mouse_out = self
+            .base_cmd()
+            .args(["set-option", "-t", &target, "mouse", mouse_val])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("tmux set-option mouse failed: {err}"))
+            })?;
+        if !mouse_out.status.success() {
+            return Err(SessionRuntimeError::Backend(format!(
+                "tmux set-option -t {target} mouse {mouse_val} failed: {}",
+                String::from_utf8_lossy(&mouse_out.stderr).trim()
+            )));
+        }
+        Ok(())
     }
 
     fn resize_session(

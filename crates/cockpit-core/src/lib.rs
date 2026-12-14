@@ -50,14 +50,30 @@ impl Default for ProfileId {
     }
 }
 
-/// Reusable session launch preset (command + optional env vars).
+fn default_profile_icon() -> String {
+    "⚡".to_owned()
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
     pub id: ProfileId,
     pub name: String,
+    #[serde(default = "default_profile_icon")]
+    pub icon: String,
     pub command: String,
     #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub default_dir: Option<String>,
+    #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub mouse_mode: bool,
 }
 
 impl WorkspaceId {
@@ -260,9 +276,13 @@ pub struct SessionMetadata {
     pub id: SessionId,
     pub workspace_id: WorkspaceId,
     pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
     pub command: String,
     pub tmux_target: String,
     pub attention: AttentionState,
+    #[serde(default = "default_true")]
+    pub mouse_mode: bool,
 }
 
 /// Unified tab kinds hosted inside a session-bound Navigation Context.
@@ -301,6 +321,8 @@ struct RawNavigationContext {
     workspace_id: WorkspaceId,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
+    #[serde(default)]
+    expanded_dirs: Vec<String>,
 }
 
 /// Session-bound UI layout state preserved across session switches.
@@ -315,6 +337,8 @@ pub struct NavigationContext {
     workspace_id: WorkspaceId,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
+    #[serde(default)]
+    expanded_dirs: Vec<String>,
 }
 
 impl TryFrom<RawNavigationContext> for NavigationContext {
@@ -337,6 +361,7 @@ impl TryFrom<RawNavigationContext> for NavigationContext {
             workspace_id: raw.workspace_id,
             tabs: raw.tabs,
             active_tab: raw.active_tab,
+            expanded_dirs: raw.expanded_dirs,
         })
     }
 }
@@ -349,7 +374,17 @@ impl NavigationContext {
             workspace_id,
             tabs: Vec::new(),
             active_tab: None,
+            expanded_dirs: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn expanded_dirs(&self) -> &[String] {
+        &self.expanded_dirs
+    }
+
+    pub fn set_expanded_dirs(&mut self, dirs: Vec<String>) {
+        self.expanded_dirs = dirs;
     }
 
     #[must_use]
@@ -606,12 +641,39 @@ impl CockpitState {
         self.profiles.push(profile);
     }
 
+    pub fn update_profile(&mut self, profile: SessionProfile) -> bool {
+        let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) else {
+            return false;
+        };
+        *existing = profile;
+        true
+    }
+
     pub fn remove_profile(&mut self, id: ProfileId) -> bool {
         let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
             return false;
         };
         self.profiles.remove(pos);
         true
+    }
+
+    pub fn remove_workspace(&mut self, workspace_id: WorkspaceId) -> Result<(), DomainError> {
+        let Some(pos) = self.workspaces.iter().position(|w| w.id() == workspace_id) else {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        };
+        let session_ids: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id)
+            .map(|s| s.id)
+            .collect();
+        for sid in session_ids {
+            let _ = self.remove_session(sid);
+        }
+        self.workspaces.remove(pos);
+        Ok(())
     }
 
     #[must_use]
@@ -675,11 +737,36 @@ impl CockpitState {
             id: session_id,
             workspace_id,
             name: trimmed.to_owned(),
+            label: None,
             command: command.into(),
             tmux_target: session_id.tmux_name(),
             attention: AttentionState::Idle,
+            mouse_mode: true,
         });
         Ok(nav_id)
+    }
+
+    pub fn set_session_options(
+        &mut self,
+        session_id: SessionId,
+        label: Option<String>,
+        mouse_mode: bool,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.label = label.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        meta.mouse_mode = mouse_mode;
+        Ok(())
     }
 
     pub fn rename_session(

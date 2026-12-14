@@ -50,7 +50,7 @@
       border-radius: 6px; color: var(--text); font-size: 12.5px; cursor: pointer;
     }
     .ws-dropdown {
-      position: absolute; top: calc(100% + 4px); left: 0; min-width: 240px;
+      position: absolute; top: calc(100% + 4px); left: 0; min-width: 250px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
       box-shadow: 0 10px 30px #000a; z-index: 60; padding: 6px; display: none;
     }
@@ -85,7 +85,8 @@
     button.primary:hover { background: #388bfd; }
     button.danger { color: var(--red); }
     button.icon-btn { padding: 4px 7px; font-size: 12px; color: var(--muted); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); display: inline-block; }
+    button.xs-btn { padding: 3px 8px; font-size: 11.5px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); display: inline-block; flex-shrink: 0; }
     .dot.ok { background: var(--green); }
     .dot.err { background: var(--red); }
 
@@ -94,13 +95,26 @@
     .pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
     .pane.hidden { display: none; }
 
-    /* Left File Explorer */
-    .sidebar { width: 260px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); }
+    /* Left Sidebar (Files | Workspaces Switcher) */
+    .sidebar { width: 270px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); }
     .sidebar-hdr {
-      height: 36px; padding: 0 10px; border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+      height: 36px; padding: 0 8px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-shrink: 0;
     }
-    .sidebar-title { font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .sidebar-tabs { display: flex; gap: 4px; }
+    .sidebar-tab-btn {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 4px 8px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .sidebar-tab-btn.active { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    .sidebar-view { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .sidebar-view.hidden { display: none; }
+    .ws-current-bar {
+      padding: 6px 10px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 12px; font-weight: 600; background: var(--surface-2); flex-shrink: 0;
+    }
+    .ws-current-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .filter-wrap { padding: 8px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
     .filter-wrap input {
       width: 100%; background: var(--bg); color: var(--text);
@@ -117,6 +131,29 @@
     .caret { width: 12px; text-align: center; color: var(--muted); font-size: 10px; flex-shrink: 0; }
     .folder-icon { color: var(--folder); flex-shrink: 0; }
 
+    /* All Workspaces Overview */
+    .all-ws-hdr {
+      padding: 8px 10px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--muted); flex-shrink: 0;
+    }
+    .all-ws-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    .ws-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .ws-card.active { border-color: var(--accent); }
+    .ws-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .ws-card-title { font-weight: 600; font-size: 12.5px; cursor: pointer; display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ws-card-path { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ws-card-sessions { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid #30363d88; }
+    .ws-sess-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 4px 6px; border-radius: 5px; cursor: pointer; font-size: 12px; color: var(--muted);
+    }
+    .ws-sess-row:hover { background: #21262d; color: var(--text); }
+    .ws-sess-row.active { background: #1f6feb26; color: var(--text); }
+
     /* Center Editor Stage */
     .editor-pane { flex: 1; min-width: 0; background: var(--bg); border-right: 1px solid var(--border); }
     .editor-bar {
@@ -129,10 +166,15 @@
       border: 1px solid transparent; display: flex; align-items: center; gap: 6px;
       white-space: nowrap; cursor: pointer; color: var(--muted);
     }
-    .tab.active { background: var(--bg); color: var(--text); border-color: var(--border); }
+    .tab:hover { color: var(--text); }
+    .tab.active { background: var(--bg); color: var(--text); border-color: var(--accent); }
     .tab-close { opacity: 0.65; font-size: 13px; padding: 0 2px; }
     .tab-close:hover { opacity: 1; color: var(--red); }
     .editor-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+    .ctx-badge {
+      font-size: 11px; color: var(--muted); background: var(--surface-2);
+      border: 1px solid var(--border); border-radius: 99px; padding: 1px 7px; white-space: nowrap;
+    }
     #monaco-host { flex: 1; min-height: 0; position: relative; }
     #md-preview {
       flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px; display: none;
@@ -154,6 +196,10 @@
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
     }
     .term-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+    .term-label-pill {
+      font-size: 11px; background: #1f6feb22; color: #79c0ff; border: 1px solid #388bfd44;
+      border-radius: 99px; padding: 1px 7px; white-space: nowrap;
+    }
     .term-path { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #xterm-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
     #xterm-container { flex: 1; min-height: 0; padding: 4px 6px; overflow: hidden; }
@@ -200,7 +246,7 @@
     .mobile-nav button { flex: 1; padding: 9px 6px; font-weight: 600; font-size: 12.5px; }
     .mobile-nav button.active { background: var(--accent-bg); color: #fff; border-color: var(--accent); }
 
-    /* Modals & Session Wizard */
+    /* Modals */
     .modal-bg {
       position: fixed; inset: 0; background: #000a; display: none;
       align-items: center; justify-content: center; padding: 16px; z-index: 80;
@@ -208,17 +254,18 @@
     .modal-bg.open { display: flex; }
     .modal {
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-      padding: 18px; width: 100%; max-width: 500px; max-height: 90dvh; overflow-y: auto;
+      padding: 18px; width: 100%; max-width: 560px; max-height: 90dvh; overflow-y: auto;
       display: flex; flex-direction: column; gap: 12px;
     }
     .modal-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 700; }
     .field { display: flex; flex-direction: column; gap: 5px; }
     .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
-    .field input, .field select {
+    .field input, .field select, .field textarea {
       background: var(--bg); color: var(--text); border: 1px solid var(--border);
       border-radius: 6px; padding: 7px 10px; font-size: 13px; width: 100%;
     }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 70px 1fr; gap: 10px; }
     .preset-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .preset-pill {
       padding: 4px 10px; border-radius: 99px; font-size: 12px;
@@ -228,6 +275,35 @@
     .preset-pill.active { background: #1f6feb33; border-color: var(--accent); color: #79c0ff; }
     .env-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
     .modal-ftr { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+
+    /* Host Folder Browser */
+    .dir-browser {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 8px; display: none; flex-direction: column; gap: 6px; max-height: 200px;
+    }
+    .dir-browser.open { display: flex; }
+    .dir-shortcuts { display: flex; flex-wrap: wrap; gap: 4px; }
+    .dir-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; max-height: 130px; }
+    .dir-item {
+      padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 12px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .dir-item:hover { background: #21262d; }
+
+    /* Profiles Management Cards */
+    .profiles-grid { display: flex; flex-direction: column; gap: 8px; }
+    .profile-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .profile-card-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .profile-card-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .profile-card-cmd { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, monospace; }
+    .profile-form-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; display: none; flex-direction: column; gap: 10px;
+    }
+    .profile-form-card.open { display: flex; }
 
     @media (max-width: 768px) {
       header { grid-template-columns: 1fr auto; }
@@ -267,25 +343,46 @@
       </div>
 
       <div class="hdr-right">
-        <button class="primary" onclick="openSessionWizard()">+ New Session</button>
+        <button id="btn-profiles-modal" onclick="openProfilesModal()" title="Manage Session Profiles">⚙️ Profiles</button>
+        <button id="btn-new-session" class="primary" onclick="openSessionWizard()">+ New Session</button>
         <span id="status-dot" class="dot" title="Connection status"></span>
       </div>
     </header>
 
     <main>
-      <!-- Left: Full-Height Expandable File Explorer -->
+      <!-- Left: Sidebar with Files | Workspaces Switcher -->
       <section id="pane-files" class="pane sidebar">
         <div class="sidebar-hdr">
-          <span id="sidebar-ws-name" class="sidebar-title">📁 Files</span>
-          <div style="display:flex;gap:4px">
-            <button class="icon-btn" title="Refresh tree" onclick="reloadTree()">↻</button>
+          <div class="sidebar-tabs">
+            <button id="tab-btn-files" class="sidebar-tab-btn active" onclick="setSidebarView('files')">📁 Files</button>
+            <button id="tab-btn-workspaces" class="sidebar-tab-btn" onclick="setSidebarView('workspaces')">🎛️ Workspaces</button>
+          </div>
+          <div style="display:flex;gap:3px">
+            <button class="icon-btn" title="Refresh" onclick="reloadTree()">↻</button>
             <button class="icon-btn" title="Collapse all" onclick="collapseAllDirs()">⊟</button>
           </div>
         </div>
-        <div class="filter-wrap">
-          <input id="file-filter" placeholder="Filter files..." oninput="renderTree()" />
+
+        <!-- View A: Current Workspace File Explorer -->
+        <div id="view-files" class="sidebar-view">
+          <div class="ws-current-bar">
+            <span id="sidebar-ws-name" class="ws-current-name">📁 No workspace</span>
+            <button id="btn-remove-active-ws" class="icon-btn danger" style="display:none" title="Remove workspace" onclick="removeActiveWorkspace()">✕</button>
+          </div>
+          <div class="filter-wrap">
+            <input id="file-filter" placeholder="Filter files..." oninput="renderTree()" />
+          </div>
+          <div id="file-tree" class="tree-scroll"></div>
         </div>
-        <div id="file-tree" class="tree-scroll"></div>
+
+        <!-- View B: All Workspaces & Sessions Overview -->
+        <div id="view-workspaces" class="sidebar-view hidden">
+          <div class="all-ws-hdr">
+            <span>Workspaces &amp; Sessions</span>
+            <button id="btn-add-ws-sidebar" class="xs-btn" onclick="openWorkspaceModal()">+ Add</button>
+          </div>
+          <div id="all-workspaces-list" class="all-ws-list"></div>
+        </div>
       </section>
 
       <!-- Center: Monaco Code Editor + Markdown Preview -->
@@ -293,6 +390,7 @@
         <div class="editor-bar">
           <div id="tab-bar" class="tabs"></div>
           <div class="editor-actions">
+            <span id="nav-ctx-badge" class="ctx-badge" title="Active Navigation Context">Ambient</span>
             <button id="btn-md-preview" style="display:none;padding:3px 8px;font-size:11.5px" onclick="toggleMarkdownPreview()">Preview</button>
             <button id="btn-save-file" style="display:none;padding:3px 8px;font-size:11.5px" class="primary" onclick="saveCurrentFile()">Save</button>
           </div>
@@ -308,11 +406,12 @@
           <div class="term-title">
             <span id="term-dot" class="dot"></span>
             <strong id="active-session-label" title="Double-click to rename" ondblclick="renameActiveSession()" style="cursor:pointer">No session selected</strong>
+            <span id="term-task-label" class="term-label-pill" style="display:none"></span>
             <span id="term-ws-path" class="term-path"></span>
           </div>
           <div style="display:flex;gap:6px">
             <button class="icon-btn" onclick="fitAndResize()">Fit</button>
-            <button class="icon-btn danger" onclick="killActiveSession()">Kill</button>
+            <button id="btn-kill-session" class="icon-btn danger" onclick="killActiveSession()">Kill</button>
           </div>
         </div>
         <div id="xterm-wrap">
@@ -365,12 +464,12 @@
       <div class="field"><label>Absolute Folder Path</label><input id="ws-path" placeholder="/path/to/project" /></div>
       <div class="modal-ftr">
         <button onclick="closeModals()">Cancel</button>
-        <button class="primary" onclick="submitWorkspace()">Add Workspace</button>
+        <button id="btn-submit-ws" class="primary" onclick="submitWorkspace()">Add Workspace</button>
       </div>
     </div>
   </div>
 
-  <!-- Session Launch Wizard Modal with Predefined Profiles -->
+  <!-- Session Launch Wizard Modal -->
   <div id="sess-modal" class="modal-bg">
     <div class="modal">
       <div class="modal-hdr"><span>Launch New Session</span><button class="icon-btn" onclick="closeModals()">✕</button></div>
@@ -380,19 +479,47 @@
       </div>
       <div class="row-2">
         <div class="field"><label>Session Name</label><input id="sess-name" placeholder="e.g. dev-shell" /></div>
-        <div class="field"><label>Command (blank = interactive shell)</label><input id="sess-cmd" placeholder="bash / agy / gemini" /></div>
+        <div class="field"><label>Command (blank = shell)</label><input id="sess-cmd" placeholder="bash / agy / gemini" /></div>
+      </div>
+      <div class="row-2">
+        <div class="field"><label>Arguments (optional)</label><input id="sess-args" placeholder="e.g. --model pro" /></div>
+        <div class="field"><label>Task Label (optional)</label><input id="sess-label" placeholder="e.g. PR #42, Refactor" /></div>
       </div>
       <div class="field">
         <label>Workspace</label>
-        <select id="sess-ws"></select>
+        <select id="sess-ws" onchange="syncWizardWorkdirFromWorkspace()"></select>
+      </div>
+      <div class="field">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <label>Working Directory</label>
+          <button type="button" id="btn-toggle-dir-browser" class="xs-btn" onclick="toggleDirBrowser()">📁 Browse Folders</button>
+        </div>
+        <input id="sess-workdir" placeholder="/path/to/project" />
+        <div id="dir-browser" class="dir-browser">
+          <div id="dir-shortcuts" class="dir-shortcuts"></div>
+          <div id="dir-list" class="dir-list"></div>
+        </div>
       </div>
       <div class="field">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <label>Environment Variables</label>
-          <button type="button" class="icon-btn" onclick="addEnvRow()">+ Add Row</button>
+          <div style="display:flex;gap:4px">
+            <button type="button" class="xs-btn" onclick="toggleDotenvPaste()">📋 Paste .env</button>
+            <button type="button" class="xs-btn" onclick="addEnvRow('env-rows')">+ Add Row</button>
+          </div>
+        </div>
+        <div id="dotenv-paste-wrap" style="display:none;flex-direction:column;gap:4px">
+          <textarea id="dotenv-textarea" rows="3" placeholder="FOO=bar&#10;BAZ=qux"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:4px">
+            <button type="button" class="xs-btn" onclick="applyDotenvPaste()">Apply .env</button>
+          </div>
         </div>
         <div id="env-rows" style="display:flex;flex-direction:column;gap:6px"></div>
       </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" id="chk-sess-mouse" checked />
+        Enable tmux mouse support (scroll &amp; panes)
+      </label>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" onchange="document.getElementById('save-profile-wrap').style.display=this.checked?'flex':'none'" />
         Save configuration as reusable profile preset
@@ -403,8 +530,52 @@
       </div>
       <div class="modal-ftr">
         <button onclick="closeModals()">Cancel</button>
-        <button class="primary" onclick="submitSession()">Launch Session</button>
+        <button id="btn-submit-session" class="primary" onclick="submitSession()">Launch Session</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Manage Profiles Modal (Full CRUD) -->
+  <div id="profiles-modal" class="modal-bg">
+    <div class="modal">
+      <div class="modal-hdr">
+        <span>Manage Profiles</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button id="btn-new-profile" class="primary xs-btn" onclick="openProfileForm(null)">+ New Profile</button>
+          <button class="icon-btn" onclick="closeModals()">✕</button>
+        </div>
+      </div>
+
+      <div id="profile-form-card" class="profile-form-card">
+        <strong id="profile-form-title">Create New Profile</strong>
+        <input type="hidden" id="prof-edit-id" />
+        <div class="row-3">
+          <div class="field"><label>Icon</label><input id="prof-icon" value="⚡" maxlength="4" style="text-align:center" /></div>
+          <div class="field"><label>Profile Name</label><input id="prof-name" placeholder="e.g. Agy Rust" /></div>
+        </div>
+        <div class="row-2">
+          <div class="field"><label>Command</label><input id="prof-cmd" placeholder="e.g. bash, agy, gemini" /></div>
+          <div class="field"><label>Arguments</label><input id="prof-args" placeholder="e.g. --model pro" /></div>
+        </div>
+        <div class="field"><label>Default Directory (optional)</label><input id="prof-dir" placeholder="/path/to/project" /></div>
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <label>Environment Variables</label>
+            <button type="button" class="xs-btn" onclick="addEnvRow('prof-env-rows')">+ Add Row</button>
+          </div>
+          <div id="prof-env-rows" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="prof-mouse" checked />
+          Enable tmux mouse support
+        </label>
+        <div class="modal-ftr">
+          <button onclick="closeProfileForm()">Cancel</button>
+          <button id="btn-save-profile" class="primary" onclick="saveProfileForm()">Save Profile</button>
+        </div>
+      </div>
+
+      <div id="profiles-grid" class="profiles-grid"></div>
     </div>
   </div>
 
@@ -414,16 +585,19 @@
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
     const BUILTIN_PRESETS = [
-      { id: "builtin-shell", name: "Bash Shell", command: "", env: {}, builtin: true },
-      { id: "builtin-agy", name: "Antigravity (agy)", command: "agy", env: {}, builtin: true },
-      { id: "builtin-gemini", name: "Gemini CLI", command: "gemini", env: {}, builtin: true },
+      { id: "builtin-shell", icon: "🐚", name: "Bash Shell", command: "", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
+      { id: "builtin-agy", icon: "🚀", name: "Antigravity (agy)", command: "agy", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
+      { id: "builtin-gemini", icon: "✨", name: "Gemini CLI", command: "gemini", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
     ];
 
     let appState = { workspaces: [], sessions: [], active_session: null, profiles: [] };
     let selectedWorkspaceId = null;
+    let sidebarView = "files"; // "files" | "workspaces"
     let expandedDirs = new Set();
     let dirCache = new Map(); // relPath -> TreeEntry[]
-    let openFileState = null; // { wsId, path, etag, originalContent, isMarkdown, previewMode }
+    let openFileState = null; // { wsId, path, etag, originalContent, isBinary, isMarkdown, previewMode }
+    let ambientNav = { tabs: [], active_tab: null }; // used when 0 sessions are active
+    let lastRenderedSessionId = undefined;
     let monacoEditor = null;
     let monacoReady = false;
     let ws = null;
@@ -517,37 +691,75 @@
       return appState.workspaces.find((w) => w.id === id) || null;
     }
 
+    function getCurrentNav() {
+      const activeSess = getActiveSession();
+      return activeSess ? activeSess.navigation : ambientNav;
+    }
+
     async function refreshState() {
       try {
         appState = await api("/api/v1/state");
         const activeSess = getActiveSession();
-        if (activeSess) selectedWorkspaceId = activeSess.workspace_id;
-        else if (!selectedWorkspaceId && appState.workspaces.length > 0) selectedWorkspaceId = appState.workspaces[0].id;
+        const sessionChanged = lastRenderedSessionId !== (activeSess ? activeSess.id : null);
+        lastRenderedSessionId = activeSess ? activeSess.id : null;
+
+        const prevWsId = selectedWorkspaceId;
+        if (activeSess) {
+          selectedWorkspaceId = activeSess.workspace_id;
+        } else if (!selectedWorkspaceId || !appState.workspaces.some((w) => w.id === selectedWorkspaceId)) {
+          selectedWorkspaceId = appState.workspaces[0]?.id || null;
+        }
+        if (prevWsId !== selectedWorkspaceId) {
+          dirCache.clear();
+          expandedDirs.clear();
+        }
+
+        // Restore per-session expanded_dirs on session switch
+        if (sessionChanged && activeSess && activeSess.navigation) {
+          expandedDirs = new Set(activeSess.navigation.expanded_dirs || []);
+        }
 
         renderWorkspacePicker();
+        renderAllWorkspacesView();
         renderSessionBar();
 
         const wsObj = getActiveWorkspace();
-        document.getElementById("sidebar-ws-name").textContent = wsObj ? `📁 ${wsObj.name}` : "📁 Files";
+        document.getElementById("sidebar-ws-name").textContent = wsObj ? `📁 ${wsObj.name}` : "📁 No workspace";
+        document.getElementById("btn-remove-active-ws").style.display = wsObj ? "inline-block" : "none";
         document.getElementById("empty-ws-name").textContent = wsObj ? wsObj.name : "Cockpit";
         document.getElementById("empty-ws-path").textContent = wsObj ? wsObj.root_path : "Add a workspace folder to start working.";
 
-        if (wsObj && !dirCache.has("")) {
-          await loadDirEntries(wsObj.id, "");
+        if (wsObj) {
+          if (!dirCache.has("")) await loadDirEntries(wsObj.id, "");
+          for (const d of expandedDirs) {
+            if (!dirCache.has(d)) await loadDirEntries(wsObj.id, d).catch(() => {});
+          }
         }
         renderTree();
 
         if (activeSess) {
           document.getElementById("term-empty").classList.add("hidden");
           document.getElementById("active-session-label").textContent = activeSess.name;
+          const lbl = document.getElementById("term-task-label");
+          if (activeSess.label) {
+            lbl.textContent = activeSess.label;
+            lbl.style.display = "inline-block";
+          } else {
+            lbl.style.display = "none";
+          }
           document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
-          renderTabs(activeSess.navigation);
+          document.getElementById("nav-ctx-badge").textContent = `🔗 ${activeSess.name}`;
+          await syncEditorToCurrentNav(activeSess.workspace_id, activeSess.navigation);
           connectWs(activeSess.id);
         } else {
           document.getElementById("term-empty").classList.remove("hidden");
           document.getElementById("active-session-label").textContent = "No session selected";
+          document.getElementById("term-task-label").style.display = "none";
           document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
+          document.getElementById("nav-ctx-badge").textContent = "Ambient";
+          if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
           if (ws) { ws.onclose = null; ws.close(); ws = null; }
+          await syncEditorToCurrentNav(wsObj ? wsObj.id : null, ambientNav);
           setStatus("ok", "Ready");
         }
       } catch (e) {
@@ -555,7 +767,118 @@
       }
     }
 
-    // --- Workspace Picker ---
+    // --- Sidebar View Switcher (Files | Workspaces) ---
+    function setSidebarView(view) {
+      sidebarView = view;
+      document.getElementById("tab-btn-files").classList.toggle("active", view === "files");
+      document.getElementById("tab-btn-workspaces").classList.toggle("active", view === "workspaces");
+      document.getElementById("view-files").classList.toggle("hidden", view !== "files");
+      document.getElementById("view-workspaces").classList.toggle("hidden", view !== "workspaces");
+    }
+
+    function renderAllWorkspacesView() {
+      const list = document.getElementById("all-workspaces-list");
+      list.innerHTML = "";
+      if (appState.workspaces.length === 0) {
+        list.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">No workspaces registered yet.</div>';
+        return;
+      }
+      const activeWs = getActiveWorkspace();
+      for (const w of appState.workspaces) {
+        const card = document.createElement("div");
+        card.className = "ws-card" + (activeWs && w.id === activeWs.id ? " active" : "");
+        const wsSessions = appState.sessions.filter((s) => s.workspace_id === w.id);
+
+        const top = document.createElement("div");
+        top.className = "ws-card-top";
+        const title = document.createElement("div");
+        title.className = "ws-card-title";
+        title.innerHTML = `<span class="folder-icon">📁</span><span>${escapeHtml(w.name)}</span>`;
+        title.onclick = async () => {
+          await selectWorkspace(w.id);
+          setSidebarView("files");
+        };
+
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "4px";
+        const launchBtn = document.createElement("button");
+        launchBtn.className = "icon-btn";
+        launchBtn.textContent = "+";
+        launchBtn.title = `Launch session in ${w.name}`;
+        launchBtn.onclick = async () => {
+          selectedWorkspaceId = w.id;
+          openSessionWizard(w.id);
+        };
+        const delBtn = document.createElement("button");
+        delBtn.className = "icon-btn danger";
+        delBtn.textContent = "✕";
+        delBtn.title = `Remove workspace ${w.name}`;
+        delBtn.onclick = () => removeWorkspaceById(w.id, w.name);
+        actions.appendChild(launchBtn);
+        actions.appendChild(delBtn);
+
+        top.appendChild(title);
+        top.appendChild(actions);
+        card.appendChild(top);
+
+        const pathEl = document.createElement("div");
+        pathEl.className = "ws-card-path";
+        pathEl.textContent = w.root_path;
+        card.appendChild(pathEl);
+
+        if (wsSessions.length > 0) {
+          const sessWrap = document.createElement("div");
+          sessWrap.className = "ws-card-sessions";
+          for (const s of wsSessions) {
+            const row = document.createElement("div");
+            row.className = "ws-sess-row" + (s.id === appState.active_session ? " active" : "");
+            const tabCount = s.navigation?.tabs?.length || 0;
+            row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
+            row.onclick = async () => {
+              await api(`/api/v1/sessions/${s.id}/switch`, { method: "POST" });
+              await refreshState();
+              setMobilePane("terminal");
+            };
+            sessWrap.appendChild(row);
+          }
+          card.appendChild(sessWrap);
+        }
+        list.appendChild(card);
+      }
+    }
+
+    async function selectWorkspace(wsId) {
+      selectedWorkspaceId = wsId;
+      dirCache.clear();
+      expandedDirs.clear();
+      const wsObj = appState.workspaces.find((w) => w.id === wsId);
+      if (!wsObj) return;
+      await loadDirEntries(wsObj.id, "");
+      renderWorkspacePicker();
+      renderAllWorkspacesView();
+      renderTree();
+      document.getElementById("sidebar-ws-name").textContent = `📁 ${wsObj.name}`;
+      document.getElementById("btn-remove-active-ws").style.display = "inline-block";
+      document.getElementById("empty-ws-name").textContent = wsObj.name;
+      document.getElementById("empty-ws-path").textContent = wsObj.root_path;
+    }
+
+    async function removeActiveWorkspace() {
+      const wsObj = getActiveWorkspace();
+      if (wsObj) await removeWorkspaceById(wsObj.id, wsObj.name);
+    }
+
+    async function removeWorkspaceById(id, name) {
+      if (!confirm(`Remove workspace '${name}' and close its sessions?`)) return;
+      await api(`/api/v1/workspaces/${id}`, { method: "DELETE" });
+      if (selectedWorkspaceId === id) selectedWorkspaceId = null;
+      dirCache.clear();
+      expandedDirs.clear();
+      await refreshState();
+    }
+
+    // --- Workspace Picker Dropdown ---
     function toggleWsDropdown() {
       document.getElementById("ws-dropdown").classList.toggle("open");
     }
@@ -575,16 +898,8 @@
         div.className = "ws-opt" + (wsObj && w.id === wsObj.id ? " active" : "");
         div.innerHTML = `<span>📁 ${escapeHtml(w.name)}</span><span style="font-size:11px;color:var(--muted)">${escapeHtml(w.root_path.split('/').slice(-1)[0])}</span>`;
         div.onclick = async () => {
-          selectedWorkspaceId = w.id;
-          dirCache.clear();
-          expandedDirs.clear();
           dd.classList.remove("open");
-          await loadDirEntries(w.id, "");
-          renderWorkspacePicker();
-          renderTree();
-          document.getElementById("sidebar-ws-name").textContent = `📁 ${w.name}`;
-          document.getElementById("empty-ws-name").textContent = w.name;
-          document.getElementById("empty-ws-path").textContent = w.root_path;
+          await selectWorkspace(w.id);
         };
         dd.appendChild(div);
       }
@@ -615,8 +930,20 @@
       renderTree();
     }
 
+    function persistExpandedDirs() {
+      const active = getActiveSession();
+      if (!active) return;
+      const dirs = Array.from(expandedDirs);
+      if (active.navigation) active.navigation.expanded_dirs = dirs;
+      api(`/api/v1/sessions/${active.id}/navigation`, {
+        method: "PATCH",
+        body: JSON.stringify({ expanded_dirs: dirs }),
+      }).catch(() => {});
+    }
+
     function collapseAllDirs() {
       expandedDirs.clear();
+      persistExpandedDirs();
       renderTree();
     }
 
@@ -649,6 +976,7 @@
         if (matches || (e.is_dir && isExpanded)) {
           const row = document.createElement("div");
           row.className = "tree-node" + (openFileState && openFileState.path === e.path ? " active" : "");
+          row.dataset.path = e.path;
           row.style.paddingLeft = `${8 + depth * 14}px`;
           if (e.is_dir) {
             row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span><span class="folder-icon">📁</span><span>${escapeHtml(e.name)}</span>`;
@@ -659,6 +987,7 @@
                 expandedDirs.add(e.path);
                 if (!dirCache.has(e.path)) await loadDirEntries(wsId, e.path);
               }
+              persistExpandedDirs();
               renderTree();
             };
           } else {
@@ -673,29 +1002,87 @@
       }
     }
 
-    // --- Center Monaco Editor + Markdown Preview ---
+    // --- Center Monaco Editor + NavigationContext Tabs ---
     function langFromPath(p) {
       const ext = p.split(".").pop()?.toLowerCase() || "";
       const map = { rs: "rust", md: "markdown", toml: "ini", json: "json", yml: "yaml", yaml: "yaml", sh: "shell", html: "html", css: "css", js: "javascript", ts: "typescript", py: "python" };
       return map[ext] || "plaintext";
     }
 
+    function clearEditor() {
+      openFileState = null;
+      document.getElementById("editor-empty").style.display = "flex";
+      document.getElementById("monaco-host").style.display = "none";
+      document.getElementById("md-preview").style.display = "none";
+      document.getElementById("btn-md-preview").style.display = "none";
+      document.getElementById("btn-save-file").style.display = "none";
+    }
+
     async function openFileInSession(wsId, filePath, title) {
       const active = getActiveSession();
       if (active) {
-        const exists = (active.navigation?.tabs || []).find((t) => t.payload && t.payload.path === filePath);
-        if (!exists) {
+        const tabs = active.navigation?.tabs || [];
+        const existing = tabs.find((t) => t.payload && t.payload.path === filePath);
+        if (existing) {
+          await focusTabInCurrentContext(existing.id, wsId, filePath);
+        } else {
           await api(`/api/v1/sessions/${active.id}/tabs`, {
             method: "POST",
             body: JSON.stringify({ title, payload: { kind: filePath.endsWith(".md") ? "markdown" : "file", path: filePath } }),
           });
           appState = await api("/api/v1/state");
-          renderTabs(getActiveSession()?.navigation);
+          const refreshed = getActiveSession();
+          renderTabs(refreshed?.navigation, refreshed?.workspace_id || wsId);
+          renderAllWorkspacesView();
+          await loadFileIntoEditor(wsId, filePath);
         }
+      } else {
+        const existing = ambientNav.tabs.find((t) => t.payload && t.payload.path === filePath);
+        if (existing) {
+          ambientNav.active_tab = existing.id;
+        } else {
+          const newTab = {
+            id: "ambient-" + Math.random().toString(36).slice(2),
+            title,
+            payload: { kind: filePath.endsWith(".md") ? "markdown" : "file", path: filePath },
+          };
+          ambientNav.tabs.push(newTab);
+          ambientNav.active_tab = newTab.id;
+        }
+        renderTabs(ambientNav, wsId);
+        await loadFileIntoEditor(wsId, filePath);
       }
-      await loadFileIntoEditor(wsId, filePath);
       renderTree();
       setMobilePane("editor");
+    }
+
+    async function focusTabInCurrentContext(tabId, wsId, filePath) {
+      const active = getActiveSession();
+      if (active && active.navigation) {
+        active.navigation.active_tab = tabId;
+        renderTabs(active.navigation, active.workspace_id);
+        await api(`/api/v1/sessions/${active.id}/tabs/${tabId}/focus`, { method: "POST" });
+      } else {
+        ambientNav.active_tab = tabId;
+        renderTabs(ambientNav, wsId);
+      }
+      if (filePath && wsId) {
+        await loadFileIntoEditor(wsId, filePath);
+      }
+      renderTree();
+    }
+
+    async function syncEditorToCurrentNav(wsId, nav) {
+      renderTabs(nav, wsId);
+      const activeTab = nav && nav.tabs ? nav.tabs.find((t) => t.id === nav.active_tab) : null;
+      if (activeTab && activeTab.payload && activeTab.payload.path && wsId) {
+        if (!openFileState || openFileState.wsId !== wsId || openFileState.path !== activeTab.payload.path) {
+          await loadFileIntoEditor(wsId, activeTab.payload.path).catch(() => clearEditor());
+        }
+      } else {
+        clearEditor();
+      }
+      renderTree();
     }
 
     async function loadFileIntoEditor(wsId, filePath) {
@@ -770,7 +1157,7 @@
       }
     }
 
-    function renderTabs(nav) {
+    function renderTabs(nav, wsId) {
       const bar = document.getElementById("tab-bar");
       bar.innerHTML = "";
       if (!nav || !nav.tabs) return;
@@ -778,24 +1165,26 @@
       for (const t of nav.tabs) {
         const el = document.createElement("div");
         el.className = "tab" + (t.id === nav.active_tab ? " active" : "");
+        el.dataset.tabId = t.id;
+        el.dataset.path = (t.payload && t.payload.path) || "";
         el.innerHTML = `<span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
         el.onclick = async (ev) => {
-          if (ev.target.dataset.close && active) {
-            await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" });
-            await refreshState();
+          if (ev.target.dataset.close) {
+            if (active) {
+              await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" });
+              await refreshState();
+            } else {
+              ambientNav.tabs = ambientNav.tabs.filter((x) => x.id !== t.id);
+              if (ambientNav.active_tab === t.id) {
+                ambientNav.active_tab = ambientNav.tabs.length > 0 ? ambientNav.tabs[ambientNav.tabs.length - 1].id : null;
+              }
+              await syncEditorToCurrentNav(wsId, ambientNav);
+            }
             return;
           }
-          if (t.payload && t.payload.path && active) {
-            await loadFileIntoEditor(active.workspace_id, t.payload.path);
-          }
+          await focusTabInCurrentContext(t.id, active ? active.workspace_id : wsId, t.payload?.path);
         };
         bar.appendChild(el);
-      }
-      const activeTab = nav.tabs.find((t) => t.id === nav.active_tab);
-      if (activeTab && activeTab.payload && activeTab.payload.path && active) {
-        if (!openFileState || openFileState.path !== activeTab.payload.path) {
-          loadFileIntoEditor(active.workspace_id, activeTab.payload.path).catch(() => {});
-        }
       }
     }
 
@@ -813,7 +1202,9 @@
         for (const s of appState.sessions) {
           const pill = document.createElement("div");
           pill.className = "session-pill" + (s.id === appState.active_session ? " active" : "");
-          pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>`;
+          pill.dataset.sessionId = s.id;
+          const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
+          pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${labelPart}`;
           pill.onclick = async () => {
             await api(`/api/v1/sessions/${s.id}/switch`, { method: "POST" });
             await refreshState();
@@ -827,7 +1218,7 @@
       addBtn.className = "icon-btn";
       addBtn.textContent = "+";
       addBtn.title = "New session";
-      addBtn.onclick = openSessionWizard;
+      addBtn.onclick = () => openSessionWizard();
       bar.appendChild(addBtn);
     }
 
@@ -874,7 +1265,14 @@
         if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
         else if (typeof ev.data === "string") term.write(ev.data);
       };
-      sock.onclose = () => {
+      sock.onclose = (ev) => {
+        if (ws === sock) ws = null;
+        if (ev.code === 4000 || ev.reason === "session_exited") {
+          term.reset();
+          setStatus("ok", "Session exited");
+          refreshState();
+          return;
+        }
         setStatus("err", "Reconnecting...");
         reconnectTimer = setTimeout(() => {
           reconnectDelay = Math.min(reconnectDelay * 1.5, 5000);
@@ -901,30 +1299,110 @@
       if (name === "terminal") setTimeout(() => { fitAndResize(); term.focus(); }, 50);
     }
 
-    // --- Modals & Session Launch Wizard ---
-    function openWorkspaceModal() { document.getElementById("ws-modal").classList.add("open"); }
+    // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
+    function openWorkspaceModal() {
+      document.getElementById("ws-name").value = "";
+      document.getElementById("ws-path").value = "";
+      document.getElementById("ws-modal").classList.add("open");
+    }
 
-    function openSessionWizard() {
+    function openSessionWizard(preferredWsId = null) {
       if (appState.workspaces.length === 0) {
         openWorkspaceModal();
         return;
       }
       const sel = document.getElementById("sess-ws");
       sel.innerHTML = "";
-      const activeWs = getActiveWorkspace();
+      const targetWsId = preferredWsId || getActiveWorkspace()?.id;
       for (const w of appState.workspaces) {
         const opt = document.createElement("option");
         opt.value = w.id;
         opt.textContent = `${w.name} (${w.root_path})`;
-        if (activeWs && w.id === activeWs.id) opt.selected = true;
+        if (targetWsId && w.id === targetWsId) opt.selected = true;
         sel.appendChild(opt);
       }
+      document.getElementById("sess-args").value = "";
+      document.getElementById("sess-label").value = "";
       document.getElementById("env-rows").innerHTML = "";
+      document.getElementById("dotenv-paste-wrap").style.display = "none";
+      document.getElementById("dir-browser").classList.remove("open");
+      document.getElementById("chk-sess-mouse").checked = true;
       document.getElementById("chk-save-profile").checked = false;
       document.getElementById("save-profile-wrap").style.display = "none";
+      syncWizardWorkdirFromWorkspace();
       renderPresetPills("builtin-shell");
       applyPreset(BUILTIN_PRESETS[0]);
       document.getElementById("sess-modal").classList.add("open");
+    }
+
+    function syncWizardWorkdirFromWorkspace() {
+      const wsId = document.getElementById("sess-ws").value;
+      const w = appState.workspaces.find((x) => x.id === wsId);
+      if (w) document.getElementById("sess-workdir").value = w.root_path;
+    }
+
+    async function toggleDirBrowser() {
+      const box = document.getElementById("dir-browser");
+      if (box.classList.contains("open")) {
+        box.classList.remove("open");
+        return;
+      }
+      box.classList.add("open");
+      const current = document.getElementById("sess-workdir").value.trim();
+      await loadBrowseDir(current);
+    }
+
+    async function loadBrowseDir(path) {
+      try {
+        const data = await api(`/api/v1/fs/browse?path=${encodeURIComponent(path || "")}`);
+        document.getElementById("sess-workdir").value = data.current;
+        const sc = document.getElementById("dir-shortcuts");
+        sc.innerHTML = "";
+        for (const s of data.shortcuts || []) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "xs-btn";
+          btn.textContent = s.name;
+          btn.onclick = () => loadBrowseDir(s.path);
+          sc.appendChild(btn);
+        }
+        const list = document.getElementById("dir-list");
+        list.innerHTML = "";
+        if (data.parent) {
+          const up = document.createElement("div");
+          up.className = "dir-item";
+          up.innerHTML = `<span>⬆️ ..</span><span style="color:var(--muted)">${escapeHtml(data.parent)}</span>`;
+          up.onclick = () => loadBrowseDir(data.parent);
+          list.appendChild(up);
+        }
+        for (const d of data.directories || []) {
+          const row = document.createElement("div");
+          row.className = "dir-item";
+          row.innerHTML = `<span>📁 ${escapeHtml(d.name)}</span>${d.is_git_repo ? '<span class="ctx-badge">git</span>' : ""}`;
+          row.onclick = () => loadBrowseDir(d.path);
+          list.appendChild(row);
+        }
+      } catch (_) {}
+    }
+
+    function toggleDotenvPaste() {
+      const wrap = document.getElementById("dotenv-paste-wrap");
+      wrap.style.display = wrap.style.display === "flex" ? "none" : "flex";
+    }
+
+    function applyDotenvPaste() {
+      const text = document.getElementById("dotenv-textarea").value;
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const idx = line.indexOf("=");
+        if (idx <= 0) continue;
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+        if (k) addEnvRow("env-rows", k, v);
+      }
+      document.getElementById("dotenv-textarea").value = "";
+      document.getElementById("dotenv-paste-wrap").style.display = "none";
     }
 
     function renderPresetPills(activeId) {
@@ -934,14 +1412,9 @@
       for (const p of all) {
         const pill = document.createElement("span");
         pill.className = "preset-pill" + (p.id === activeId ? " active" : "");
-        pill.innerHTML = `<span>${escapeHtml(p.name)}</span>` + (p.builtin ? "" : `<span data-del="1" style="opacity:0.7">×</span>`);
-        pill.onclick = async (ev) => {
-          if (ev.target.dataset.del) {
-            await api(`/api/v1/profiles/${p.id}`, { method: "DELETE" });
-            appState = await api("/api/v1/state");
-            renderPresetPills("builtin-shell");
-            return;
-          }
+        pill.dataset.profileId = p.id;
+        pill.innerHTML = `<span>${escapeHtml(p.icon || "⚡")} ${escapeHtml(p.name)}</span>`;
+        pill.onclick = () => {
           renderPresetPills(p.id);
           applyPreset(p);
         };
@@ -951,17 +1424,126 @@
 
     function applyPreset(preset) {
       document.getElementById("sess-cmd").value = preset.command || "";
+      document.getElementById("sess-args").value = (preset.args || []).join(" ");
       document.getElementById("sess-name").value = preset.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      document.getElementById("chk-sess-mouse").checked = preset.mouse_mode !== false;
+      if (preset.default_dir) {
+        document.getElementById("sess-workdir").value = preset.default_dir;
+      } else {
+        syncWizardWorkdirFromWorkspace();
+      }
       const envWrap = document.getElementById("env-rows");
       envWrap.innerHTML = "";
-      for (const [k, v] of Object.entries(preset.env || {})) addEnvRow(k, v);
+      for (const [k, v] of Object.entries(preset.env || {})) addEnvRow("env-rows", k, v);
     }
 
-    function addEnvRow(k = "", v = "") {
+    function addEnvRow(containerId, k = "", v = "") {
       const row = document.createElement("div");
       row.className = "env-row";
       row.innerHTML = `<input class="env-k" placeholder="KEY" value="${escapeHtml(k)}" /><input class="env-v" placeholder="VALUE" value="${escapeHtml(v)}" /><button type="button" class="icon-btn" onclick="this.parentElement.remove()">✕</button>`;
-      document.getElementById("env-rows").appendChild(row);
+      document.getElementById(containerId).appendChild(row);
+    }
+
+    function collectEnvRows(containerId) {
+      const env = {};
+      document.querySelectorAll(`#${containerId} .env-row`).forEach((r) => {
+        const k = r.querySelector(".env-k").value.trim();
+        const v = r.querySelector(".env-v").value;
+        if (k) env[k] = v;
+      });
+      return env;
+    }
+
+    // --- Manage Profiles Modal (Full CRUD) ---
+    function openProfilesModal() {
+      closeProfileForm();
+      renderProfilesGrid();
+      document.getElementById("profiles-modal").classList.add("open");
+    }
+
+    function renderProfilesGrid() {
+      const grid = document.getElementById("profiles-grid");
+      grid.innerHTML = "";
+      const custom = appState.profiles || [];
+      if (custom.length === 0) {
+        grid.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px">No custom profiles yet. Click "+ New Profile" to create one.</div>';
+        return;
+      }
+      for (const p of custom) {
+        const card = document.createElement("div");
+        card.className = "profile-card";
+        card.dataset.profileId = p.id;
+        const cmdText = [p.command || "(shell)", ...(p.args || [])].join(" ");
+        const envCount = Object.keys(p.env || {}).length;
+        card.innerHTML = `
+          <div class="profile-card-info">
+            <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span></div>
+            <div class="profile-card-cmd">${escapeHtml(cmdText)}${p.default_dir ? " • " + escapeHtml(p.default_dir) : ""}${envCount ? ` • ${envCount} env` : ""} • mouse:${p.mouse_mode !== false ? "on" : "off"}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button class="xs-btn" data-edit="1">Edit</button>
+            <button class="xs-btn danger" data-del="1">Delete</button>
+          </div>`;
+        card.querySelector('[data-edit="1"]').onclick = () => openProfileForm(p);
+        card.querySelector('[data-del="1"]').onclick = async () => {
+          await api(`/api/v1/profiles/${p.id}`, { method: "DELETE" });
+          appState = await api("/api/v1/state");
+          renderProfilesGrid();
+        };
+        grid.appendChild(card);
+      }
+    }
+
+    function openProfileForm(profile) {
+      const form = document.getElementById("profile-form-card");
+      form.classList.add("open");
+      document.getElementById("prof-env-rows").innerHTML = "";
+      if (profile) {
+        document.getElementById("profile-form-title").textContent = `Edit Profile: ${profile.name}`;
+        document.getElementById("prof-edit-id").value = profile.id;
+        document.getElementById("prof-icon").value = profile.icon || "⚡";
+        document.getElementById("prof-name").value = profile.name;
+        document.getElementById("prof-cmd").value = profile.command || "";
+        document.getElementById("prof-args").value = (profile.args || []).join(" ");
+        document.getElementById("prof-dir").value = profile.default_dir || "";
+        document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
+        for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
+      } else {
+        document.getElementById("profile-form-title").textContent = "Create New Profile";
+        document.getElementById("prof-edit-id").value = "";
+        document.getElementById("prof-icon").value = "⚡";
+        document.getElementById("prof-name").value = "";
+        document.getElementById("prof-cmd").value = "";
+        document.getElementById("prof-args").value = "";
+        document.getElementById("prof-dir").value = "";
+        document.getElementById("prof-mouse").checked = true;
+      }
+    }
+
+    function closeProfileForm() {
+      document.getElementById("profile-form-card").classList.remove("open");
+    }
+
+    async function saveProfileForm() {
+      const editId = document.getElementById("prof-edit-id").value.trim();
+      const payload = {
+        name: document.getElementById("prof-name").value.trim(),
+        icon: document.getElementById("prof-icon").value.trim() || "⚡",
+        command: document.getElementById("prof-cmd").value.trim(),
+        args: document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean),
+        default_dir: document.getElementById("prof-dir").value.trim() || null,
+        env: collectEnvRows("prof-env-rows"),
+        mouse_mode: document.getElementById("prof-mouse").checked,
+      };
+      if (!payload.name) { alert("Profile name is required."); return; }
+      if (editId) {
+        await api(`/api/v1/profiles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
+      } else {
+        await api("/api/v1/profiles", { method: "POST", body: JSON.stringify(payload) });
+      }
+      appState = await api("/api/v1/state");
+      closeProfileForm();
+      renderProfilesGrid();
     }
 
     function closeModals() {
@@ -978,19 +1560,25 @@
 
     async function submitSession() {
       const workspace_id = document.getElementById("sess-ws").value;
-      const name = document.getElementById("sess-name").value || "shell";
-      const command = document.getElementById("sess-cmd").value || "";
-      const env = {};
-      document.querySelectorAll("#env-rows .env-row").forEach((r) => {
-        const k = r.querySelector(".env-k").value.trim();
-        const v = r.querySelector(".env-v").value;
-        if (k) env[k] = v;
-      });
+      const name = document.getElementById("sess-name").value.trim() || "shell";
+      const command = document.getElementById("sess-cmd").value.trim();
+      const args = document.getElementById("sess-args").value.trim().split(/\s+/).filter(Boolean);
+      const label = document.getElementById("sess-label").value.trim() || null;
+      const working_dir = document.getElementById("sess-workdir").value.trim() || null;
+      const env = collectEnvRows("env-rows");
+      const mouse_mode = document.getElementById("chk-sess-mouse").checked;
+
       if (document.getElementById("chk-save-profile").checked) {
         const pname = document.getElementById("save-profile-name").value.trim() || name;
-        await api("/api/v1/profiles", { method: "POST", body: JSON.stringify({ name: pname, command, env }) });
+        await api("/api/v1/profiles", {
+          method: "POST",
+          body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode }),
+        });
       }
-      await api("/api/v1/sessions", { method: "POST", body: JSON.stringify({ workspace_id, name, command, env }) });
+      await api("/api/v1/sessions", {
+        method: "POST",
+        body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode }),
+      });
       closeModals();
       await refreshState();
       setMobilePane("terminal");
@@ -999,6 +1587,12 @@
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
+
+    // Expose helpers for deterministic UI testing
+    window.__cockpitDebug = {
+      getOpenFileState: () => openFileState,
+      getAppState: () => appState,
+    };
 
     refreshState();
   </script>

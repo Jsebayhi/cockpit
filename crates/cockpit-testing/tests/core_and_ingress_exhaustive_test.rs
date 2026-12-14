@@ -82,6 +82,9 @@ fn navigation_context_edge_cases_and_serde_invariants() -> Result<(), Box<dyn st
         nav
     );
 
+    nav.set_expanded_dirs(vec!["src".to_owned(), "docs".to_owned()]);
+    assert_eq!(nav.expanded_dirs(), &["src".to_owned(), "docs".to_owned()]);
+
     // Closing a non-active tab must preserve active_tab.
     nav.close_tab(t1)?;
     assert_eq!(nav.active_tab(), Some(t2));
@@ -229,11 +232,25 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         Err(DomainError::SessionNotFound { session: missing })
     );
     state.rename_session(s1, "  renamed  ")?;
+    state.set_session_options(s1, Some("  PR #42  ".to_owned()), false)?;
+    assert_eq!(
+        state.set_session_options(missing, None, true),
+        Err(DomainError::SessionNotFound { session: missing })
+    );
     let meta = state
         .sessions()
         .first()
         .ok_or("expected registered session")?;
     assert_eq!(meta.name, "renamed");
+    assert_eq!(meta.label.as_deref(), Some("PR #42"));
+    assert!(!meta.mouse_mode);
+    state.set_session_options(s1, Some("   ".to_owned()), true)?;
+    let meta_cleared = state
+        .sessions()
+        .first()
+        .ok_or("expected registered session")?;
+    assert_eq!(meta_cleared.label, None);
+    assert!(meta_cleared.mouse_mode);
 
     assert_eq!(
         state.remove_session(missing),
@@ -242,18 +259,62 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     state.remove_session(s1)?;
     assert!(state.sessions().is_empty());
 
-    // Profiles add/remove.
+    // Profiles add/update/remove.
     let profile = SessionProfile {
         id: ProfileId::new(),
         name: "Agy".to_owned(),
+        icon: "🚀".to_owned(),
         command: "agy".to_owned(),
+        args: vec!["--fast".to_owned()],
+        default_dir: Some("/tmp/demo".to_owned()),
         env: HashMap::new(),
+        mouse_mode: true,
     };
     let pid = profile.id;
     state.add_profile(profile);
     assert_eq!(state.profiles().len(), 1);
+    let updated_profile = SessionProfile {
+        id: pid,
+        name: "Agy Updated".to_owned(),
+        icon: "⚡".to_owned(),
+        command: "agy".to_owned(),
+        args: vec![],
+        default_dir: None,
+        env: HashMap::new(),
+        mouse_mode: false,
+    };
+    assert!(state.update_profile(updated_profile.clone()));
+    assert_eq!(state.profiles().first(), Some(&updated_profile));
+    let missing_profile = SessionProfile {
+        id: ProfileId::new(),
+        ..updated_profile
+    };
+    assert!(!state.update_profile(missing_profile));
     assert!(state.remove_profile(pid));
     assert!(!state.remove_profile(pid));
+
+    // Legacy SessionProfile JSON omitting optional fields must apply serde defaults.
+    let legacy_profile_json = serde_json::json!({
+        "id": ProfileId::new(),
+        "name": "Legacy",
+        "command": "bash"
+    })
+    .to_string();
+    let legacy_profile: SessionProfile = serde_json::from_str(&legacy_profile_json)?;
+    assert_eq!(legacy_profile.icon, "⚡");
+    assert!(legacy_profile.mouse_mode);
+    assert!(legacy_profile.args.is_empty());
+    assert!(legacy_profile.default_dir.is_none());
+
+    // Workspace removal cleans up its sessions and rejects missing workspace IDs.
+    state.register_session(s1, ws_id, "temp", "bash")?;
+    assert_eq!(
+        state.remove_workspace(bad_ws),
+        Err(DomainError::WorkspaceNotFound { workspace: bad_ws })
+    );
+    state.remove_workspace(ws_id)?;
+    assert!(state.workspaces().is_empty());
+    assert!(state.sessions().is_empty());
 
     // Reject duplicate workspace IDs and unknown session workspaces on Deserialize.
     let ws_dup = Workspace::new("dup", "/tmp/dup")?;

@@ -26,7 +26,7 @@ dev-up:
             --user "$(id -u):$(id -g)" \
             --memory=2048m --memory-swap=2048m \
             --cpus=2.0 \
-            --pids-limit=256 \
+            --pids-limit=512 \
             -e HOME=/tmp \
             -e CARGO_HOME=/cargo \
             -e CARGO_TARGET_DIR=/target \
@@ -106,3 +106,7 @@ deploy:
 # Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
 explore python="python3": release
     {{python}} scripts/explore.py
+
+# Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
+test-ui python="python3": release
+    {{python}} -m pytest -v tests/ui/test_cockpit_ui.py

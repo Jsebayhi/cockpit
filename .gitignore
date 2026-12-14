@@ -42,3 +42,5 @@ dist/
 .docker-cache/
 mutants.out*/
 .agy-cmd-logs/
+__pycache__/
+.pytest_cache/
