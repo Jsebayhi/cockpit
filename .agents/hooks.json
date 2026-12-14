@@ -1,0 +1,16 @@
+{
+  "offload-verbose-command-output": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/offload_cmd_output.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
