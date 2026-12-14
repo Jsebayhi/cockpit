@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>Cockpit</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
   <style>
     :root {
       --bg: #0d1117;
@@ -43,12 +44,13 @@
     button:active { opacity: 0.85; }
     main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
     .pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-    .sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); }
+    .sidebar { width: 250px; background: var(--panel); border-right: 1px solid var(--border); }
     .center { flex: 1; border-right: 1px solid var(--border); }
-    .terminal-pane { flex: 1.2; background: #010409; }
+    .terminal-pane { flex: 1.4; background: #010409; }
     .section-hdr {
-      padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--muted);
+      padding: 7px 10px; font-size: 12px; font-weight: 600; color: var(--muted);
       border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;
+      flex-shrink: 0;
     }
     .list { flex: 1; overflow-y: auto; padding: 6px; }
     .item {
@@ -75,24 +77,14 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
       line-height: 1.5; white-space: pre-wrap; word-break: break-word;
     }
-    .term-output {
-      flex: 1; overflow-y: auto; padding: 10px; margin: 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
-      line-height: 1.4; white-space: pre-wrap; word-break: break-word; color: #d2e3f8;
+    #xterm-container {
+      flex: 1; min-height: 0; padding: 4px; background: #010409; overflow: hidden;
     }
-    .chips {
+    .touch-bar {
       display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto;
       background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
     }
-    .composer {
-      display: flex; gap: 6px; padding: 8px; background: var(--panel);
-      border-top: 1px solid var(--border); flex-shrink: 0;
-    }
-    .composer textarea {
-      flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 8px; font-size: 14px; resize: none; min-height: 40px; max-height: 110px;
-      font-family: inherit;
-    }
+    .touch-bar button { padding: 6px 10px; font-family: ui-monospace, monospace; font-size: 12px; }
     .mobile-nav {
       display: none; background: var(--panel); border-top: 1px solid var(--border);
       padding: 6px; gap: 6px; flex-shrink: 0;
@@ -106,7 +98,7 @@
     .modal-bg.open { display: flex; }
     .modal {
       background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 16px; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 10px;
+      padding: 16px; width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 10px;
     }
     .modal input, .modal select {
       background: var(--bg); color: var(--text); border: 1px solid var(--border);
@@ -134,7 +126,6 @@
     </header>
 
     <main>
-      <!-- Sidebar: Sessions & File Tree -->
       <section id="pane-sessions" class="pane sidebar">
         <div class="section-hdr">
           <span>SESSIONS</span>
@@ -148,33 +139,30 @@
         <div id="file-tree" class="list"></div>
       </section>
 
-      <!-- Center: File Viewer + Open Tabs -->
       <section id="pane-files" class="pane center">
         <div id="tab-bar" class="tabs"></div>
         <pre id="file-viewer" class="file-viewer">Select a file from the workspace tree to view it.</pre>
       </section>
 
-      <!-- Right: Live Terminal + Phone Composer -->
       <section id="pane-terminal" class="pane terminal-pane mobile-active">
         <div class="section-hdr">
           <span id="active-session-label">No active session</span>
           <div style="display:flex;gap:6px">
-            <button style="padding:2px 8px;font-size:11px" onclick="claimViewportLease()">Take Resize</button>
+            <button style="padding:2px 8px;font-size:11px" onclick="fitAndResize()">Fit</button>
             <button class="danger" style="padding:2px 8px;font-size:11px" onclick="killActiveSession()">Kill</button>
           </div>
         </div>
-        <pre id="term-output" class="term-output">Launch or select a session to stream live output.</pre>
-        <div class="chips">
-          <button onclick="sendQuickInput('y', true)">Yes</button>
-          <button onclick="sendQuickInput('n', true)">No</button>
-          <button onclick="sendKey('Enter')">Enter</button>
-          <button onclick="sendKey('Escape')">Esc</button>
-          <button onclick="sendKey('C-c')">Ctrl+C</button>
-          <button onclick="sendKey('Tab')">Tab</button>
-        </div>
-        <div class="composer">
-          <textarea id="prompt-input" rows="1" placeholder="Message agy or run command..."></textarea>
-          <button class="primary" onclick="sendComposer()">Send</button>
+        <div id="xterm-container"></div>
+        <div class="touch-bar" id="touch-bar">
+          <button data-seq="\x1b">Esc</button>
+          <button data-seq="\t">Tab</button>
+          <button data-seq="\x03">Ctrl+C</button>
+          <button data-seq="\x04">Ctrl+D</button>
+          <button data-seq="\x1b[A">↑</button>
+          <button data-seq="\x1b[B">↓</button>
+          <button data-seq="\x1b[D">←</button>
+          <button data-seq="\x1b[C">→</button>
+          <button data-seq="\r">Enter</button>
         </div>
       </section>
     </main>
@@ -186,7 +174,6 @@
     </nav>
   </div>
 
-  <!-- Add Workspace Modal -->
   <div id="ws-modal" class="modal-bg">
     <div class="modal">
       <strong>Add Workspace</strong>
@@ -199,13 +186,12 @@
     </div>
   </div>
 
-  <!-- Launch Session Modal -->
   <div id="sess-modal" class="modal-bg">
     <div class="modal">
-      <strong>Launch Session</strong>
+      <strong>New Terminal Session (tmux)</strong>
       <select id="sess-ws"></select>
-      <input id="sess-name" placeholder="Session name (e.g. agy-main)" />
-      <input id="sess-cmd" value="agy" placeholder="Command (default: agy)" />
+      <input id="sess-name" placeholder="Session name (e.g. main)" />
+      <input id="sess-cmd" placeholder="Optional command (leave blank for interactive shell)" />
       <div style="display:flex;gap:8px;justify-content:flex-end">
         <button onclick="closeModals()">Cancel</button>
         <button class="primary" onclick="submitSession()">Launch</button>
@@ -213,18 +199,63 @@
     </div>
   </div>
 
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
   <script>
     let appState = { workspaces: [], sessions: [], active_session: null };
     let currentDir = "";
     let ws = null;
+    let reconnectTimer = null;
     let reconnectDelay = 500;
-    const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
-    function stripAnsi(s) { return s.replace(ANSI_RE, ""); }
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      theme: { background: '#010409', foreground: '#e6edf3', cursor: '#58a6ff' },
+      scrollback: 5000,
+    });
+    const fitAddon = new window.FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById("xterm-container"));
+    fitAddon.fit();
+
+    term.onData((data) => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(data);
+      }
+    });
+
+    function fitAndResize() {
+      try {
+        fitAddon.fit();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+        }
+      } catch (_) {}
+    }
+
+    new ResizeObserver(() => fitAndResize()).observe(document.getElementById("xterm-container"));
+
+    // Touch accessory bar: preventDefault on pointerdown so mobile keyboard stays open.
+    document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
+      const btn = ev.target.closest("button[data-seq]");
+      if (!btn) return;
+      ev.preventDefault();
+      const seq = btn.dataset.seq
+        .replace(/\\x1b/g, "\x1b")
+        .replace(/\\x03/g, "\x03")
+        .replace(/\\x04/g, "\x04")
+        .replace(/\\t/g, "\t")
+        .replace(/\\r/g, "\r");
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(seq);
+      }
+      term.focus();
+    });
 
     function setStatus(state, text) {
-      const dot = document.getElementById("status-dot");
-      dot.className = "dot " + state;
+      document.getElementById("status-dot").className = "dot " + state;
       document.getElementById("status-text").textContent = text;
     }
 
@@ -233,6 +264,9 @@
         document.getElementById("pane-" + p).classList.toggle("mobile-active", p === name);
         document.getElementById("nav-" + p).classList.toggle("active", p === name);
       });
+      if (name === "terminal") {
+        setTimeout(() => { fitAndResize(); term.focus(); }, 50);
+      }
     }
 
     async function api(path, opts = {}) {
@@ -253,14 +287,16 @@
         renderSessions();
         const active = getActiveSession();
         if (active) {
-          document.getElementById("active-session-label").textContent =
-            active.name + " (" + active.command + ")";
+          document.getElementById("active-session-label").textContent = active.name;
           renderTabs(active.navigation);
           await loadTree(active.workspace_id, currentDir);
           connectWs(active.id);
         } else {
           document.getElementById("active-session-label").textContent = "No active session";
-          document.getElementById("term-output").textContent = "Launch or select a session.";
+          if (ws) { ws.onclose = null; ws.close(); ws = null; }
+          term.reset();
+          term.writeln("Click '+ Session' to launch a tmux-backed terminal.");
+          setStatus("ok", "Ready");
         }
       } catch (e) {
         setStatus("err", "Offline: " + e.message);
@@ -376,65 +412,38 @@
 
     function connectWs(sessionId) {
       if (ws && ws._sessionId === sessionId && ws.readyState <= 1) return;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) { ws.onclose = null; ws.close(); }
+
+      term.reset();
+      fitAddon.fit();
       const proto = location.protocol === "https:" ? "wss://" : "ws://";
-      const sock = new WebSocket(proto + location.host + "/api/v1/sessions/" + sessionId + "/ws");
+      const url = `${proto}${location.host}/api/v1/sessions/${sessionId}/ws?cols=${term.cols}&rows=${term.rows}`;
+      const sock = new WebSocket(url);
+      sock.binaryType = "arraybuffer";
       sock._sessionId = sessionId;
       ws = sock;
 
       sock.onopen = () => {
         reconnectDelay = 500;
         setStatus("ok", "Connected");
+        fitAndResize();
+        term.focus();
       };
       sock.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "snapshot") {
-          const out = document.getElementById("term-output");
-          out.textContent = stripAnsi(msg.content);
-          out.scrollTop = out.scrollHeight;
+        if (ev.data instanceof ArrayBuffer) {
+          term.write(new Uint8Array(ev.data));
+        } else if (typeof ev.data === "string") {
+          term.write(ev.data);
         }
       };
       sock.onclose = () => {
         setStatus("err", "Reconnecting...");
-        setTimeout(() => {
+        reconnectTimer = setTimeout(() => {
           reconnectDelay = Math.min(reconnectDelay * 1.5, 5000);
           refreshState();
         }, reconnectDelay);
       };
-    }
-
-    async function sendComposer() {
-      const input = document.getElementById("prompt-input");
-      const text = input.value;
-      if (!text.trim()) return;
-      input.value = "";
-      await sendQuickInput(text, true);
-    }
-
-    async function sendQuickInput(text, pressEnter) {
-      const active = getActiveSession();
-      if (!active) return;
-      await api("/api/v1/sessions/" + active.id + "/input", {
-        method: "POST",
-        body: JSON.stringify({ text, press_enter: pressEnter }),
-      });
-    }
-
-    async function sendKey(key) {
-      const active = getActiveSession();
-      if (!active) return;
-      await api("/api/v1/sessions/" + active.id + "/input", {
-        method: "POST",
-        body: JSON.stringify({ key }),
-      });
-    }
-
-    function claimViewportLease() {
-      if (!ws || ws.readyState !== 1) return;
-      ws.send(JSON.stringify({ type: "claim_lease" }));
-      const cols = Math.max(40, Math.floor(window.innerWidth / 9));
-      const rows = Math.max(20, Math.floor((window.innerHeight - 180) / 18));
-      ws.send(JSON.stringify({ type: "resize", cols, rows }));
     }
 
     async function killActiveSession() {
@@ -474,8 +483,8 @@
 
     async function submitSession() {
       const workspace_id = document.getElementById("sess-ws").value;
-      const name = document.getElementById("sess-name").value || "agy-session";
-      const command = document.getElementById("sess-cmd").value || "agy";
+      const name = document.getElementById("sess-name").value || "shell";
+      const command = document.getElementById("sess-cmd").value || "";
       await api("/api/v1/sessions", { method: "POST", body: JSON.stringify({ workspace_id, name, command }) });
       closeModals();
       await refreshState();
@@ -485,10 +494,6 @@
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
-
-    document.getElementById("prompt-input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendComposer(); }
-    });
 
     refreshState();
   </script>

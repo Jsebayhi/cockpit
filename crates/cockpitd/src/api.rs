@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
@@ -226,12 +225,13 @@ pub async fn create_session(
         std::path::PathBuf::from(ws.root_path())
     };
 
-    let command_str = req
-        .command
-        .unwrap_or_else(|| "agy".to_owned())
-        .trim()
-        .to_owned();
+    let command_str = req.command.unwrap_or_default().trim().to_owned();
     let command_parts: Vec<String> = command_str.split_whitespace().map(str::to_owned).collect();
+    let display_cmd = if command_str.is_empty() {
+        "shell".to_owned()
+    } else {
+        command_str
+    };
 
     let session_id = SessionId::new();
     let geometry = AppState::default_geometry().map_err(|e| ApiError::internal(e.to_string()))?;
@@ -256,7 +256,7 @@ pub async fn create_session(
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
         guard
-            .register_session(session_id, workspace_id, req.name, command_str)
+            .register_session(session_id, workspace_id, req.name, display_cmd)
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
         app.store
             .save(&guard)
@@ -527,91 +527,133 @@ pub async fn get_workspace_file(
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum WsClientFrame {
-    Input {
-        text: String,
-        #[serde(default)]
-        press_enter: bool,
-    },
-    Key {
-        key: String,
-    },
-    ClaimLease,
-    Resize {
-        cols: u16,
-        rows: u16,
-    },
+pub struct WsQuery {
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum WsServerFrame {
-    Snapshot { content: String, lease_holder: bool },
-    Error { message: String },
+enum WsControlFrame {
+    Resize { cols: u16, rows: u16 },
 }
 
 pub async fn session_ws(
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
+    Query(query): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     check_tailscale_auth(&headers, &app)?;
     let session_id = SessionId(raw_id);
-    Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id)))
+    let cols = query.cols.unwrap_or(120).clamp(20, 400);
+    let rows = query.rows.unwrap_or(40).clamp(8, 200);
+    let geometry = ViewportGeometry::new(cols, rows)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id, geometry)))
 }
 
-async fn handle_session_ws(socket: WebSocket, app: Arc<AppState>, session_id: SessionId) {
-    let client_id = ClientId::new();
+async fn handle_session_ws(
+    socket: WebSocket,
+    app: Arc<AppState>,
+    session_id: SessionId,
+    initial_geometry: ViewportGeometry,
+) {
+    let attached = {
+        match app.runtime.lock() {
+            Ok(rt) => rt.attach_pty(session_id, initial_geometry),
+            Err(_) => return,
+        }
+    };
+
     let (mut sender, mut receiver) = socket.split();
-    let mut last_snapshot = String::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+
+    let mut pty = match attached {
+        Ok(pty) => pty,
+        Err(err) => {
+            let _ = sender
+                .send(Message::Text(
+                    format!("\r\n[cockpit: failed to attach tmux session: {err}]\r\n").into(),
+                ))
+                .await;
+            let _ = sender.close().await;
+            return;
+        }
+    };
+
+    let Some(mut reader) = pty.take_reader() else {
+        return;
+    };
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(128);
+    let reader_task = tokio::task::spawn_blocking(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Some(slice) = buf.get(..n) {
+                        if tx.blocking_send(slice.to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let pty = Arc::new(std::sync::Mutex::new(pty));
+    let client_id = ClientId::new();
+    if let Ok(mut leases) = app.leases.lock() {
+        let lease = leases
+            .entry(session_id)
+            .or_insert_with(|| ViewportLease::new(initial_geometry));
+        lease.claim(client_id);
+    }
 
     loop {
         tokio::select! {
-            _ = ticker.tick() => {
-                let captured = {
-                    match app.runtime.lock() {
-                        Ok(rt) => rt.capture_pane(session_id, 500),
-                        Err(_) => break,
-                    }
+            chunk = rx.recv() => {
+                let Some(bytes) = chunk else {
+                    break;
                 };
-                match captured {
-                    Ok(content) => {
-                        if content != last_snapshot {
-                            last_snapshot = content.clone();
-                            let lease_holder = app
-                                .leases
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&session_id).and_then(ViewportLease::holder))
-                                == Some(client_id);
-                            let frame = WsServerFrame::Snapshot { content, lease_holder };
-                            if let Ok(json) = serde_json::to_string(&frame) {
-                                if sender.send(Message::Text(json.into())).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        let frame = WsServerFrame::Error { message: err.to_string() };
-                        if let Ok(json) = serde_json::to_string(&frame) {
-                            let _ = sender.send(Message::Text(json.into())).await;
-                        }
-                        break;
-                    }
+                if sender.send(Message::Binary(bytes.into())).await.is_err() {
+                    break;
                 }
             }
             incoming = receiver.next() => {
                 let Some(Ok(msg)) = incoming else {
                     break;
                 };
-                if let Message::Text(text) = msg {
-                    if let Ok(frame) = serde_json::from_str::<WsClientFrame>(&text) {
-                        handle_ws_client_frame(&app, session_id, client_id, frame, &mut sender).await;
+                match msg {
+                    Message::Text(text) => {
+                        let s: &str = &text;
+                        if s.starts_with('{') {
+                            if let Ok(WsControlFrame::Resize { cols, rows }) = serde_json::from_str::<WsControlFrame>(s) {
+                                if let Ok(geom) = ViewportGeometry::new(cols, rows) {
+                                    if let Ok(guard) = pty.lock() {
+                                        let _ = guard.resize(geom);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        if let Ok(mut guard) = pty.lock() {
+                            if guard.write_all(s.as_bytes()).is_err() {
+                                break;
+                            }
+                        }
                     }
+                    Message::Binary(bytes) => {
+                        if let Ok(mut guard) = pty.lock() {
+                            if guard.write_all(&bytes).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
         }
@@ -622,66 +664,6 @@ async fn handle_session_ws(socket: WebSocket, app: Arc<AppState>, session_id: Se
             lease.release(client_id);
         }
     }
-}
-
-async fn handle_ws_client_frame(
-    app: &Arc<AppState>,
-    session_id: SessionId,
-    client_id: ClientId,
-    frame: WsClientFrame,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-) {
-    match frame {
-        WsClientFrame::Input { text, press_enter } => {
-            if let Ok(mut rt) = app.runtime.lock() {
-                if !text.is_empty() {
-                    let _ = rt.send_literal(session_id, &text);
-                }
-                if press_enter {
-                    let _ = rt.send_key(session_id, "Enter");
-                }
-            }
-        }
-        WsClientFrame::Key { key } => {
-            if let Ok(mut rt) = app.runtime.lock() {
-                let _ = rt.send_key(session_id, &key);
-            }
-        }
-        WsClientFrame::ClaimLease => {
-            if let Ok(mut leases) = app.leases.lock() {
-                if let Ok(default_geom) = AppState::default_geometry() {
-                    let lease = leases
-                        .entry(session_id)
-                        .or_insert_with(|| ViewportLease::new(default_geom));
-                    lease.claim(client_id);
-                }
-            }
-        }
-        WsClientFrame::Resize { cols, rows } => {
-            let Ok(geom) = ViewportGeometry::new(cols, rows) else {
-                return;
-            };
-            let authorized = app.leases.lock().ok().and_then(|mut leases| {
-                let lease = leases
-                    .entry(session_id)
-                    .or_insert_with(|| ViewportLease::new(geom));
-                lease.authorize_resize(client_id, geom).ok()
-            });
-            match authorized {
-                Some(valid_geom) => {
-                    if let Ok(mut rt) = app.runtime.lock() {
-                        let _ = rt.resize_session(session_id, valid_geom);
-                    }
-                }
-                None => {
-                    let err_frame = WsServerFrame::Error {
-                        message: "resize denied: claim viewport lease first".to_owned(),
-                    };
-                    if let Ok(json) = serde_json::to_string(&err_frame) {
-                        let _ = sender.send(Message::Text(json.into())).await;
-                    }
-                }
-            }
-        }
-    }
+    drop(pty);
+    reader_task.abort();
 }

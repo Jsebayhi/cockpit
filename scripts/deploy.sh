@@ -33,6 +33,8 @@ Restart=on-failure
 RestartSec=1
 KillMode=process
 Environment=RUST_LOG=info
+Environment=TERM=xterm-256color
+Environment=PATH=%h/.gemini/antigravity-cli/bin:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=default.target

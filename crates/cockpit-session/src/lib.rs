@@ -1,5 +1,6 @@
 //! Restart-proof session runtime (`tmux` private socket) and atomic XDG state persistence.
 
+pub mod pty_attach;
 pub mod state_store;
 pub mod tmux;
 
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 use cockpit_core::{SessionId, ViewportGeometry};
 use thiserror::Error;
 
+pub use pty_attach::AttachedPty;
 pub use state_store::{AtomicStateStore, StateStoreError};
 pub use tmux::TmuxSessionRuntime;
 
@@ -76,6 +78,16 @@ pub trait SessionRuntime {
     ) -> Result<String, SessionRuntimeError>;
 
     fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError>;
+
+    fn attach_pty(
+        &self,
+        _session_id: SessionId,
+        _geometry: ViewportGeometry,
+    ) -> Result<AttachedPty, SessionRuntimeError> {
+        Err(SessionRuntimeError::Backend(
+            "attach_pty is not supported by this session runtime".to_owned(),
+        ))
+    }
 
     fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError>;
 }

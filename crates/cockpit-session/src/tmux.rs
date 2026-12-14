@@ -9,7 +9,9 @@ use std::process::Command;
 
 use cockpit_core::{SessionId, ViewportGeometry};
 
-use crate::{LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError};
+use crate::{
+    AttachedPty, LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError,
+};
 
 const MIN_TMUX_MAJOR: u32 = 3;
 const MIN_TMUX_MINOR: u32 = 2;
@@ -282,6 +284,14 @@ impl SessionRuntime for TmuxSessionRuntime {
             });
         }
         Ok(sessions)
+    }
+
+    fn attach_pty(
+        &self,
+        session_id: SessionId,
+        geometry: ViewportGeometry,
+    ) -> Result<AttachedPty, SessionRuntimeError> {
+        AttachedPty::spawn_tmux_attach(&self.socket_path, session_id, geometry)
     }
 
     fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {

@@ -36,6 +36,7 @@ cockpitd = { path = "crates/cockpitd" }
 axum = { version = "0.8", features = ["ws"] }
 blake3 = "1"
 futures-util = "0.3"
+portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
