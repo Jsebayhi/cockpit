@@ -8,7 +8,10 @@ use thiserror::Error;
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum IngressMode {
     /// Default posture: binds strictly to loopback (`127.0.0.1`).
-    LoopbackOnly { control_port: u16, preview_port: u16 },
+    LoopbackOnly {
+        control_port: u16,
+        preview_port: u16,
+    },
     /// Opt-in Home LAN HTTPS pinned to a verified Home Router gateway MAC.
     HomeLanTls {
         bind_ip: String,

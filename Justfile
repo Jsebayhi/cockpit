@@ -1,35 +1,81 @@
-# Cockpit vNext - Canonical Command Runner
+# Cockpit vNext - Pure Docker Dev Factory Command Runner
 # Governed by docs/NORTH_STAR.md and docs/standards/agent_native_engineering_standard.md
+
+image := "cockpit-dev:latest"
+container := "cockpit-dev-factory"
+cargo_vol := "cockpit-cargo-cache"
+target_vol := "cockpit-target-cache"
 
 # Default recipe: display all available recipes
 default:
     @just --list
 
+# Build the standardized Docker dev/CI/release image
+dev-build:
+    docker build -t {{image}} -f docker/Dockerfile.dev .
+
+# Start the warm, resource-capped Docker dev container (anti-host-starvation quotas)
+dev-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! docker ps --format '{{"{{"}}.Names{{"}}"}}' | grep -qx "{{container}}"; then
+        docker rm -f "{{container}}" >/dev/null 2>&1 || true
+        docker run -d \
+            --name "{{container}}" \
+            --user "$(id -u):$(id -g)" \
+            --memory=2048m --memory-swap=2048m \
+            --cpus=2.0 \
+            --pids-limit=256 \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/cargo \
+            -e CARGO_TARGET_DIR=/target \
+            -e XDG_CONFIG_HOME=/tmp/xdg/config \
+            -e XDG_DATA_HOME=/tmp/xdg/data \
+            -e XDG_STATE_HOME=/tmp/xdg/state \
+            -e XDG_CACHE_HOME=/tmp/xdg/cache \
+            -e XDG_RUNTIME_DIR=/tmp/xdg/run \
+            -v "$(pwd):/workspace" \
+            -v "{{cargo_vol}}:/cargo" \
+            -v "{{target_vol}}:/target" \
+            -w /workspace \
+            "{{image}}" >/dev/null
+    fi
+
+# Stop and remove the warm Docker dev container (preserves cargo/target cache volumes)
+dev-down:
+    docker rm -f "{{container}}" >/dev/null 2>&1 || true
+
+# Open an interactive shell inside the warm Docker dev container
+dev-shell: dev-up
+    docker exec -it "{{container}}" bash
+
 # Fast compilation check across all crates (< 400ms incremental target)
-check:
-    cargo check --workspace
+check: dev-up
+    docker exec "{{container}}" cargo check --workspace
 
 # Fast process-isolated unit test runner via cargo nextest (< 1.5s target)
-test *args:
-    cargo nextest run --workspace {{args}}
-
-# Fallback standard cargo test runner (if cargo-nextest is not yet installed)
-test-std *args:
-    cargo test --workspace {{args}}
+test *args: dev-up
+    docker exec "{{container}}" cargo nextest run --workspace {{args}}
 
 # Strict Clippy linting enforcing zero warnings (-D warnings) and code formatting
-lint:
-    cargo clippy --workspace --all-targets -- -D warnings
-    cargo fmt --check
+lint: dev-up
+    docker exec "{{container}}" cargo clippy --workspace --all-targets -- -D warnings
+    docker exec "{{container}}" cargo fmt --check
 
 # Autonomous self-healing (automatic clippy fixes and code formatting)
-fix:
-    cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
-    cargo fmt
+fix: dev-up
+    docker exec "{{container}}" cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
+    docker exec "{{container}}" cargo fmt
 
 # Pure core architecture boundary verification
-verify-boundary:
-    cargo test --package cockpit-testing --test architecture_boundary_test
+verify-boundary: dev-up
+    docker exec "{{container}}" cargo nextest run --package cockpit-testing --test architecture_boundary_test
 
 # Complete fast-gate verification pipeline (compile check, linter, unit & boundary tests)
 verify: check lint test
+
+# Build a stripped single-binary release executable (cockpitd) into ./dist/
+release: dev-up
+    docker exec "{{container}}" cargo build --release --package cockpitd
+    mkdir -p dist
+    docker cp "{{container}}:/target/release/cockpitd" dist/cockpitd

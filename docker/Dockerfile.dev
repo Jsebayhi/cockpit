@@ -1,0 +1,33 @@
+# Cockpit vNext — Standardized Pure Docker Dev, CI & Release Factory
+# Single image shared by local warm dev container, air-gapped E2E, and GitLab CI.
+
+FROM rust:1.90.0-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    CARGO_HOME=/usr/local/cargo \
+    CARGO_TARGET_DIR=/tmp/cockpit-target
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        clang \
+        curl \
+        git \
+        mold \
+        pkg-config \
+        libssl-dev \
+        tmux \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Rust components pinned to image toolchain
+RUN rustup component add clippy rustfmt
+
+# Install prebuilt static binaries for sub-second agent feedback loops (just, cargo-nextest, cargo-deny)
+RUN curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin \
+    && curl -LsSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
+
+# Ensure non-root UID:GID dev runs can write to cargo cache and target volumes
+RUN mkdir -p /usr/local/cargo/registry /usr/local/cargo/git /cargo /target /workspace \
+    && chmod -R 777 /usr/local/cargo /cargo /target
+
+WORKDIR /workspace
+CMD ["sleep", "infinity"]

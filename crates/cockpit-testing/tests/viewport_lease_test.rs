@@ -21,7 +21,10 @@ fn viewport_lease_blocks_passive_mobile_resize() -> Result<(), Box<dyn std::erro
     lease.claim(desktop);
 
     let denied = lease.authorize_resize(mobile, mobile_geom);
-    assert_eq!(denied, Err(DomainError::ViewportLeaseDenied { client: mobile }));
+    assert_eq!(
+        denied,
+        Err(DomainError::ViewportLeaseDenied { client: mobile })
+    );
     assert_eq!(lease.geometry(), desktop_geom);
 
     lease.claim(mobile);

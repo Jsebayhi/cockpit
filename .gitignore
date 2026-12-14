@@ -33,3 +33,6 @@ Thumbs.db
 .env.local
 *.token
 *.key
+
+# Release build output
+dist/
