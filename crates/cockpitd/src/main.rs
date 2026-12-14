@@ -69,7 +69,7 @@ fn parse_port_arg() -> Result<u16, Box<dyn std::error::Error>> {
     if let Ok(env_port) = std::env::var("PORT") {
         return Ok(env_port.parse::<u16>()?);
     }
-    Ok(8766)
+    Ok(7000)
 }
 
 async fn shutdown_signal() {

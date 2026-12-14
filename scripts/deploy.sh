@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-PORT="${COCKPIT_PORT:-8766}"
+PORT="${COCKPIT_PORT:-7000}"
 BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="${BIN_DIR}/cockpitd"
 PREV_PATH="${BIN_DIR}/cockpitd.prev"
