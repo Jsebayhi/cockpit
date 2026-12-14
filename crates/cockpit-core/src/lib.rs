@@ -189,6 +189,12 @@ pub enum DomainError {
     #[error("session name must not be empty")]
     EmptySessionName,
 
+    #[error("navigation context name must not be empty")]
+    EmptyNavigationContextName,
+
+    #[error("navigation context {context:?} was not found")]
+    NavigationContextNotFound { context: NavigationContextId },
+
     #[error("unsupported state schema version {0}")]
     UnsupportedSchemaVersion(u32),
 }
@@ -315,9 +321,15 @@ pub struct Tab {
     pub payload: TabKind,
 }
 
+fn default_context_name() -> String {
+    "Default".to_owned()
+}
+
 #[derive(Deserialize)]
 struct RawNavigationContext {
     id: NavigationContextId,
+    #[serde(default = "default_context_name")]
+    name: String,
     workspace_id: WorkspaceId,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
@@ -325,7 +337,8 @@ struct RawNavigationContext {
     expanded_dirs: Vec<String>,
 }
 
-/// Session-bound UI layout state preserved across session switches.
+/// Persisted named UI layout state (open tabs, active tab, expanded tree) that can be
+/// linked to zero, one, or many sessions and restored after sessions exit.
 ///
 /// Invariants enforced on mutation and deserialization:
 /// - All open `TabId`s are unique.
@@ -334,6 +347,8 @@ struct RawNavigationContext {
 #[serde(try_from = "RawNavigationContext")]
 pub struct NavigationContext {
     id: NavigationContextId,
+    #[serde(default = "default_context_name")]
+    name: String,
     workspace_id: WorkspaceId,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
@@ -345,6 +360,12 @@ impl TryFrom<RawNavigationContext> for NavigationContext {
     type Error = DomainError;
 
     fn try_from(raw: RawNavigationContext) -> Result<Self, Self::Error> {
+        let trimmed_name = raw.name.trim();
+        let name = if trimmed_name.is_empty() {
+            default_context_name()
+        } else {
+            trimmed_name.to_owned()
+        };
         let mut seen = HashSet::with_capacity(raw.tabs.len());
         for tab in &raw.tabs {
             if !seen.insert(tab.id) {
@@ -358,6 +379,7 @@ impl TryFrom<RawNavigationContext> for NavigationContext {
         }
         Ok(Self {
             id: raw.id,
+            name,
             workspace_id: raw.workspace_id,
             tabs: raw.tabs,
             active_tab: raw.active_tab,
@@ -371,11 +393,43 @@ impl NavigationContext {
     pub fn new(workspace_id: WorkspaceId) -> Self {
         Self {
             id: NavigationContextId::new(),
+            name: default_context_name(),
             workspace_id,
             tabs: Vec::new(),
             active_tab: None,
             expanded_dirs: Vec::new(),
         }
+    }
+
+    pub fn named(name: impl Into<String>, workspace_id: WorkspaceId) -> Result<Self, DomainError> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyNavigationContextName);
+        }
+        Ok(Self {
+            id: NavigationContextId::new(),
+            name: trimmed.to_owned(),
+            workspace_id,
+            tabs: Vec::new(),
+            active_tab: None,
+            expanded_dirs: Vec::new(),
+        })
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn rename(&mut self, new_name: impl Into<String>) -> Result<(), DomainError> {
+        let new_name = new_name.into();
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyNavigationContextName);
+        }
+        self.name = trimmed.to_owned();
+        Ok(())
     }
 
     #[must_use]
@@ -566,6 +620,12 @@ struct RawCockpitState {
     profiles: Vec<SessionProfile>,
     #[serde(default)]
     profiles_seeded: bool,
+    #[serde(default)]
+    saved_contexts: Vec<NavigationContext>,
+    #[serde(default)]
+    ambient_context: Option<NavigationContext>,
+    #[serde(default)]
+    session_context_links: HashMap<SessionId, NavigationContextId>,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -580,6 +640,12 @@ pub struct CockpitState {
     profiles: Vec<SessionProfile>,
     #[serde(default)]
     profiles_seeded: bool,
+    #[serde(default)]
+    saved_contexts: Vec<NavigationContext>,
+    #[serde(default)]
+    ambient_context: Option<NavigationContext>,
+    #[serde(default)]
+    session_context_links: HashMap<SessionId, NavigationContextId>,
 }
 
 impl Default for CockpitState {
@@ -621,6 +687,9 @@ impl TryFrom<RawCockpitState> for CockpitState {
             registry: raw.registry,
             profiles: raw.profiles,
             profiles_seeded: raw.profiles_seeded,
+            saved_contexts: raw.saved_contexts,
+            ambient_context: raw.ambient_context,
+            session_context_links: raw.session_context_links,
         })
     }
 }
@@ -635,7 +704,133 @@ impl CockpitState {
             registry: SessionRegistry::new(),
             profiles: Vec::new(),
             profiles_seeded: false,
+            saved_contexts: Vec::new(),
+            ambient_context: None,
+            session_context_links: HashMap::new(),
         }
+    }
+
+    #[must_use]
+    pub fn saved_contexts(&self) -> &[NavigationContext] {
+        &self.saved_contexts
+    }
+
+    #[must_use]
+    pub const fn ambient_context(&self) -> Option<&NavigationContext> {
+        self.ambient_context.as_ref()
+    }
+
+    /// Returns the persistent Ambient NavigationContext, creating it on first use.
+    pub fn ensure_ambient_context(&mut self, workspace_id: WorkspaceId) -> &mut NavigationContext {
+        self.ambient_context.get_or_insert_with(|| {
+            let mut ctx = NavigationContext::new(workspace_id);
+            let _ = ctx.rename("Ambient");
+            ctx
+        })
+    }
+
+    /// Creates a new named persistent `NavigationContext` that survives session exit.
+    pub fn create_navigation_context(
+        &mut self,
+        name: impl Into<String>,
+        workspace_id: WorkspaceId,
+    ) -> Result<NavigationContextId, DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let ctx = NavigationContext::named(name, workspace_id)?;
+        let id = ctx.id();
+        self.saved_contexts.push(ctx);
+        Ok(id)
+    }
+
+    #[must_use]
+    pub fn navigation_context(&self, id: NavigationContextId) -> Option<&NavigationContext> {
+        self.saved_contexts.iter().find(|c| c.id() == id)
+    }
+
+    pub fn navigation_context_mut(
+        &mut self,
+        id: NavigationContextId,
+    ) -> Result<&mut NavigationContext, DomainError> {
+        self.saved_contexts
+            .iter_mut()
+            .find(|c| c.id() == id)
+            .ok_or(DomainError::NavigationContextNotFound { context: id })
+    }
+
+    pub fn rename_navigation_context(
+        &mut self,
+        id: NavigationContextId,
+        new_name: impl Into<String>,
+    ) -> Result<(), DomainError> {
+        self.navigation_context_mut(id)?.rename(new_name)
+    }
+
+    /// Deletes a persisted `NavigationContext` and clears any session links to it.
+    pub fn delete_navigation_context(
+        &mut self,
+        id: NavigationContextId,
+    ) -> Result<(), DomainError> {
+        let Some(pos) = self.saved_contexts.iter().position(|c| c.id() == id) else {
+            return Err(DomainError::NavigationContextNotFound { context: id });
+        };
+        self.saved_contexts.remove(pos);
+        self.session_context_links.retain(|_, v| *v != id);
+        Ok(())
+    }
+
+    /// Links (or re-links) an existing session to a persisted `NavigationContext`.
+    /// Multiple sessions may share the same `NavigationContext`.
+    pub fn link_session_to_context(
+        &mut self,
+        session_id: SessionId,
+        context_id: NavigationContextId,
+    ) -> Result<(), DomainError> {
+        if !self.sessions.iter().any(|s| s.id == session_id) {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        }
+        if self.navigation_context(context_id).is_none() {
+            return Err(DomainError::NavigationContextNotFound {
+                context: context_id,
+            });
+        }
+        self.session_context_links.insert(session_id, context_id);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn session_context_id(&self, session_id: SessionId) -> Option<NavigationContextId> {
+        self.session_context_links.get(&session_id).copied()
+    }
+
+    /// Resolves the effective `NavigationContext` for a session (linked saved context first,
+    /// falling back to the legacy inline `SessionRegistry` context).
+    #[must_use]
+    pub fn effective_session_context(&self, session_id: SessionId) -> Option<&NavigationContext> {
+        if let Some(ctx_id) = self.session_context_links.get(&session_id) {
+            if let Some(ctx) = self.navigation_context(*ctx_id) {
+                return Some(ctx);
+            }
+        }
+        self.registry.context(session_id)
+    }
+
+    /// Resolves a mutable reference to the effective `NavigationContext` for a session.
+    pub fn effective_session_context_mut(
+        &mut self,
+        session_id: SessionId,
+    ) -> Result<&mut NavigationContext, DomainError> {
+        if let Some(&ctx_id) = self.session_context_links.get(&session_id) {
+            if self.saved_contexts.iter().any(|c| c.id() == ctx_id) {
+                return self.navigation_context_mut(ctx_id);
+            }
+        }
+        self.registry.context_mut(session_id)
     }
 
     /// Seeds the editable predefined profiles (`Bash Shell`, `Antigravity (agy)`, `Gemini CLI`)
@@ -845,6 +1040,7 @@ impl CockpitState {
             });
         };
         self.sessions.remove(pos);
+        self.session_context_links.remove(&session_id);
         self.registry.unbind_session(session_id)
     }
 }

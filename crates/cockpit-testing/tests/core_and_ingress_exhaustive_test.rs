@@ -409,3 +409,181 @@ fn ingress_exhaustive_ip_mac_port_and_serde_roundtrips() -> Result<(), Box<dyn s
 
     Ok(())
 }
+
+#[test]
+fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn std::error::Error>>
+{
+    let ws = Workspace::new("cockpit", "/tmp/cockpit")?;
+    let ws_id = ws.id();
+    let unknown_ws = WorkspaceId::new();
+
+    // NavigationContext::named & rename validation
+    assert_eq!(
+        NavigationContext::named("   ", ws_id),
+        Err(DomainError::EmptyNavigationContextName)
+    );
+    let mut named_ctx = NavigationContext::named("  API Refactor  ", ws_id)?;
+    assert_eq!(named_ctx.name(), "API Refactor");
+    assert_eq!(
+        named_ctx.rename("  "),
+        Err(DomainError::EmptyNavigationContextName)
+    );
+    named_ctx.rename("Core Refactor")?;
+    assert_eq!(named_ctx.name(), "Core Refactor");
+
+    // Legacy NavigationContext JSON without `name` deserializes with default "Default"
+    let legacy_ctx_json = serde_json::json!({
+        "id": NavigationContextId::new(),
+        "workspace_id": ws_id,
+        "tabs": [],
+        "active_tab": null,
+        "expanded_dirs": []
+    })
+    .to_string();
+    let decoded_ctx: NavigationContext = serde_json::from_str(&legacy_ctx_json)?;
+    assert_eq!(decoded_ctx.name(), "Default");
+
+    let mut state = CockpitState::new();
+    state.add_workspace(ws)?;
+
+    // Persistent Ambient NavigationContext
+    assert!(state.ambient_context().is_none());
+    let amb_tab = Tab {
+        id: TabId::new(),
+        title: "README.md".to_owned(),
+        payload: TabKind::Markdown {
+            path: "README.md".to_owned(),
+        },
+    };
+    {
+        let amb = state.ensure_ambient_context(ws_id);
+        assert_eq!(amb.name(), "Ambient");
+        amb.open_tab(amb_tab.clone())?;
+    }
+    // Second call reuses existing ambient context and preserves its tabs
+    assert_eq!(state.ensure_ambient_context(ws_id).tabs().len(), 1);
+    assert_eq!(state.ambient_context().map(|c| c.tabs().len()), Some(1));
+
+    // Create, inspect, rename persisted NavigationContexts
+    assert_eq!(
+        state.create_navigation_context("Orphan", unknown_ws),
+        Err(DomainError::WorkspaceNotFound {
+            workspace: unknown_ws
+        })
+    );
+    assert_eq!(
+        state.create_navigation_context("   ", ws_id),
+        Err(DomainError::EmptyNavigationContextName)
+    );
+    let ctx_id = state.create_navigation_context("Auth Audit", ws_id)?;
+    assert_eq!(state.saved_contexts().len(), 1);
+    assert_eq!(
+        state
+            .navigation_context(ctx_id)
+            .map(NavigationContext::name),
+        Some("Auth Audit")
+    );
+    state.rename_navigation_context(ctx_id, "Security Audit")?;
+    assert_eq!(
+        state
+            .navigation_context(ctx_id)
+            .map(NavigationContext::name),
+        Some("Security Audit")
+    );
+    assert_eq!(
+        state.rename_navigation_context(ctx_id, "  "),
+        Err(DomainError::EmptyNavigationContextName)
+    );
+    let missing_ctx = NavigationContextId::new();
+    assert_eq!(
+        state.navigation_context_mut(missing_ctx),
+        Err(DomainError::NavigationContextNotFound {
+            context: missing_ctx
+        })
+    );
+
+    // Link two sessions to the same NavigationContext (shared context)
+    let s1 = SessionId::new();
+    let s2 = SessionId::new();
+    let unknown_sess = SessionId::new();
+    state.register_session(s1, ws_id, "agent-1", "bash")?;
+    state.register_session(s2, ws_id, "agent-2", "bash")?;
+
+    assert_eq!(
+        state.link_session_to_context(unknown_sess, ctx_id),
+        Err(DomainError::SessionNotFound {
+            session: unknown_sess
+        })
+    );
+    assert_eq!(
+        state.link_session_to_context(s1, missing_ctx),
+        Err(DomainError::NavigationContextNotFound {
+            context: missing_ctx
+        })
+    );
+
+    state.link_session_to_context(s1, ctx_id)?;
+    state.link_session_to_context(s2, ctx_id)?;
+    assert_eq!(state.session_context_id(s1), Some(ctx_id));
+    assert_eq!(state.session_context_id(s2), Some(ctx_id));
+
+    // Opening a tab via s1's effective context is immediately visible to s2
+    let shared_tab = Tab {
+        id: TabId::new(),
+        title: "lib.rs".to_owned(),
+        payload: TabKind::File {
+            path: "src/lib.rs".to_owned(),
+        },
+    };
+    state
+        .effective_session_context_mut(s1)?
+        .open_tab(shared_tab.clone())?;
+    assert_eq!(
+        state.effective_session_context(s2).map(|c| c.tabs().len()),
+        Some(1)
+    );
+    assert_eq!(
+        state
+            .effective_session_context(s2)
+            .map(NavigationContext::name),
+        Some("Security Audit")
+    );
+
+    // Removing s1 does NOT delete the persisted NavigationContext
+    state.remove_session(s1)?;
+    assert_eq!(state.session_context_id(s1), None);
+    assert!(state.navigation_context(ctx_id).is_some());
+    assert_eq!(
+        state.navigation_context(ctx_id).map(|c| c.tabs().len()),
+        Some(1)
+    );
+
+    // Full serde roundtrip preserves saved_contexts, ambient_context, and session_context_links
+    let serialized = serde_json::to_string(&state)?;
+    let restored: CockpitState = serde_json::from_str(&serialized)?;
+    assert_eq!(restored, state);
+
+    // Deleting a persisted context clears links and falls back to inline registry context
+    assert_eq!(
+        state.delete_navigation_context(missing_ctx),
+        Err(DomainError::NavigationContextNotFound {
+            context: missing_ctx
+        })
+    );
+    state.delete_navigation_context(ctx_id)?;
+    assert!(state.saved_contexts().is_empty());
+    assert_eq!(state.session_context_id(s2), None);
+    assert_eq!(
+        state.effective_session_context(s2).map(|c| c.tabs().len()),
+        Some(0)
+    );
+    state
+        .effective_session_context_mut(s2)?
+        .open_tab(shared_tab)?;
+    assert_eq!(
+        state.effective_session_context(s2).map(|c| c.tabs().len()),
+        Some(1)
+    );
+
+    Ok(())
+}
