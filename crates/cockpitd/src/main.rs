@@ -8,7 +8,12 @@ use std::sync::Arc;
 use cockpit_ingress::IngressMode;
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
-use cockpitd::state::{AppState, AuthConfig};
+use cockpitd::lan::{
+    cockpit_state_dir, ensure_lan_pairing_token, ensure_lan_tls_acceptor, serve_lan_https,
+    LanConfig,
+};
+use cockpitd::state::{AppState, AuthConfig, IngressChannel};
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -36,23 +41,80 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|s| !s.trim().is_empty());
 
+    let lan_cfg = match LanConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!("Invalid Home LAN configuration; continuing loopback-only: {err}");
+            None
+        }
+    };
+    let (lan_token, lan_url, lan_acceptor) = if let Some(ref cfg) = lan_cfg {
+        let lan_init = (|| -> Result<(String, String, tokio_rustls::TlsAcceptor), Box<dyn std::error::Error>> {
+            let state_dir = cockpit_state_dir()?;
+            let token = ensure_lan_pairing_token(&state_dir)?;
+            let hostname = std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "cockpit".to_owned());
+            let acceptor = ensure_lan_tls_acceptor(&state_dir.join("tls"), cfg.lan_ip, &hostname)?;
+            Ok((token, cfg.url(), acceptor))
+        })();
+        match lan_init {
+            Ok((token, url, acceptor)) => (Some(token), Some(url), Some(acceptor)),
+            Err(err) => {
+                tracing::error!(
+                    "Failed to initialize Home LAN TLS/token; continuing loopback-only: {err}"
+                );
+                (None, None, None)
+            }
+        }
+    } else {
+        (None, None, None)
+    };
+
     let app_state = Arc::new(AppState::new(
         initial_state,
         Box::new(runtime),
         store,
         AuthConfig {
             allowed_tailscale_user,
+            lan_token,
+            lan_url,
         },
     ));
 
-    let router = build_router(app_state);
+    let loopback_router =
+        build_router(Arc::clone(&app_state)).layer(axum::Extension(IngressChannel::Loopback));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let lan_handle = match (lan_cfg, lan_acceptor) {
+        (Some(cfg), Some(acceptor)) => {
+            let lan_router = build_router(Arc::clone(&app_state))
+                .layer(axum::Extension(IngressChannel::HomeLan));
+            let lan_active = Arc::clone(&app_state.lan_active);
+            let lan_shutdown = shutdown_rx.clone();
+            Some(tokio::spawn(async move {
+                serve_lan_https(cfg, acceptor, lan_router, lan_active, lan_shutdown).await;
+            }))
+        }
+        _ => None,
+    };
+
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("cockpitd listening on http://{addr}");
 
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+    axum::serve(listener, loopback_router)
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await?;
+
+    if let Some(handle) = lan_handle {
+        let _ = handle.await;
+    }
 
     tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");
     Ok(())

@@ -1,16 +1,30 @@
 //! Shared application state for `cockpitd`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
 use cockpit_session::{AtomicStateStore, SessionRuntime};
 
-/// Optional Tailscale identity allowlist for requests fronted by `tailscale serve`.
+/// Unspoofable listener-level ingress channel attached via Axum `Extension` per TCP/TLS listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngressChannel {
+    /// Arrived on the loopback `127.0.0.1` listener (local browser or `tailscale serve`).
+    Loopback,
+    /// Arrived on the Home LAN HTTPS listener (`<private-lan-ip>:<lan-port>`).
+    HomeLan,
+}
+
+/// Independent authentication & ingress configuration for VPN (Tailscale) and Home LAN HTTPS.
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfig {
-    /// When `Some`, requests carrying `Tailscale-User-Login` must match this exact user.
+    /// When `Some`, loopback/Tailscale requests must carry `Tailscale-User-Login` matching this user.
     pub allowed_tailscale_user: Option<String>,
+    /// When `Some`, Home LAN HTTPS requests must present this pairing token via `__Host-cockpit_lan` cookie or header.
+    pub lan_token: Option<String>,
+    /// Advertised Home LAN HTTPS URL (e.g. `https://192.168.1.42:7443`) when LAN mode is active.
+    pub lan_url: Option<String>,
 }
 
 /// Shared daemon state injected into Axum handlers.
@@ -20,6 +34,8 @@ pub struct AppState {
     pub store: AtomicStateStore,
     pub leases: Mutex<HashMap<SessionId, ViewportLease>>,
     pub auth: AuthConfig,
+    /// Reflects whether the Home LAN HTTPS listener is currently bound and healthy.
+    pub lan_active: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -35,6 +51,7 @@ impl AppState {
             store,
             leases: Mutex::new(HashMap::new()),
             auth,
+            lan_active: Arc::new(AtomicBool::new(false)),
         }
     }
 

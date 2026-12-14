@@ -7,13 +7,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use cockpit_core::CockpitState;
 use cockpit_session::AtomicStateStore;
 use cockpit_testing::MockSessionRuntime;
-use cockpitd::api::{check_same_origin, check_tailscale_auth};
+use cockpitd::api::{check_channel_auth, check_same_origin, check_tailscale_auth};
 use cockpitd::files::{
     create_directory, create_directory_multi, create_file, create_file_multi, delete_path,
     delete_path_multi, list_directory, list_directory_multi, read_file_view, read_file_view_multi,
     rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
-use cockpitd::state::{AppState, AuthConfig};
+use cockpitd::lan::{ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac};
+use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use uuid::Uuid;
 
 struct TempDir(PathBuf);
@@ -68,6 +69,8 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
         AtomicStateStore::new(dir.0.join("state.json")),
         AuthConfig {
             allowed_tailscale_user: Some("owner@example.com".to_owned()),
+            lan_token: None,
+            lan_url: None,
         },
     );
 
@@ -267,6 +270,84 @@ fn symlink_deletion_unlinks_only_and_atomic_write_preserves_permissions(
     write_file_atomic(&dir.0, "run.sh", &view.etag, "#!/bin/sh\necho updated\n")?;
     let mode = fs::metadata(&script)?.permissions().mode() & 0o777;
     assert_eq!(mode, 0o755);
+
+    Ok(())
+}
+
+#[test]
+fn lan_auth_and_gateway_mac_and_tls_generation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+
+    // Pure Linux /proc/net/{route,arp} parser picks lowest-metric route & checks interface + ATF_COM
+    let route_sample = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+eth0\t00000000\t0201A8C0\t0003\t0\t0\t900\t00000000\t0\t0\t0
+wlp2s0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+";
+    let arp_sample = "\
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.2      0x1         0x2         11:22:33:44:55:66     *        eth0
+192.168.1.1      0x1         0x0         00:00:00:00:00:00     *        wlp2s0
+192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:01     *        wlp2s0
+";
+    let mac = parse_default_gateway_mac(route_sample, arp_sample)
+        .ok_or("expected gateway MAC to be parsed")?;
+    assert_eq!(mac.to_string(), "aa:bb:cc:dd:ee:01");
+
+    // Pairing token is 64 hex chars and stable across reloads
+    let tok1 = ensure_lan_pairing_token(&dir.0)?;
+    assert_eq!(tok1.len(), 64);
+    let tok2 = ensure_lan_pairing_token(&dir.0)?;
+    assert_eq!(tok1, tok2);
+
+    // Local-CA / self-signed TLS acceptor builds cleanly for private LAN IP
+    let _acceptor = ensure_lan_tls_acceptor(
+        &dir.0.join("tls"),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 42)),
+        "kitchen-host",
+    )?;
+
+    // Independent LAN & VPN auth checks on the same AppState
+    let app = AppState::new(
+        CockpitState::new(),
+        Box::new(MockSessionRuntime::new()),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig {
+            allowed_tailscale_user: Some("owner@example.com".to_owned()),
+            lan_token: Some(tok1.clone()),
+            lan_url: Some("https://192.168.1.42:7443".to_owned()),
+        },
+    );
+
+    // CRITICAL regression: Host: localhost + spoofed Tailscale-User-Login on HomeLan channel MUST fail 401!
+    let mut spoofed_lan = HeaderMap::new();
+    spoofed_lan.insert("Host", HeaderValue::from_static("127.0.0.1:7000"));
+    spoofed_lan.insert(
+        "Tailscale-User-Login",
+        HeaderValue::from_static("owner@example.com"),
+    );
+    let err = check_channel_auth(&spoofed_lan, IngressChannel::HomeLan, &app)
+        .err()
+        .ok_or("expected 401 for spoofed Host/Tailscale header on HomeLan channel")?;
+    assert_eq!(err.status, StatusCode::UNAUTHORIZED);
+
+    // HomeLan channel with valid __Host-cockpit_lan cookie -> Ok (no Tailscale header needed)
+    let mut lan_with_cookie = HeaderMap::new();
+    lan_with_cookie.insert("Host", HeaderValue::from_static("192.168.1.42:7443"));
+    lan_with_cookie.insert(
+        "Cookie",
+        HeaderValue::from_str(&format!("__Host-cockpit_lan={tok1}"))?,
+    );
+    assert!(check_channel_auth(&lan_with_cookie, IngressChannel::HomeLan, &app).is_ok());
+
+    // Loopback/VPN channel with Tailscale MagicDNS Host + Tailscale header -> Ok (no LAN cookie needed)
+    let mut vpn_headers = HeaderMap::new();
+    vpn_headers.insert("Host", HeaderValue::from_static("mybox.tailnet.ts.net"));
+    vpn_headers.insert(
+        "Tailscale-User-Login",
+        HeaderValue::from_static("owner@example.com"),
+    );
+    assert!(check_channel_auth(&vpn_headers, IngressChannel::Loopback, &app).is_ok());
 
     Ok(())
 }

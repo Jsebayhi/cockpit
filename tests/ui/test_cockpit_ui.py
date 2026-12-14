@@ -582,3 +582,47 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
     assert iframe.get_attribute("sandbox") == ""
     assert pg.evaluate("Boolean(window.__xss_pwned)") is False
     ctx.close()
+
+
+def test_multi_client_independent_sessions_not_screen_mirroring(browser: Browser, live_daemon: str) -> None:
+    """Verify two independent browsers (office + kitchen) can view different sessions & files simultaneously."""
+    office_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    kitchen_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    office_pg = office_ctx.new_page()
+    kitchen_pg = kitchen_ctx.new_page()
+
+    office_pg.goto(live_daemon, wait_until="networkidle")
+    kitchen_pg.goto(live_daemon, wait_until="networkidle")
+
+    # Launch two distinct sessions
+    office_pg.locator("#btn-new-session").click()
+    office_pg.fill("#sess-name", "office-sess")
+    office_pg.fill("#sess-cmd", "bash --norc")
+    office_pg.locator("#btn-submit-session").click()
+    expect(office_pg.locator("#active-session-label")).to_have_text("office-sess")
+
+    kitchen_pg.locator("#btn-new-session").click()
+    kitchen_pg.fill("#sess-name", "kitchen-sess")
+    kitchen_pg.fill("#sess-cmd", "bash --norc")
+    kitchen_pg.locator("#btn-submit-session").click()
+    expect(kitchen_pg.locator("#active-session-label")).to_have_text("kitchen-sess")
+
+    # Open different files in each session
+    office_pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(office_pg.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    kitchen_pg.locator('#file-tree .tree-node[data-path="file_b.txt"]').click()
+    expect(kitchen_pg.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+    # Reload both browsers: each retains its own independent session & open file (no screen mirroring!)
+    office_pg.reload(wait_until="networkidle")
+    kitchen_pg.reload(wait_until="networkidle")
+
+    expect(office_pg.locator("#active-session-label")).to_have_text("office-sess")
+    expect(office_pg.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    expect(kitchen_pg.locator("#active-session-label")).to_have_text("kitchen-sess")
+    expect(kitchen_pg.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+    office_ctx.close()
+    kitchen_ctx.close()

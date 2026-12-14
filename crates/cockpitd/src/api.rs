@@ -2,11 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cockpit_core::{
@@ -22,7 +24,7 @@ use crate::files::{
     create_directory_multi, create_file_multi, delete_path_multi, list_directory_multi,
     read_file_view_multi, rename_path_multi, write_file_atomic_multi, FileApiError,
 };
-use crate::state::AppState;
+use crate::state::{AppState, IngressChannel};
 
 /// Structured JSON API error response.
 #[derive(Debug, Serialize)]
@@ -113,26 +115,157 @@ pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Verifies same-origin browser safety and fail-closed Tailscale identity allowlist when configured.
-pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn extract_lan_token(headers: &HeaderMap) -> Option<&str> {
+    if let Some(val) = headers
+        .get("X-Cockpit-Lan-Token")
+        .and_then(|v| v.to_str().ok())
+    {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    let cookie_hdr = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    for part in cookie_hdr.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == "__Host-cockpit_lan" || k.trim() == "cockpit_lan" {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Unspoofable listener-aware authentication check (never infers LAN vs Loopback from `Host`).
+pub fn check_channel_auth(
+    headers: &HeaderMap,
+    channel: IngressChannel,
+    state: &AppState,
+) -> Result<(), ApiError> {
     check_same_origin(headers)?;
-    let Some(expected_user) = &state.auth.allowed_tailscale_user else {
-        return Ok(());
-    };
-    let Some(header_val) = headers.get("Tailscale-User-Login") else {
+
+    match channel {
+        IngressChannel::HomeLan => {
+            let Some(expected_token) = &state.auth.lan_token else {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "LAN access is not enabled on this Cockpit instance",
+                ));
+            };
+            let Some(provided) = extract_lan_token(headers) else {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "LAN pairing required",
+                ));
+            };
+            if !constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "Invalid LAN pairing token",
+                ));
+            }
+            Ok(())
+        }
+        IngressChannel::Loopback => {
+            let Some(expected_user) = &state.auth.allowed_tailscale_user else {
+                return Ok(());
+            };
+            let Some(header_val) = headers.get("Tailscale-User-Login") else {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "Missing required Tailscale identity header",
+                ));
+            };
+            let actual = header_val.to_str().unwrap_or_default();
+            if actual != expected_user {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "Tailscale identity is not authorized for this Cockpit instance",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Loopback/Tailscale auth helper (for unit tests).
+pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+    check_channel_auth(headers, IngressChannel::Loopback, state)
+}
+
+/// Router-level middleware enforcing unspoofable listener-tagged `IngressChannel` auth on all
+/// protected routes (`/api/v1/*` except `/api/v1/auth/pair`).
+pub async fn enforce_channel_auth(
+    State(app): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let is_public = path == "/" || path == "/healthz" || path == "/api/v1/auth/pair";
+    if !is_public {
+        let channel = req
+            .extensions()
+            .get::<IngressChannel>()
+            .copied()
+            .unwrap_or(IngressChannel::Loopback);
+        if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
+            return err.into_response();
+        }
+    }
+    next.run(req).await
+}
+
+#[derive(Deserialize)]
+pub struct PairLanRequest {
+    pub token: String,
+}
+
+/// Exchanges a Home LAN pairing token for an `__Host-cockpit_lan` `HttpOnly; Secure; SameSite=Strict` cookie.
+pub async fn pair_lan_client(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<PairLanRequest>,
+) -> Result<Response, ApiError> {
+    check_same_origin(&headers)?;
+    let Some(expected) = &app.auth.lan_token else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Missing required Tailscale identity header",
+            "LAN access is not enabled on this Cockpit instance",
         ));
     };
-    let actual = header_val.to_str().unwrap_or_default();
-    if actual != expected_user {
+    if !constant_time_eq(req.token.trim().as_bytes(), expected.as_bytes()) {
         return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Tailscale identity is not authorized for this Cockpit instance",
+            StatusCode::UNAUTHORIZED,
+            "Invalid LAN pairing token",
         ));
     }
-    Ok(())
+    let cookie = format!(
+        "__Host-cockpit_lan={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000",
+        expected
+    );
+    let mut resp_headers = HeaderMap::new();
+    let cookie_val = axum::http::HeaderValue::from_str(&cookie)
+        .map_err(|_| ApiError::internal("invalid cookie value"))?;
+    resp_headers.insert(axum::http::header::SET_COOKIE, cookie_val);
+    resp_headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
 }
 
 #[derive(Serialize)]
@@ -163,6 +296,9 @@ pub struct SessionStatusView {
 pub struct StateSnapshotResponse {
     pub version: &'static str,
     pub git_sha: &'static str,
+    pub lan_enabled: bool,
+    pub lan_url: Option<String>,
+    pub vpn_enabled: bool,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
@@ -203,7 +339,7 @@ pub async fn get_state(
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
 ) -> Result<Json<StateSnapshotResponse>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let live_names_result: Option<HashSet<String>> = {
         let rt = app
@@ -244,6 +380,13 @@ pub async fn get_state(
     Ok(Json(StateSnapshotResponse {
         version: env!("CARGO_PKG_VERSION"),
         git_sha: env!("COCKPIT_GIT_SHA"),
+        lan_enabled: app.lan_active.load(Ordering::SeqCst),
+        lan_url: if app.lan_active.load(Ordering::SeqCst) {
+            app.auth.lan_url.clone()
+        } else {
+            None
+        },
+        vpn_enabled: app.auth.allowed_tailscale_user.is_some(),
         workspaces,
         sessions,
         active_session,
@@ -273,7 +416,7 @@ pub async fn browse_host_dirs(
     State(app): State<Arc<AppState>>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<BrowseDirsResponse>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
@@ -357,7 +500,7 @@ pub async fn create_workspace(
     State(app): State<Arc<AppState>>,
     Json(req): Json<CreateWorkspaceRequest>,
 ) -> Result<(StatusCode, Json<Workspace>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let mut ws = Workspace::new(req.name, req.root_path)
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -409,7 +552,7 @@ pub async fn add_workspace_root(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<WorkspaceRootRequest>,
 ) -> Result<Json<Workspace>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let trimmed = req.path.trim();
     if !Path::new(trimmed).is_dir() {
@@ -443,7 +586,7 @@ pub async fn remove_workspace_root(
     AxumPath(raw_id): AxumPath<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<Workspace>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let target_path = query
         .path
@@ -471,7 +614,7 @@ pub async fn delete_workspace(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
     let ws_id = WorkspaceId(raw_id);
 
     let session_ids: Vec<SessionId> = {
@@ -546,7 +689,7 @@ pub async fn create_session(
     State(app): State<Arc<AppState>>,
     Json(req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     if req.name.trim().is_empty() {
         return Err(ApiError::new(
@@ -697,7 +840,7 @@ pub async fn switch_session(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<Json<NavigationContext>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_id);
     let mut guard = app
@@ -730,7 +873,7 @@ pub async fn rename_session(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<RenameSessionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_id);
     let mut guard = app
@@ -751,7 +894,7 @@ pub async fn delete_session(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_id);
     {
@@ -795,7 +938,7 @@ pub async fn open_tab(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<OpenTabRequest>,
 ) -> Result<(StatusCode, Json<Tab>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_id);
     let tab = Tab {
@@ -825,7 +968,7 @@ pub async fn close_tab(
     State(app): State<Arc<AppState>>,
     AxumPath((raw_session_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_session_id);
     let tab_id = TabId(raw_tab_id);
@@ -850,7 +993,7 @@ pub async fn focus_tab(
     State(app): State<Arc<AppState>>,
     AxumPath((raw_session_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_session_id);
     let tab_id = TabId(raw_tab_id);
@@ -881,7 +1024,7 @@ pub async fn update_navigation(
     AxumPath(raw_session_id): AxumPath<Uuid>,
     Json(req): Json<UpdateNavigationRequest>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_session_id);
     let mut guard = app
@@ -909,7 +1052,7 @@ pub async fn create_navigation_context(
     State(app): State<Arc<AppState>>,
     Json(req): Json<CreateNavigationContextRequest>,
 ) -> Result<(StatusCode, Json<NavigationContext>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let mut guard = app
@@ -942,7 +1085,7 @@ pub async fn update_navigation_context(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<UpdateNavigationContextRequest>,
 ) -> Result<Json<NavigationContext>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_id);
     let mut guard = app
@@ -976,7 +1119,7 @@ pub async fn delete_navigation_context(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_id);
     let mut guard = app
@@ -998,7 +1141,7 @@ pub async fn open_context_tab(
     AxumPath(raw_ctx_id): AxumPath<Uuid>,
     Json(req): Json<OpenTabRequest>,
 ) -> Result<(StatusCode, Json<Tab>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_ctx_id);
     let tab = Tab {
@@ -1027,7 +1170,7 @@ pub async fn close_context_tab(
     State(app): State<Arc<AppState>>,
     AxumPath((raw_ctx_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_ctx_id);
     let tab_id = TabId(raw_tab_id);
@@ -1051,7 +1194,7 @@ pub async fn focus_context_tab(
     State(app): State<Arc<AppState>>,
     AxumPath((raw_ctx_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_ctx_id);
     let tab_id = TabId(raw_tab_id);
@@ -1081,7 +1224,7 @@ pub async fn link_session_navigation_context(
     AxumPath(raw_session_id): AxumPath<Uuid>,
     Json(req): Json<LinkSessionContextRequest>,
 ) -> Result<Json<NavigationContext>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_session_id);
     let ctx_id = NavigationContextId(req.navigation_context_id);
@@ -1114,7 +1257,7 @@ pub async fn open_ambient_tab(
     State(app): State<Arc<AppState>>,
     Json(req): Json<OpenAmbientTabRequest>,
 ) -> Result<(StatusCode, Json<Tab>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let tab = Tab {
         id: TabId::new(),
@@ -1147,7 +1290,7 @@ pub async fn close_ambient_tab(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_tab_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let tab_id = TabId(raw_tab_id);
     let mut guard = app
@@ -1174,7 +1317,7 @@ pub async fn focus_ambient_tab(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_tab_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let tab_id = TabId(raw_tab_id);
     let mut guard = app
@@ -1207,7 +1350,7 @@ pub async fn update_ambient_navigation(
     State(app): State<Arc<AppState>>,
     Json(req): Json<UpdateAmbientRequest>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let mut guard = app
         .state
@@ -1241,7 +1384,7 @@ pub async fn send_session_input(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<SessionInputRequest>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let session_id = SessionId(raw_id);
     let mut rt = app
@@ -1293,7 +1436,7 @@ pub async fn get_workspace_tree(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<Vec<crate::files::TreeEntry>>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let rel = query.path.unwrap_or_default();
@@ -1307,7 +1450,7 @@ pub async fn get_workspace_file(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<crate::files::FileViewResponse>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let rel = query
@@ -1330,7 +1473,7 @@ pub async fn create_workspace_file(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Json(req): Json<CreateFileRequest>,
 ) -> Result<(StatusCode, Json<crate::files::FileViewResponse>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let view = create_file_multi(&roots, &req.path, &req.content)?;
@@ -1348,7 +1491,7 @@ pub async fn create_workspace_dir(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Json(req): Json<CreateDirRequest>,
 ) -> Result<(StatusCode, Json<crate::files::TreeEntry>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let entry = create_directory_multi(&roots, &req.path)?;
@@ -1367,7 +1510,7 @@ pub async fn rename_workspace_path(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Json(req): Json<RenamePathRequest>,
 ) -> Result<Json<crate::files::TreeEntry>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let entry = rename_path_multi(&roots, &req.from, &req.to)?;
@@ -1380,7 +1523,7 @@ pub async fn delete_workspace_path(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let rel = query
@@ -1403,7 +1546,7 @@ pub async fn save_workspace_file(
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Json(req): Json<SaveFileRequest>,
 ) -> Result<Json<crate::files::FileViewResponse>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let updated = write_file_atomic_multi(&roots, &req.path, &req.etag, &req.content)?;
@@ -1463,7 +1606,7 @@ pub async fn create_profile(
     State(app): State<Arc<AppState>>,
     Json(req): Json<ProfilePayloadRequest>,
 ) -> Result<(StatusCode, Json<SessionProfile>), ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
     let profile = build_profile(ProfileId::new(), req)?;
     let mut guard = app
         .state
@@ -1482,7 +1625,7 @@ pub async fn update_profile(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<ProfilePayloadRequest>,
 ) -> Result<Json<SessionProfile>, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
     let profile = build_profile(ProfileId(raw_id), req)?;
     let mut guard = app
         .state
@@ -1502,7 +1645,7 @@ pub async fn delete_profile(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
     let mut guard = app
         .state
         .lock()
@@ -1525,7 +1668,12 @@ pub struct WsQuery {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WsControlFrame {
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        claim: bool,
+    },
 }
 
 pub async fn session_ws(
@@ -1535,7 +1683,7 @@ pub async fn session_ws(
     Query(query): Query<WsQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    check_tailscale_auth(&headers, &app)?;
+    let _ = &headers;
     let session_id = SessionId(raw_id);
     let cols = query.cols.unwrap_or(120).clamp(20, 400);
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
@@ -1550,9 +1698,26 @@ async fn handle_session_ws(
     session_id: SessionId,
     initial_geometry: ViewportGeometry,
 ) {
+    let client_id = ClientId::new();
+    // Respect an existing ViewportLease holder BEFORE attaching so passive viewers don't shrink tmux.
+    let attach_geometry = if let Ok(mut leases) = app.leases.lock() {
+        let lease = leases
+            .entry(session_id)
+            .or_insert_with(|| ViewportLease::new(initial_geometry));
+        if lease.holder().is_none() {
+            lease.claim(client_id);
+            let _ = lease.authorize_resize(client_id, initial_geometry);
+            initial_geometry
+        } else {
+            lease.geometry()
+        }
+    } else {
+        initial_geometry
+    };
+
     let attached = {
         match app.runtime.lock() {
-            Ok(rt) => rt.attach_pty(session_id, initial_geometry),
+            Ok(rt) => rt.attach_pty(session_id, attach_geometry),
             Err(_) => return,
         }
     };
@@ -1605,13 +1770,6 @@ async fn handle_session_ws(
     });
 
     let pty = Arc::new(std::sync::Mutex::new(pty));
-    let client_id = ClientId::new();
-    if let Ok(mut leases) = app.leases.lock() {
-        let lease = leases
-            .entry(session_id)
-            .or_insert_with(|| ViewportLease::new(initial_geometry));
-        lease.claim(client_id);
-    }
 
     let mut pty_eof = false;
     loop {
@@ -1633,13 +1791,33 @@ async fn handle_session_ws(
                     Message::Text(text) => {
                         let s: &str = &text;
                         if s.starts_with('{') {
-                            if let Ok(WsControlFrame::Resize { cols, rows }) = serde_json::from_str::<WsControlFrame>(s) {
+                            if let Ok(WsControlFrame::Resize { cols, rows, claim }) =
+                                serde_json::from_str::<WsControlFrame>(s)
+                            {
                                 if let Ok(geom) = ViewportGeometry::new(cols, rows) {
-                                    if let Ok(guard) = pty.lock() {
-                                        let _ = guard.resize(geom);
+                                    let allowed = if let Ok(mut leases) = app.leases.lock() {
+                                        let lease = leases
+                                            .entry(session_id)
+                                            .or_insert_with(|| ViewportLease::new(geom));
+                                        if claim || lease.holder().is_none() {
+                                            lease.claim(client_id);
+                                        }
+                                        lease.authorize_resize(client_id, geom).is_ok()
+                                    } else {
+                                        false
+                                    };
+                                    if allowed {
+                                        if let Ok(guard) = pty.lock() {
+                                            let _ = guard.resize(geom);
+                                        }
                                     }
                                 }
                                 continue;
+                            }
+                        }
+                        if let Ok(mut leases) = app.leases.lock() {
+                            if let Some(lease) = leases.get_mut(&session_id) {
+                                lease.claim(client_id);
                             }
                         }
                         if let Ok(mut guard) = pty.lock() {

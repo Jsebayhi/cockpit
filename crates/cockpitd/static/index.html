@@ -486,7 +486,7 @@
             <span id="term-ws-path" class="term-path"></span>
           </div>
           <div style="display:flex;gap:6px">
-            <button class="icon-btn" onclick="fitAndResize()">Fit</button>
+            <button class="icon-btn" onclick="fitAndResize(true)" title="Fit terminal to this viewport and claim resize lease">Fit</button>
             <button id="btn-kill-session" class="icon-btn danger" onclick="killActiveSession()">Kill</button>
           </div>
         </div>
@@ -518,6 +518,7 @@
     <footer class="session-bar">
       <div id="session-bar-pills" class="session-pills"></div>
       <div class="session-meta">
+        <span id="ingress-badges" style="display:inline-flex;gap:4px;align-items:center"></span>
         <span id="status-text">Ready</span>
         <span id="term-dims">80 × 24</span>
       </div>
@@ -530,6 +531,24 @@
       <button id="mnav-editor" onclick="setMobilePane('editor')">Editor</button>
       <button id="mnav-sessions" onclick="openSessionWizard()">+ Session</button>
     </nav>
+  </div>
+
+  <!-- LAN Pairing Unlock Modal -->
+  <div id="lan-unlock-modal" class="modal-bg">
+    <div class="modal" style="max-width:420px">
+      <div class="modal-hdr"><span>🔐 Unlock Cockpit (Home LAN)</span></div>
+      <div style="font-size:12.5px;color:var(--muted)">
+        Enter the LAN pairing token from your main computer (<code>just lan-info</code>) to pair this browser via an HttpOnly Secure cookie.
+      </div>
+      <div class="field">
+        <label>Pairing Token</label>
+        <input id="lan-pair-token" type="password" placeholder="Paste 64-character pairing token" onkeydown="if(event.key==='Enter')submitLanPair()" />
+      </div>
+      <div id="lan-pair-error" style="color:var(--red);font-size:12px;display:none"></div>
+      <div class="modal-ftr">
+        <button id="btn-submit-lan-pair" class="primary" onclick="submitLanPair()">Unlock</button>
+      </div>
+    </div>
   </div>
 
   <!-- Add Workspace / Add Root Folder Modal -->
@@ -682,7 +701,8 @@
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
     let appState = { workspaces: [], sessions: [], active_session: null, profiles: [], navigation_contexts: [], ambient_context: null };
-    let selectedWorkspaceId = null;
+    let clientSessionId = sessionStorage.getItem("cockpit.sessionId") || null;
+    let selectedWorkspaceId = sessionStorage.getItem("cockpit.workspaceId") || null;
     let sidebarView = "files"; // "files" | "workspaces"
     let navMode = "session"; // "session" | "ambient"
     let wsNameManuallyEdited = false;
@@ -739,12 +759,12 @@
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
     });
 
-    function fitAndResize() {
+    function fitAndResize(claim = false) {
       try {
         fitAddon.fit();
         document.getElementById("term-dims").textContent = `${term.cols} × ${term.rows}`;
         if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+          ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows, claim }));
         }
       } catch (_) {}
     }
@@ -765,11 +785,32 @@
     // --- API & State ---
     async function api(path, opts = {}) {
       const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+      if (res.status === 401 && path !== "/api/v1/auth/pair") {
+        document.getElementById("lan-unlock-modal").classList.add("open");
+        throw new Error("LAN pairing required");
+      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({ error: res.statusText }));
         throw new Error(body.error || res.statusText);
       }
       return res.status === 204 ? null : res.json();
+    }
+
+    async function submitLanPair(explicitToken = null) {
+      const errEl = document.getElementById("lan-pair-error");
+      errEl.style.display = "none";
+      const token = (explicitToken ?? document.getElementById("lan-pair-token").value).trim();
+      if (!token) return;
+      try {
+        await api("/api/v1/auth/pair", { method: "POST", body: JSON.stringify({ token }) });
+        document.getElementById("lan-pair-token").value = "";
+        document.getElementById("lan-unlock-modal").classList.remove("open");
+        await refreshState();
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = "block";
+        document.getElementById("lan-unlock-modal").classList.add("open");
+      }
     }
 
     function setStatus(cls, text) {
@@ -778,8 +819,30 @@
       document.getElementById("status-text").textContent = text;
     }
 
+    function setClientSession(id) {
+      clientSessionId = id || null;
+      if (clientSessionId) sessionStorage.setItem("cockpit.sessionId", clientSessionId);
+      else sessionStorage.removeItem("cockpit.sessionId");
+    }
+
+    function setSelectedWorkspace(wsId) {
+      selectedWorkspaceId = wsId || null;
+      if (selectedWorkspaceId) sessionStorage.setItem("cockpit.workspaceId", selectedWorkspaceId);
+      else sessionStorage.removeItem("cockpit.workspaceId");
+    }
+
     function getActiveSession() {
-      return appState.sessions.find((s) => s.id === appState.active_session) || null;
+      if (clientSessionId) {
+        const local = appState.sessions.find((s) => s.id === clientSessionId);
+        if (local) return local;
+      }
+      const fallback = appState.sessions.find((s) => s.id === appState.active_session) || appState.sessions[0] || null;
+      if (fallback) {
+        setClientSession(fallback.id);
+      } else {
+        setClientSession(null);
+      }
+      return fallback;
     }
 
     function getActiveWorkspace() {
@@ -981,16 +1044,27 @@
           vEl.textContent = `v${appState.version}`;
           vEl.title = appState.git_sha ? `Cockpit v${appState.version} (${appState.git_sha})` : `Cockpit v${appState.version}`;
         }
+        const ingEl = document.getElementById("ingress-badges");
+        if (ingEl) {
+          const badges = [];
+          if (appState.lan_enabled) {
+            badges.push(`<span class="ctx-badge" title="${escapeHtml(appState.lan_url || "Home LAN HTTPS active")}">🏠 LAN</span>`);
+          }
+          if (appState.vpn_enabled) {
+            badges.push(`<span class="ctx-badge" title="Tailscale VPN auth active">🛡️ VPN</span>`);
+          }
+          ingEl.innerHTML = badges.join("");
+        }
         const activeSess = getActiveSession();
         const sessionChanged = lastRenderedSessionId !== (activeSess ? activeSess.id : null);
         lastRenderedSessionId = activeSess ? activeSess.id : null;
         if (!activeSess) navMode = "ambient";
 
         const prevWsId = selectedWorkspaceId;
-        if (activeSess) {
-          selectedWorkspaceId = activeSess.workspace_id;
+        if (activeSess && (sessionChanged || !selectedWorkspaceId || !appState.workspaces.some((w) => w.id === selectedWorkspaceId))) {
+          setSelectedWorkspace(activeSess.workspace_id);
         } else if (!selectedWorkspaceId || !appState.workspaces.some((w) => w.id === selectedWorkspaceId)) {
-          selectedWorkspaceId = appState.workspaces[0]?.id || null;
+          setSelectedWorkspace(appState.workspaces[0]?.id || null);
         }
         if (prevWsId !== selectedWorkspaceId) {
           dirCache.clear();
@@ -1104,7 +1178,7 @@
         launchBtn.textContent = "+";
         launchBtn.title = `Launch session in ${w.name}`;
         launchBtn.onclick = async () => {
-          selectedWorkspaceId = w.id;
+          setSelectedWorkspace(w.id);
           openSessionWizard(w.id);
         };
         const delBtn = document.createElement("button");
@@ -1149,11 +1223,13 @@
           sessWrap.className = "ws-card-sessions";
           for (const s of wsSessions) {
             const row = document.createElement("div");
-            row.className = "ws-sess-row" + (s.id === appState.active_session ? " active" : "");
+            const activeLocal = getActiveSession();
+            row.className = "ws-sess-row" + (activeLocal && s.id === activeLocal.id ? " active" : "");
             const tabCount = s.navigation?.tabs?.length || 0;
             row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
             row.onclick = async () => {
-              await api(`/api/v1/sessions/${s.id}/switch`, { method: "POST" });
+              navMode = "session";
+              setClientSession(s.id);
               await refreshState();
               setMobilePane("terminal");
             };
@@ -1166,7 +1242,7 @@
     }
 
     async function selectWorkspace(wsId) {
-      selectedWorkspaceId = wsId;
+      setSelectedWorkspace(wsId);
       dirCache.clear();
       expandedDirs.clear();
       const wsObj = appState.workspaces.find((w) => w.id === wsId);
@@ -1189,7 +1265,7 @@
     async function removeWorkspaceById(id, name) {
       if (!confirm(`Remove workspace '${name}' and close its sessions?`)) return;
       await api(`/api/v1/workspaces/${id}`, { method: "DELETE" });
-      if (selectedWorkspaceId === id) selectedWorkspaceId = null;
+      if (selectedWorkspaceId === id) setSelectedWorkspace(null);
       dirCache.clear();
       expandedDirs.clear();
       await refreshState();
@@ -1729,15 +1805,16 @@
         empty.textContent = "None active";
         bar.appendChild(empty);
       } else {
+        const activeLocal = getActiveSession();
         for (const s of appState.sessions) {
           const pill = document.createElement("div");
-          pill.className = "session-pill" + (s.id === appState.active_session ? " active" : "");
+          pill.className = "session-pill" + (activeLocal && s.id === activeLocal.id ? " active" : "");
           pill.dataset.sessionId = s.id;
           const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
           pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${labelPart}`;
           pill.onclick = async () => {
             navMode = "session";
-            await api(`/api/v1/sessions/${s.id}/switch`, { method: "POST" });
+            setClientSession(s.id);
             await refreshState();
             setMobilePane("terminal");
           };
@@ -2291,10 +2368,13 @@
         });
       }
       navMode = "session";
-      await api("/api/v1/sessions", {
+      const created = await api("/api/v1/sessions", {
         method: "POST",
         body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, navigation_context_id }),
       });
+      if (created && created.session_id) {
+        setClientSession(created.session_id);
+      }
       closeModals();
       await refreshState();
       setMobilePane("terminal");
@@ -2318,7 +2398,18 @@
       }
     }, { passive: false });
 
-    refreshState();
+    // Auto-pair if opened via one-click Home LAN pairing fragment (#pair=<token>), then strip fragment.
+    (async () => {
+      const hash = window.location.hash || "";
+      const m = hash.match(/#pair=([a-zA-Z0-9_-]+)/);
+      if (m && m[1]) {
+        const cleanUrl = window.location.pathname + window.location.search;
+        window.history.replaceState({}, "", cleanUrl);
+        await submitLanPair(m[1]);
+      } else {
+        await refreshState();
+      }
+    })();
   </script>
 </body>
 </html>

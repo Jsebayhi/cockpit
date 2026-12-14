@@ -107,6 +107,26 @@ deploy:
 ship bump="minor":
     ./scripts/ship.sh {{bump}}
 
+# Independently enable/disable/inspect Home LAN HTTPS access (Gateway-MAC pinned + pairing cookie)
+lan-enable port="7443":
+    ./scripts/lan-toggle.sh enable {{port}}
+
+lan-disable:
+    ./scripts/lan-toggle.sh disable
+
+lan-info:
+    ./scripts/lan-toggle.sh info
+
+# Independently enable/disable/inspect Tailscale VPN access (fail-closed Tailscale-User-Login)
+vpn-enable user:
+    ./scripts/vpn-toggle.sh enable {{user}}
+
+vpn-disable:
+    ./scripts/vpn-toggle.sh disable
+
+vpn-info:
+    ./scripts/vpn-toggle.sh info
+
 # Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
 explore python="python3": release
     {{python}} scripts/explore.py

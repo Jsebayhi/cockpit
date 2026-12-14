@@ -18,6 +18,7 @@ pub async fn index() -> impl IntoResponse {
     (
         [
             (header::CONTENT_SECURITY_POLICY, CSP_HEADER),
+            (header::REFERRER_POLICY, "no-referrer"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::X_FRAME_OPTIONS, "DENY"),
         ],

@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod files;
+pub mod lan;
 pub mod state;
 pub mod ui;
 
@@ -17,6 +18,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(ui::index))
         .route("/healthz", get(api::healthz))
+        .route("/api/v1/auth/pair", post(api::pair_lan_client))
         .route("/api/v1/state", get(api::get_state))
         .route("/api/v1/fs/browse", get(api::browse_host_dirs))
         .route("/api/v1/workspaces", post(api::create_workspace))
@@ -106,5 +108,9 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/sessions/{id}/input", post(api::send_session_input))
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&app_state),
+            api::enforce_channel_auth,
+        ))
         .with_state(app_state)
 }

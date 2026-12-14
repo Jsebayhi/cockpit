@@ -10,6 +10,7 @@ BIN_PATH="${BIN_DIR}/cockpitd"
 PREV_PATH="${BIN_DIR}/cockpitd.prev"
 NEW_PATH="${BIN_DIR}/cockpitd.new"
 UNIT_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+CONF_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/cockpit"
 UNIT_PATH="${UNIT_DIR}/cockpitd.service"
 
 echo "==> Running full verification gate (just verify)..."
@@ -35,6 +36,8 @@ KillMode=process
 Environment=RUST_LOG=info
 Environment=TERM=xterm-256color
 Environment=PATH=%h/.gemini/antigravity-cli/bin:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-${CONF_DIR}/lan.env
+EnvironmentFile=-${CONF_DIR}/vpn.env
 
 [Install]
 WantedBy=default.target
