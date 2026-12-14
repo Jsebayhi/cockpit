@@ -22,6 +22,12 @@ pub enum FileApiError {
     #[error("file '{0}' exceeds maximum viewable size (2 MiB)")]
     FileTooLarge(String),
 
+    #[error("invalid path: '{0}'")]
+    InvalidPath(String),
+
+    #[error("path already exists: '{0}'")]
+    AlreadyExists(String),
+
     #[error("ETag conflict on '{path}' (file changed on disk)")]
     Conflict {
         path: String,
@@ -208,4 +214,156 @@ pub fn write_file_atomic(
         is_binary: false,
         content: content.to_owned(),
     })
+}
+
+/// Validates a relative path for a not-yet-existing target strictly inside `workspace_root`.
+fn resolve_new_contained_path(
+    workspace_root: &Path,
+    rel_path: &str,
+) -> Result<(PathBuf, PathBuf, String), FileApiError> {
+    let canonical_root = fs::canonicalize(workspace_root)?;
+    let trimmed = rel_path
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    let rel = Path::new(trimmed);
+    let mut has_normal = false;
+    for component in rel.components() {
+        match component {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+            }
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+        }
+    }
+    if !has_normal {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+
+    let candidate = canonical_root.join(rel);
+    // Verify deepest existing ancestor cannot escape workspace_root via symlink.
+    let mut ancestor = candidate.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canonical_ancestor = fs::canonicalize(dir)?;
+            if !canonical_ancestor.starts_with(&canonical_root) {
+                return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+
+    Ok((canonical_root, candidate, trimmed.to_owned()))
+}
+
+/// Creates a new file strictly inside `workspace_root`, rejecting overwrites and escapes.
+pub fn create_file(
+    workspace_root: &Path,
+    rel_path: &str,
+    content: &str,
+) -> Result<FileViewResponse, FileApiError> {
+    let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
+    if target.exists() {
+        return Err(FileApiError::AlreadyExists(normalized));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = content.as_bytes();
+    let mut f = File::create_new(&target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            FileApiError::AlreadyExists(normalized.clone())
+        } else {
+            FileApiError::Io(err)
+        }
+    })?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+
+    let etag = blake3::hash(bytes).to_hex().to_string();
+    Ok(FileViewResponse {
+        path: normalized,
+        etag,
+        size_bytes: bytes.len() as u64,
+        is_binary: false,
+        content: content.to_owned(),
+    })
+}
+
+/// Creates a new directory strictly inside `workspace_root`, rejecting existing paths and escapes.
+pub fn create_directory(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry, FileApiError> {
+    let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
+    if target.exists() {
+        return Err(FileApiError::AlreadyExists(normalized));
+    }
+    fs::create_dir_all(&target)?;
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| normalized.clone());
+    Ok(TreeEntry {
+        name,
+        path: normalized,
+        is_dir: true,
+        size_bytes: 0,
+    })
+}
+
+/// Renames or moves a file/directory strictly inside `workspace_root`.
+pub fn rename_path(
+    workspace_root: &Path,
+    from_rel: &str,
+    to_rel: &str,
+) -> Result<TreeEntry, FileApiError> {
+    let canonical_root = fs::canonicalize(workspace_root)?;
+    let src = resolve_contained_path(&canonical_root, from_rel)?;
+    if src == canonical_root {
+        return Err(FileApiError::InvalidPath(from_rel.to_owned()));
+    }
+    let (_root, dst, normalized_dst) = resolve_new_contained_path(&canonical_root, to_rel)?;
+    if dst.exists() {
+        return Err(FileApiError::AlreadyExists(normalized_dst));
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&src, &dst)?;
+    let meta = fs::metadata(&dst)?;
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| normalized_dst.clone());
+    Ok(TreeEntry {
+        name,
+        path: normalized_dst,
+        is_dir: meta.is_dir(),
+        size_bytes: meta.len(),
+    })
+}
+
+/// Deletes a file or directory strictly inside `workspace_root` (never the workspace root itself).
+pub fn delete_path(workspace_root: &Path, rel_path: &str) -> Result<(), FileApiError> {
+    let canonical_root = fs::canonicalize(workspace_root)?;
+    let trimmed = rel_path
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    let target = resolve_contained_path(&canonical_root, trimmed)?;
+    if target == canonical_root {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    if target.is_dir() {
+        fs::remove_dir_all(&target)?;
+    } else {
+        fs::remove_file(&target)?;
+    }
+    Ok(())
 }

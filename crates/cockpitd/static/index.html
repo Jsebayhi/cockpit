@@ -123,11 +123,32 @@
     .tree-scroll { flex: 1; overflow-y: auto; padding: 4px 6px; }
     .tree-node {
       display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 5px;
-      cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden;
       font-size: 12.5px; color: var(--text);
     }
     .tree-node:hover { background: #21262d; }
     .tree-node.active { background: #1f6feb33; color: #79c0ff; }
+    .tree-node-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .tree-node-actions {
+      display: none; align-items: center; gap: 2px; flex-shrink: 0;
+    }
+    .tree-node:hover .tree-node-actions,
+    .tree-node.active .tree-node-actions { display: inline-flex; }
+    .tree-act-btn {
+      background: transparent; border: none; color: var(--muted); cursor: pointer;
+      padding: 1px 4px; border-radius: 4px; font-size: 11px; line-height: 1.2;
+    }
+    .tree-act-btn:hover { background: var(--surface-2); color: var(--text); }
+    .tree-act-btn.danger:hover { color: var(--red); }
+    .fs-inline-bar {
+      display: none; flex-direction: column; gap: 6px; padding: 8px;
+      border-bottom: 1px solid var(--border); background: var(--surface-2); flex-shrink: 0;
+    }
+    .fs-inline-bar.open { display: flex; }
+    .fs-inline-bar input {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--accent); border-radius: 5px; padding: 5px 8px; font-size: 12px;
+    }
     .caret { width: 12px; text-align: center; color: var(--muted); font-size: 10px; flex-shrink: 0; }
     .folder-icon { color: var(--folder); flex-shrink: 0; }
 
@@ -338,6 +359,7 @@
       .sidebar, .editor-pane, .terminal-pane { width: 100%; border-right: none; display: none; }
       .pane.mobile-active { display: flex; }
       .touch-bar { display: flex; }
+      .tree-node-actions { display: inline-flex; }
       footer.session-bar { display: none; }
       .mobile-nav { display: flex; }
     }
@@ -394,7 +416,22 @@
         <div id="view-files" class="sidebar-view">
           <div class="ws-current-bar">
             <span id="sidebar-ws-name" class="ws-current-name">📁 No workspace</span>
-            <button id="btn-remove-active-ws" class="icon-btn danger" style="display:none" title="Remove workspace" onclick="removeActiveWorkspace()">✕</button>
+            <div style="display:flex;gap:3px;flex-shrink:0">
+              <button id="btn-new-file" class="icon-btn" title="New File" onclick="openInlineCreate('file', '')">+📄</button>
+              <button id="btn-new-folder" class="icon-btn" title="New Folder" onclick="openInlineCreate('dir', '')">+📁</button>
+              <button id="btn-remove-active-ws" class="icon-btn danger" style="display:none" title="Remove workspace" onclick="removeActiveWorkspace()">✕</button>
+            </div>
+          </div>
+          <div id="fs-inline-bar" class="fs-inline-bar">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)">
+              <span id="fs-inline-label">New File</span>
+              <button type="button" class="icon-btn" onclick="closeInlineCreate()">✕</button>
+            </div>
+            <input id="fs-inline-input" placeholder="e.g. src/main.rs" onkeydown="if(event.key==='Enter')submitInlineCreate();if(event.key==='Escape')closeInlineCreate();" />
+            <div style="display:flex;justify-content:flex-end;gap:4px">
+              <button type="button" class="xs-btn" onclick="closeInlineCreate()">Cancel</button>
+              <button type="button" id="btn-fs-inline-submit" class="xs-btn primary" onclick="submitInlineCreate()">Create</button>
+            </div>
           </div>
           <div class="filter-wrap">
             <input id="file-filter" placeholder="Filter files..." oninput="renderTree()" />
@@ -1191,6 +1228,117 @@
       renderTree();
     }
 
+    // --- File & Folder CRUD in Files Pane ---
+    let pendingFsCreate = null; // { kind: "file" | "dir", parentDir: string }
+
+    function openInlineCreate(kind, parentDir = "") {
+      const wsObj = getActiveWorkspace();
+      if (!wsObj) { alert("Add a workspace first."); return; }
+      pendingFsCreate = { kind, parentDir };
+      const bar = document.getElementById("fs-inline-bar");
+      const lbl = document.getElementById("fs-inline-label");
+      const inp = document.getElementById("fs-inline-input");
+      const prefix = parentDir ? `${parentDir}/` : "";
+      lbl.textContent = kind === "dir"
+        ? `New Folder${parentDir ? ` in ${parentDir}` : ""}`
+        : `New File${parentDir ? ` in ${parentDir}` : ""}`;
+      inp.placeholder = kind === "dir" ? `${prefix}new-folder` : `${prefix}new-file.txt`;
+      inp.value = prefix;
+      bar.classList.add("open");
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+
+    function closeInlineCreate() {
+      pendingFsCreate = null;
+      document.getElementById("fs-inline-bar").classList.remove("open");
+      document.getElementById("fs-inline-input").value = "";
+    }
+
+    async function submitInlineCreate() {
+      if (!pendingFsCreate) return;
+      const wsObj = getActiveWorkspace();
+      if (!wsObj) return;
+      const raw = document.getElementById("fs-inline-input").value.trim().replace(/^\/+|\/+$/g, "");
+      if (!raw) return;
+      const { kind } = pendingFsCreate;
+      try {
+        if (kind === "dir") {
+          await api(`/api/v1/workspaces/${wsObj.id}/fs/dir`, {
+            method: "POST",
+            body: JSON.stringify({ path: raw }),
+          });
+          const parts = raw.split("/");
+          let acc = "";
+          for (const p of parts) {
+            acc = acc ? `${acc}/${p}` : p;
+            expandedDirs.add(acc);
+          }
+          persistExpandedDirs();
+          closeInlineCreate();
+          await reloadTree();
+        } else {
+          const created = await api(`/api/v1/workspaces/${wsObj.id}/fs/file`, {
+            method: "POST",
+            body: JSON.stringify({ path: raw, content: "" }),
+          });
+          const parts = created.path.split("/");
+          let acc = "";
+          for (let i = 0; i < parts.length - 1; i++) {
+            acc = acc ? `${acc}/${parts[i]}` : parts[i];
+            expandedDirs.add(acc);
+          }
+          persistExpandedDirs();
+          closeInlineCreate();
+          await reloadTree();
+          const title = parts[parts.length - 1];
+          await openFileInSession(wsObj.id, created.path, title);
+        }
+      } catch (err) {
+        alert(`Create failed: ${err.message}`);
+      }
+    }
+
+    async function renameFsEntry(wsId, entry) {
+      const next = prompt(`Rename '${entry.path}' to:`, entry.path);
+      if (!next || !next.trim() || next.trim() === entry.path) return;
+      try {
+        const updated = await api(`/api/v1/workspaces/${wsId}/fs/rename`, {
+          method: "POST",
+          body: JSON.stringify({ from: entry.path, to: next.trim() }),
+        });
+        if (expandedDirs.has(entry.path)) {
+          expandedDirs.delete(entry.path);
+          expandedDirs.add(updated.path);
+          persistExpandedDirs();
+        }
+        await reloadTree();
+        if (openFileState && openFileState.wsId === wsId && openFileState.path === entry.path && !updated.is_dir) {
+          await loadFileIntoEditor(wsId, updated.path);
+        }
+      } catch (err) {
+        alert(`Rename failed: ${err.message}`);
+      }
+    }
+
+    async function deleteFsEntry(wsId, entry) {
+      const kind = entry.is_dir ? "folder (and all contents)" : "file";
+      if (!confirm(`Delete ${kind} '${entry.path}'?`)) return;
+      try {
+        await api(`/api/v1/workspaces/${wsId}/fs?path=${encodeURIComponent(entry.path)}`, {
+          method: "DELETE",
+        });
+        expandedDirs.delete(entry.path);
+        persistExpandedDirs();
+        if (openFileState && openFileState.wsId === wsId && (openFileState.path === entry.path || openFileState.path.startsWith(entry.path + "/"))) {
+          clearEditor();
+        }
+        await reloadTree();
+      } catch (err) {
+        alert(`Delete failed: ${err.message}`);
+      }
+    }
+
     function fileIcon(name) {
       if (name.endsWith(".rs")) return "🦀";
       if (name.endsWith(".md")) return "📝";
@@ -1223,7 +1371,24 @@
           row.dataset.path = e.path;
           row.style.paddingLeft = `${8 + depth * 14}px`;
           if (e.is_dir) {
-            row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span><span class="folder-icon">📁</span><span>${escapeHtml(e.name)}</span>`;
+            row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span><span class="folder-icon">📁</span><span class="tree-node-label">${escapeHtml(e.name)}</span>`;
+            const acts = document.createElement("span");
+            acts.className = "tree-node-actions";
+            acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="new-file" title="New file in ${escapeHtml(e.name)}">+📄</button>` +
+              `<button type="button" class="tree-act-btn" data-act="new-dir" title="New folder in ${escapeHtml(e.name)}">+📁</button>` +
+              `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
+              `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`;
+            acts.onclick = (ev) => {
+              ev.stopPropagation();
+              const btn = ev.target.closest("[data-act]");
+              if (!btn) return;
+              const act = btn.dataset.act;
+              if (act === "new-file") openInlineCreate("file", e.path);
+              else if (act === "new-dir") openInlineCreate("dir", e.path);
+              else if (act === "rename") renameFsEntry(wsId, e);
+              else if (act === "delete") deleteFsEntry(wsId, e);
+            };
+            row.appendChild(acts);
             row.onclick = async () => {
               if (expandedDirs.has(e.path)) {
                 expandedDirs.delete(e.path);
@@ -1235,7 +1400,19 @@
               renderTree();
             };
           } else {
-            row.innerHTML = `<span class="caret"></span><span>${fileIcon(e.name)}</span><span>${escapeHtml(e.name)}</span>`;
+            row.innerHTML = `<span class="caret"></span><span>${fileIcon(e.name)}</span><span class="tree-node-label">${escapeHtml(e.name)}</span>`;
+            const acts = document.createElement("span");
+            acts.className = "tree-node-actions";
+            acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
+              `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`;
+            acts.onclick = (ev) => {
+              ev.stopPropagation();
+              const btn = ev.target.closest("[data-act]");
+              if (!btn) return;
+              if (btn.dataset.act === "rename") renameFsEntry(wsId, e);
+              else if (btn.dataset.act === "delete") deleteFsEntry(wsId, e);
+            };
+            row.appendChild(acts);
             row.onclick = () => openFileInSession(wsId, e.path, e.name);
           }
           container.appendChild(row);

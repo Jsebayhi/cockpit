@@ -8,7 +8,10 @@ use cockpit_core::CockpitState;
 use cockpit_session::AtomicStateStore;
 use cockpit_testing::MockSessionRuntime;
 use cockpitd::api::check_tailscale_auth;
-use cockpitd::files::{list_directory, read_file_view, FileApiError};
+use cockpitd::files::{
+    create_directory, create_file, delete_path, list_directory, read_file_view, rename_path,
+    FileApiError,
+};
 use cockpitd::state::{AppState, AuthConfig};
 use uuid::Uuid;
 
@@ -85,5 +88,64 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
         .err()
         .ok_or("expected 403 for unauthorized tailscale user")?;
     assert_eq!(err.status, StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+#[test]
+fn file_and_folder_crud_enforces_workspace_containment() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+
+    // Path traversal & root-deletion must be rejected.
+    assert!(matches!(
+        create_directory(&dir.0, "../escape"),
+        Err(FileApiError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        create_file(&dir.0, "../escape.txt", "nope"),
+        Err(FileApiError::PathTraversal(_))
+    ));
+    assert!(matches!(
+        delete_path(&dir.0, ""),
+        Err(FileApiError::InvalidPath(_))
+    ));
+
+    // Create directory & file inside it.
+    let created_dir = create_directory(&dir.0, "docs")?;
+    assert!(created_dir.is_dir);
+    assert_eq!(created_dir.path, "docs");
+    assert!(matches!(
+        create_directory(&dir.0, "docs"),
+        Err(FileApiError::AlreadyExists(_))
+    ));
+
+    let created_file = create_file(&dir.0, "docs/plan.md", "# Plan\n")?;
+    assert_eq!(created_file.path, "docs/plan.md");
+    assert_eq!(created_file.content, "# Plan\n");
+    assert!(matches!(
+        create_file(&dir.0, "docs/plan.md", "dup"),
+        Err(FileApiError::AlreadyExists(_))
+    ));
+
+    // Rename file, then rename folder.
+    let renamed_file = rename_path(&dir.0, "docs/plan.md", "docs/roadmap.md")?;
+    assert_eq!(renamed_file.path, "docs/roadmap.md");
+    assert!(!renamed_file.is_dir);
+
+    let renamed_dir = rename_path(&dir.0, "docs", "specs")?;
+    assert_eq!(renamed_dir.path, "specs");
+    assert!(renamed_dir.is_dir);
+
+    let view = read_file_view(&dir.0, "specs/roadmap.md")?;
+    assert_eq!(view.content, "# Plan\n");
+
+    // Delete file, then delete folder.
+    delete_path(&dir.0, "specs/roadmap.md")?;
+    assert!(matches!(
+        read_file_view(&dir.0, "specs/roadmap.md"),
+        Err(FileApiError::NotFound(_))
+    ));
+    delete_path(&dir.0, "specs")?;
+    assert!(list_directory(&dir.0, "")?.is_empty());
+
     Ok(())
 }

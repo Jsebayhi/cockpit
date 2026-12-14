@@ -453,3 +453,45 @@ def test_add_workspace_modal_folder_browser_and_default_name(page: Page) -> None
     # Submitting creates the workspace named 'subdir' without needing to type anything
     page.locator("#btn-submit-ws").click()
     expect(page.locator("#all-workspaces-list")).to_contain_text("subdir")
+
+
+def test_file_and_folder_crud_in_files_pane(page: Page) -> None:
+    """Verify creating, renaming, and deleting files and folders directly in the Files pane."""
+    page.locator("#tab-btn-files").click()
+
+    # Create a new folder via inline bar
+    page.locator("#btn-new-folder").click()
+    expect(page.locator("#fs-inline-bar")).to_be_visible()
+    page.fill("#fs-inline-input", "docs-new")
+    page.locator("#btn-fs-inline-submit").click()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-new"]')).to_be_visible()
+
+    # Create a new file inside docs-new -> auto-opens in editor
+    page.locator("#btn-new-file").click()
+    page.fill("#fs-inline-input", "docs-new/plan.md")
+    page.locator("#btn-fs-inline-submit").click()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_be_visible()
+    expect(page.locator('#tab-bar .tab[data-path="docs-new/plan.md"]')).to_be_visible()
+
+    # Rename file docs-new/plan.md -> docs-new/roadmap.md
+    file_row = page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')
+    file_row.hover()
+    page.once("dialog", lambda d: d.accept("docs-new/roadmap.md"))
+    file_row.locator('[data-act="rename"]').click()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-new/roadmap.md"]')).to_be_visible()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_have_count(0)
+
+    # Rename folder docs-new -> docs-renamed
+    dir_row = page.locator('#file-tree .tree-node[data-path="docs-new"]')
+    dir_row.hover()
+    page.once("dialog", lambda d: d.accept("docs-renamed"))
+    dir_row.locator('[data-act="rename"]').click()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_be_visible()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-new"]')).to_have_count(0)
+
+    # Delete folder docs-renamed
+    renamed_dir = page.locator('#file-tree .tree-node[data-path="docs-renamed"]')
+    renamed_dir.hover()
+    page.once("dialog", lambda d: d.accept())
+    renamed_dir.locator('[data-act="delete"]').click()
+    expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_have_count(0)

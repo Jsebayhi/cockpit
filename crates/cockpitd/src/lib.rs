@@ -26,6 +26,22 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             "/api/v1/workspaces/{id}/file",
             get(api::get_workspace_file).put(api::save_workspace_file),
         )
+        .route(
+            "/api/v1/workspaces/{id}/fs/file",
+            post(api::create_workspace_file),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/fs/dir",
+            post(api::create_workspace_dir),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/fs/rename",
+            post(api::rename_workspace_path),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/fs",
+            delete(api::delete_workspace_path),
+        )
         .route("/api/v1/profiles", post(api::create_profile))
         .route(
             "/api/v1/profiles/{id}",

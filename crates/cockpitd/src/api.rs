@@ -18,7 +18,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::files::{list_directory, read_file_view, write_file_atomic, FileApiError};
+use crate::files::{
+    create_directory, create_file, delete_path, list_directory, read_file_view, rename_path,
+    write_file_atomic, FileApiError,
+};
 use crate::state::AppState;
 
 /// Structured JSON API error response.
@@ -62,6 +65,8 @@ impl From<FileApiError> for ApiError {
         let status = match err {
             FileApiError::PathTraversal(_) => StatusCode::FORBIDDEN,
             FileApiError::NotFound(_) => StatusCode::NOT_FOUND,
+            FileApiError::InvalidPath(_) => StatusCode::BAD_REQUEST,
+            FileApiError::AlreadyExists(_) => StatusCode::CONFLICT,
             FileApiError::FileTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             FileApiError::Conflict { .. } => StatusCode::CONFLICT,
             FileApiError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -1158,6 +1163,119 @@ pub async fn get_workspace_file(
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
     let view = read_file_view(&root, &rel)?;
     Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+pub struct CreateFileRequest {
+    pub path: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+pub async fn create_workspace_file(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Json(req): Json<CreateFileRequest>,
+) -> Result<(StatusCode, Json<crate::files::FileViewResponse>), ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let root = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws = guard
+            .find_workspace(WorkspaceId(raw_ws_id))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+        std::path::PathBuf::from(ws.root_path())
+    };
+
+    let view = create_file(&root, &req.path, &req.content)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+#[derive(Deserialize)]
+pub struct CreateDirRequest {
+    pub path: String,
+}
+
+pub async fn create_workspace_dir(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Json(req): Json<CreateDirRequest>,
+) -> Result<(StatusCode, Json<crate::files::TreeEntry>), ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let root = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws = guard
+            .find_workspace(WorkspaceId(raw_ws_id))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+        std::path::PathBuf::from(ws.root_path())
+    };
+
+    let entry = create_directory(&root, &req.path)?;
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+#[derive(Deserialize)]
+pub struct RenamePathRequest {
+    pub from: String,
+    pub to: String,
+}
+
+pub async fn rename_workspace_path(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Json(req): Json<RenamePathRequest>,
+) -> Result<Json<crate::files::TreeEntry>, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let root = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws = guard
+            .find_workspace(WorkspaceId(raw_ws_id))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+        std::path::PathBuf::from(ws.root_path())
+    };
+
+    let entry = rename_path(&root, &req.from, &req.to)?;
+    Ok(Json(entry))
+}
+
+pub async fn delete_workspace_path(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Query(query): Query<PathQuery>,
+) -> Result<StatusCode, ApiError> {
+    check_tailscale_auth(&headers, &app)?;
+
+    let root = {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws = guard
+            .find_workspace(WorkspaceId(raw_ws_id))
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+        std::path::PathBuf::from(ws.root_path())
+    };
+
+    let rel = query
+        .path
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
+    delete_path(&root, &rel)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
