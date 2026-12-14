@@ -1,5 +1,12 @@
 # Authentication and Pairing Specification
 
+> **SUPERSEDING ARCHITECTURAL CONTRACT (NORTH_STAR.md):**
+> Plain-HTTP LAN cookie authentication and browser-side WebCrypto over plain HTTP (Mode B below) are **FORBIDDEN**.
+> * Default listener binds strictly to loopback/Unix socket. Zero `0.0.0.0` binding.
+> * **Phone / VPN:** Fronted externally by `tailscale serve` (automatic Let's Encrypt HTTPS + WireGuard; zero VPN code in-app).
+> * **Home LAN (No VPN):** Opt-in HTTPS listener using a Cockpit-generated **Local Root CA** (zero-warning HTTPS after one-time CA trust on the home laptop) with **Gateway-MAC Pinned Auto-Teardown** (mechanically refuses to bind LAN IP whenever the default-gateway MAC does not match the pinned Home Router).
+> * All non-loopback control-plane requests MUST enforce revocable `HttpOnly; Secure; SameSite=Strict` cookies (scoped to `/api/`, never `Path=/`) minted via out-of-band QR/OTP pairing, plus strict `Origin` and `Sec-Fetch-Site: same-origin` checks.
+
 *   **System Component:** `network-ingress / authentication-and-pairing`
 *   **Document Status:** Approved Specification
 *   **Specification Standard:** ASD-STE100 Compliant

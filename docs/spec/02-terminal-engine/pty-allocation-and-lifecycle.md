@@ -1,5 +1,8 @@
 # PTY Allocation and Lifecycle
 
+> **SUPERSEDING ARCHITECTURAL CONTRACT (NORTH_STAR.md):**
+> `cockpitd` SHALL NOT own long-lived user shell/agent processes directly via raw `forkpty()` or `waitpid(-pid)`. All `ExecutionSession` instances SHALL be hosted inside Cockpit's private `tmux` server (`tmux -S $XDG_RUNTIME_DIR/cockpit/tmux.sock -f /dev/null`, asserting `tmux >= 3.2`, configured with `prefix None`, `status off`, `mouse on`, `extended-keys on`, `allow-passthrough on`). Control operations use deterministic `tmux` CLI commands; data streaming attaches a thin PTY client. Daemon restarts MUST NOT terminate running sessions. Resize events MUST be gated by the single-writer `ViewportLease` in `cockpit-core`.
+
 ## 1. Purpose
 This document specifies the creation, management, and supervision of POSIX pseudo-terminals (PTY) and their associated child processes.
 

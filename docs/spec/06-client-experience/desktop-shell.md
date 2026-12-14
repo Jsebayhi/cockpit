@@ -1,5 +1,11 @@
 # Desktop Shell Specification
 
+> **SUPERSEDING ARCHITECTURAL CONTRACT (NORTH_STAR.md):**
+> * The Electron shell SHALL be a razor-thin (~300–500 LOC) host loading the **exact same responsive Web UI** served by `cockpitd` inside `session.fromPartition("persist:cockpit-ui")` (**NEVER** `session.defaultSession`).
+> * Each `BrowsingContext` tab SHALL render inside a native Chromium **`WebContentsView`** bound to `session.fromPartition("persist:ctx-<browsingContextId>")` stored under `$XDG_DATA_HOME/cockpit/desktop`, completely isolated from host personal browser cookies.
+> * On `persist:ctx-*` sessions, the shell MUST strip `Electron/*` from `User-Agent`/`Sec-CH-UA` (Google SSO compatibility) and route OAuth popups via `setWindowOpenHandler` into the exact same partition.
+> * The shell MUST implement the **Occlusion Freeze Protocol** (capturing `capturePage()` into the DOM placeholder and hiding the native `WebContentsView` whenever HTML modals, dropdowns, or command palettes open).
+
 *   **System Component:** `client-experience / desktop-shell`
 *   **Document Status:** Approved Specification
 *   **Specification Standard:** ASD-STE100 Compliant

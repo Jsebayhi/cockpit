@@ -1,5 +1,11 @@
 # Web Preview Sandbox and Security Specification
 
+> **SUPERSEDING ARCHITECTURAL CONTRACT (NORTH_STAR.md):**
+> Same-origin path-prefix proxying (`/_cockpit/proxy/<port>/` on the Cockpit control-plane origin) is **FORBIDDEN** (leaks `Path=/` auth cookies to untrusted local dev servers and breaks SPA root-relative assets and opaque-origin apps).
+> * Untrusted previews (HTML artifacts, Markdown previews, local dev-server proxies) MUST be served on a **physically separate origin** (distinct port/listener) exposing **zero** Cockpit API/WebSocket routes and sharing **zero** cookies.
+> * Proxy ingress MUST strip `Cookie`, `Authorization`, and `X-Cockpit-*` headers and enforce an **explicit port allowlist** (no blanket `1024–65535` localhost SSRF).
+> * External authenticated web apps (e.g., Google Slides) SHALL render natively inside the Desktop App via Electron `WebContentsView` (`session.fromPartition("persist:ctx-<id>")`), never via proxied iframes.
+
 *   **System Component:** `web-preview / sandbox-and-security`
 *   **Document Status:** Approved Specification
 *   **Specification Standard:** ASD-STE100 Compliant

@@ -1,5 +1,11 @@
 # Server-Authoritative Buffer Specification
 
+> **SUPERSEDING ARCHITECTURAL CONTRACT (NORTH_STAR.md):**
+> The custom Rust Piece-Tree OCC and inline `<<<<<<<` merge engine below is **SUPERSEDED** (due to UTF-8/UTF-16 offset mismatch with Monaco and silent clobbering of direct disk edits by AI CLI agents). `cockpitd` SHALL hold **zero mutable file buffers in RAM** and operate strictly **filesystem-authoritative**:
+> * `GET` returns file bytes + strong `blake3` `ETag`.
+> * `PUT` REQUIRES `If-Match: "<blake3>"` (`428 Precondition Required` if missing; `409 Conflict` with fresh disk content + new `ETag` on mismatch) and persists atomically via same-directory `.cockpit-tmp-<uuid>` -> preserve permissions -> `fsync` -> `rename(2)`.
+> * `notify` watches workspace roots (ignoring `.git/objects`, `node_modules`, `target`, `.cockpit-tmp-*`) and broadcasts lightweight `{path, kind, etag}` WebSocket invalidations so clean Monaco buffers hot-reload live agent edits.
+
 *   **System Component:** `editor-and-buffers / server-authoritative-buffer`
 *   **Document Status:** Approved Specification
 *   **Specification Standard:** ASD-STE100 Compliant
