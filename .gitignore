@@ -36,3 +36,7 @@ Thumbs.db
 
 # Release build output
 dist/
+
+# Workspace-local Docker Cargo cache
+.docker-cache/
+.docker-cache/

@@ -4,8 +4,6 @@
 image := "cockpit-dev:latest"
 ws_hash := `pwd | sha256sum | cut -c1-8`
 container := "cockpit-dev-" + ws_hash
-cargo_vol := "cockpit-cargo-cache"
-target_vol := "cockpit-target-" + ws_hash
 
 # Default recipe: display all available recipes
 default:
@@ -20,6 +18,7 @@ dev-up:
     #!/usr/bin/env bash
     set -euo pipefail
     if ! docker ps --format '{{"{{"}}.Names{{"}}"}}' | grep -qx "{{container}}"; then
+        mkdir -p "$(pwd)/.docker-cache/cargo" "$(pwd)/target"
         docker rm -f "{{container}}" >/dev/null 2>&1 || true
         docker run -d \
             --name "{{container}}" \
@@ -36,8 +35,8 @@ dev-up:
             -e XDG_CACHE_HOME=/tmp/xdg/cache \
             -e XDG_RUNTIME_DIR=/tmp/xdg/run \
             -v "$(pwd):/workspace" \
-            -v "{{cargo_vol}}:/cargo" \
-            -v "{{target_vol}}:/target" \
+            -v "$(pwd)/.docker-cache/cargo:/cargo" \
+            -v "$(pwd)/target:/target" \
             -w /workspace \
             "{{image}}" >/dev/null
     fi
@@ -83,4 +82,12 @@ verify: check lint deny test
 release: dev-up
     docker exec "{{container}}" cargo build --release --package cockpitd
     mkdir -p dist
-    docker cp "{{container}}:/target/release/cockpitd" dist/cockpitd
+    cp target/release/cockpitd dist/cockpitd
+
+# Stop container and remove local target/ build artifacts to reclaim disk space
+dev-clean: dev-down
+    rm -rf target dist
+
+# Atomic hot-redeploy via systemd --user with KillMode=process and automatic healthz rollback
+deploy:
+    ./scripts/deploy.sh

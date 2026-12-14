@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Cockpit</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #3fb950;
+      --red: #f85149;
+      --amber: #d29922;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+    }
+    .app { display: flex; flex-direction: column; height: 100dvh; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+      gap: 8px; flex-shrink: 0;
+    }
+    .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); display: inline-block; }
+    .dot.ok { background: var(--green); }
+    .dot.err { background: var(--red); }
+    .header-actions { display: flex; gap: 6px; align-items: center; }
+    button {
+      background: #21262d; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+    }
+    button.primary { background: #1f6feb; border-color: #388bfd; color: #fff; font-weight: 600; }
+    button.danger { color: var(--red); }
+    button:active { opacity: 0.85; }
+    main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+    .pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .sidebar { width: 260px; background: var(--panel); border-right: 1px solid var(--border); }
+    .center { flex: 1; border-right: 1px solid var(--border); }
+    .terminal-pane { flex: 1.2; background: #010409; }
+    .section-hdr {
+      padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--muted);
+      border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;
+    }
+    .list { flex: 1; overflow-y: auto; padding: 6px; }
+    .item {
+      padding: 8px 10px; border-radius: 6px; cursor: pointer; margin-bottom: 4px;
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      font-size: 13px; border: 1px solid transparent;
+    }
+    .item:hover { background: #21262d; }
+    .item.active { background: #1f6feb22; border-color: var(--accent); }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 99px; background: #21262d; color: var(--muted); }
+    .badge.alive { color: var(--green); border: 1px solid #238636; }
+    .badge.dead { color: var(--red); border: 1px solid #da3633; }
+    .tabs {
+      display: flex; gap: 4px; padding: 6px 8px; overflow-x: auto;
+      background: var(--panel); border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .tab {
+      padding: 4px 10px; border-radius: 6px; font-size: 12px; background: #21262d;
+      display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
+    }
+    .tab.active { background: #1f6feb; color: #fff; }
+    .file-viewer {
+      flex: 1; overflow: auto; padding: 12px; margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+      line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+    }
+    .term-output {
+      flex: 1; overflow-y: auto; padding: 10px; margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+      line-height: 1.4; white-space: pre-wrap; word-break: break-word; color: #d2e3f8;
+    }
+    .chips {
+      display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto;
+      background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
+    }
+    .composer {
+      display: flex; gap: 6px; padding: 8px; background: var(--panel);
+      border-top: 1px solid var(--border); flex-shrink: 0;
+    }
+    .composer textarea {
+      flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px; font-size: 14px; resize: none; min-height: 40px; max-height: 110px;
+      font-family: inherit;
+    }
+    .mobile-nav {
+      display: none; background: var(--panel); border-top: 1px solid var(--border);
+      padding: 6px; gap: 6px; flex-shrink: 0;
+    }
+    .mobile-nav button { flex: 1; padding: 10px 6px; font-weight: 600; }
+    .mobile-nav button.active { background: #1f6feb; color: #fff; border-color: #388bfd; }
+    .modal-bg {
+      position: fixed; inset: 0; background: #000a; display: none;
+      align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .modal input, .modal select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px 10px; font-size: 14px; width: 100%;
+    }
+    @media (max-width: 768px) {
+      .sidebar, .center, .terminal-pane { width: 100%; border-right: none; display: none; }
+      .pane.mobile-active { display: flex; }
+      .mobile-nav { display: flex; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <span id="status-dot" class="dot"></span>
+        <span>Cockpit</span>
+        <span id="status-text" style="font-size:12px;color:var(--muted)">Connecting...</span>
+      </div>
+      <div class="header-actions">
+        <button onclick="openWorkspaceModal()">+ Workspace</button>
+        <button class="primary" onclick="openSessionModal()">+ Session</button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Sidebar: Sessions & File Tree -->
+      <section id="pane-sessions" class="pane sidebar">
+        <div class="section-hdr">
+          <span>SESSIONS</span>
+          <button style="padding:2px 6px;font-size:11px" onclick="refreshState()">Sync</button>
+        </div>
+        <div id="session-list" class="list" style="max-height:42%"></div>
+        <div class="section-hdr">
+          <span id="tree-title">FILES</span>
+          <button id="tree-up" style="padding:2px 6px;font-size:11px;display:none" onclick="goUpDir()">Up</button>
+        </div>
+        <div id="file-tree" class="list"></div>
+      </section>
+
+      <!-- Center: File Viewer + Open Tabs -->
+      <section id="pane-files" class="pane center">
+        <div id="tab-bar" class="tabs"></div>
+        <pre id="file-viewer" class="file-viewer">Select a file from the workspace tree to view it.</pre>
+      </section>
+
+      <!-- Right: Live Terminal + Phone Composer -->
+      <section id="pane-terminal" class="pane terminal-pane mobile-active">
+        <div class="section-hdr">
+          <span id="active-session-label">No active session</span>
+          <div style="display:flex;gap:6px">
+            <button style="padding:2px 8px;font-size:11px" onclick="claimViewportLease()">Take Resize</button>
+            <button class="danger" style="padding:2px 8px;font-size:11px" onclick="killActiveSession()">Kill</button>
+          </div>
+        </div>
+        <pre id="term-output" class="term-output">Launch or select a session to stream live output.</pre>
+        <div class="chips">
+          <button onclick="sendQuickInput('y', true)">Yes</button>
+          <button onclick="sendQuickInput('n', true)">No</button>
+          <button onclick="sendKey('Enter')">Enter</button>
+          <button onclick="sendKey('Escape')">Esc</button>
+          <button onclick="sendKey('C-c')">Ctrl+C</button>
+          <button onclick="sendKey('Tab')">Tab</button>
+        </div>
+        <div class="composer">
+          <textarea id="prompt-input" rows="1" placeholder="Message agy or run command..."></textarea>
+          <button class="primary" onclick="sendComposer()">Send</button>
+        </div>
+      </section>
+    </main>
+
+    <nav class="mobile-nav">
+      <button id="nav-terminal" class="active" onclick="setMobilePane('terminal')">Terminal</button>
+      <button id="nav-sessions" onclick="setMobilePane('sessions')">Sessions & Files</button>
+      <button id="nav-files" onclick="setMobilePane('files')">Viewer</button>
+    </nav>
+  </div>
+
+  <!-- Add Workspace Modal -->
+  <div id="ws-modal" class="modal-bg">
+    <div class="modal">
+      <strong>Add Workspace</strong>
+      <input id="ws-name" placeholder="Name (e.g. cockpit)" />
+      <input id="ws-path" placeholder="Absolute path (e.g. /home/user/projects/cockpit)" />
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button onclick="closeModals()">Cancel</button>
+        <button class="primary" onclick="submitWorkspace()">Add</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Launch Session Modal -->
+  <div id="sess-modal" class="modal-bg">
+    <div class="modal">
+      <strong>Launch Session</strong>
+      <select id="sess-ws"></select>
+      <input id="sess-name" placeholder="Session name (e.g. agy-main)" />
+      <input id="sess-cmd" value="agy" placeholder="Command (default: agy)" />
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button onclick="closeModals()">Cancel</button>
+        <button class="primary" onclick="submitSession()">Launch</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let appState = { workspaces: [], sessions: [], active_session: null };
+    let currentDir = "";
+    let ws = null;
+    let reconnectDelay = 500;
+    const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+    function stripAnsi(s) { return s.replace(ANSI_RE, ""); }
+
+    function setStatus(state, text) {
+      const dot = document.getElementById("status-dot");
+      dot.className = "dot " + state;
+      document.getElementById("status-text").textContent = text;
+    }
+
+    function setMobilePane(name) {
+      ["terminal", "sessions", "files"].forEach((p) => {
+        document.getElementById("pane-" + p).classList.toggle("mobile-active", p === name);
+        document.getElementById("nav-" + p).classList.toggle("active", p === name);
+      });
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(body.error || res.statusText);
+      }
+      return res.status === 204 ? null : res.json();
+    }
+
+    async function refreshState() {
+      try {
+        appState = await api("/api/v1/state");
+        renderSessions();
+        const active = getActiveSession();
+        if (active) {
+          document.getElementById("active-session-label").textContent =
+            active.name + " (" + active.command + ")";
+          renderTabs(active.navigation);
+          await loadTree(active.workspace_id, currentDir);
+          connectWs(active.id);
+        } else {
+          document.getElementById("active-session-label").textContent = "No active session";
+          document.getElementById("term-output").textContent = "Launch or select a session.";
+        }
+      } catch (e) {
+        setStatus("err", "Offline: " + e.message);
+      }
+    }
+
+    function getActiveSession() {
+      return appState.sessions.find((s) => s.id === appState.active_session) || null;
+    }
+
+    function renderSessions() {
+      const el = document.getElementById("session-list");
+      el.innerHTML = "";
+      if (appState.sessions.length === 0) {
+        el.innerHTML = '<div style="padding:8px;color:var(--muted);font-size:12px">No sessions yet.</div>';
+        return;
+      }
+      for (const s of appState.sessions) {
+        const div = document.createElement("div");
+        div.className = "item" + (s.id === appState.active_session ? " active" : "");
+        div.innerHTML = `<span>${escapeHtml(s.name)}</span><span class="badge ${s.alive ? "alive" : "dead"}">${s.alive ? "live" : "exited"}</span>`;
+        div.onclick = async () => {
+          currentDir = "";
+          await api("/api/v1/sessions/" + s.id + "/switch", { method: "POST" });
+          await refreshState();
+          setMobilePane("terminal");
+        };
+        el.appendChild(div);
+      }
+    }
+
+    async function loadTree(wsId, relPath) {
+      currentDir = relPath;
+      document.getElementById("tree-title").textContent = relPath ? "FILES / " + relPath : "FILES";
+      document.getElementById("tree-up").style.display = relPath ? "inline-block" : "none";
+      const entries = await api("/api/v1/workspaces/" + wsId + "/tree?path=" + encodeURIComponent(relPath));
+      const el = document.getElementById("file-tree");
+      el.innerHTML = "";
+      for (const e of entries) {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.innerHTML = `<span>${e.is_dir ? "📁 " : "📄 "}${escapeHtml(e.name)}</span>`;
+        div.onclick = async () => {
+          if (e.is_dir) {
+            await loadTree(wsId, e.path);
+          } else {
+            await openFileInActiveSession(wsId, e.path, e.name);
+          }
+        };
+        el.appendChild(div);
+      }
+    }
+
+    function goUpDir() {
+      const active = getActiveSession();
+      if (!active) return;
+      const parts = currentDir.split("/").filter(Boolean);
+      parts.pop();
+      loadTree(active.workspace_id, parts.join("/"));
+    }
+
+    async function openFileInActiveSession(wsId, filePath, title) {
+      const active = getActiveSession();
+      if (active) {
+        const existing = (active.navigation?.tabs || []).find(
+          (t) => t.payload && t.payload.path === filePath
+        );
+        if (!existing) {
+          await api("/api/v1/sessions/" + active.id + "/tabs", {
+            method: "POST",
+            body: JSON.stringify({ title, payload: { kind: "file", path: filePath } }),
+          });
+          appState = await api("/api/v1/state");
+          renderTabs(getActiveSession()?.navigation);
+        }
+      }
+      await viewFile(wsId, filePath);
+      setMobilePane("files");
+    }
+
+    async function viewFile(wsId, filePath) {
+      const data = await api("/api/v1/workspaces/" + wsId + "/file?path=" + encodeURIComponent(filePath));
+      const viewer = document.getElementById("file-viewer");
+      viewer.textContent = data.is_binary ? "[Binary file: " + data.size_bytes + " bytes]" : data.content;
+    }
+
+    function renderTabs(nav) {
+      const bar = document.getElementById("tab-bar");
+      bar.innerHTML = "";
+      if (!nav || !nav.tabs) return;
+      const active = getActiveSession();
+      for (const t of nav.tabs) {
+        const el = document.createElement("div");
+        el.className = "tab" + (t.id === nav.active_tab ? " active" : "");
+        el.innerHTML = `<span>${escapeHtml(t.title)}</span><span style="opacity:0.7" data-close="1">×</span>`;
+        el.onclick = async (ev) => {
+          if (ev.target.dataset.close) {
+            await api("/api/v1/sessions/" + active.id + "/tabs/" + t.id, { method: "DELETE" });
+            await refreshState();
+            return;
+          }
+          if (t.payload && t.payload.path && active) {
+            await viewFile(active.workspace_id, t.payload.path);
+          }
+        };
+        bar.appendChild(el);
+      }
+      const activeTab = nav.tabs.find((t) => t.id === nav.active_tab);
+      if (activeTab && activeTab.payload && activeTab.payload.path && active) {
+        viewFile(active.workspace_id, activeTab.payload.path).catch(() => {});
+      }
+    }
+
+    function connectWs(sessionId) {
+      if (ws && ws._sessionId === sessionId && ws.readyState <= 1) return;
+      if (ws) { ws.onclose = null; ws.close(); }
+      const proto = location.protocol === "https:" ? "wss://" : "ws://";
+      const sock = new WebSocket(proto + location.host + "/api/v1/sessions/" + sessionId + "/ws");
+      sock._sessionId = sessionId;
+      ws = sock;
+
+      sock.onopen = () => {
+        reconnectDelay = 500;
+        setStatus("ok", "Connected");
+      };
+      sock.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "snapshot") {
+          const out = document.getElementById("term-output");
+          out.textContent = stripAnsi(msg.content);
+          out.scrollTop = out.scrollHeight;
+        }
+      };
+      sock.onclose = () => {
+        setStatus("err", "Reconnecting...");
+        setTimeout(() => {
+          reconnectDelay = Math.min(reconnectDelay * 1.5, 5000);
+          refreshState();
+        }, reconnectDelay);
+      };
+    }
+
+    async function sendComposer() {
+      const input = document.getElementById("prompt-input");
+      const text = input.value;
+      if (!text.trim()) return;
+      input.value = "";
+      await sendQuickInput(text, true);
+    }
+
+    async function sendQuickInput(text, pressEnter) {
+      const active = getActiveSession();
+      if (!active) return;
+      await api("/api/v1/sessions/" + active.id + "/input", {
+        method: "POST",
+        body: JSON.stringify({ text, press_enter: pressEnter }),
+      });
+    }
+
+    async function sendKey(key) {
+      const active = getActiveSession();
+      if (!active) return;
+      await api("/api/v1/sessions/" + active.id + "/input", {
+        method: "POST",
+        body: JSON.stringify({ key }),
+      });
+    }
+
+    function claimViewportLease() {
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ type: "claim_lease" }));
+      const cols = Math.max(40, Math.floor(window.innerWidth / 9));
+      const rows = Math.max(20, Math.floor((window.innerHeight - 180) / 18));
+      ws.send(JSON.stringify({ type: "resize", cols, rows }));
+    }
+
+    async function killActiveSession() {
+      const active = getActiveSession();
+      if (!active || !confirm("Kill session '" + active.name + "'?")) return;
+      await api("/api/v1/sessions/" + active.id, { method: "DELETE" });
+      await refreshState();
+    }
+
+    function openWorkspaceModal() { document.getElementById("ws-modal").classList.add("open"); }
+    function openSessionModal() {
+      const sel = document.getElementById("sess-ws");
+      sel.innerHTML = "";
+      for (const w of appState.workspaces) {
+        const opt = document.createElement("option");
+        opt.value = w.id; opt.textContent = w.name + " (" + w.root_path + ")";
+        sel.appendChild(opt);
+      }
+      if (appState.workspaces.length === 0) {
+        alert("Add a workspace folder first.");
+        openWorkspaceModal();
+        return;
+      }
+      document.getElementById("sess-modal").classList.add("open");
+    }
+    function closeModals() {
+      document.querySelectorAll(".modal-bg").forEach((m) => m.classList.remove("open"));
+    }
+
+    async function submitWorkspace() {
+      const name = document.getElementById("ws-name").value;
+      const root_path = document.getElementById("ws-path").value;
+      await api("/api/v1/workspaces", { method: "POST", body: JSON.stringify({ name, root_path }) });
+      closeModals();
+      await refreshState();
+    }
+
+    async function submitSession() {
+      const workspace_id = document.getElementById("sess-ws").value;
+      const name = document.getElementById("sess-name").value || "agy-session";
+      const command = document.getElementById("sess-cmd").value || "agy";
+      await api("/api/v1/sessions", { method: "POST", body: JSON.stringify({ workspace_id, name, command }) });
+      closeModals();
+      await refreshState();
+      setMobilePane("terminal");
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    document.getElementById("prompt-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendComposer(); }
+    });
+
+    refreshState();
+  </script>
+</body>
+</html>
