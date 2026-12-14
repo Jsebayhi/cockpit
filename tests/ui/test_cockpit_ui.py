@@ -629,12 +629,22 @@ def test_multi_client_independent_sessions_not_screen_mirroring(browser: Browser
 
 
 def test_network_modal_independent_lan_and_vpn_controls(page: Page) -> None:
-    """Verify the Network modal displays independent Home LAN and Tailscale VPN controls."""
-    page.locator("#btn-network-modal").click()
-    expect(page.locator("#network-modal")).to_be_visible()
+    """Verify dedicated LAN and VPN header buttons with red/green status dots and independent popovers."""
+    expect(page.locator("#btn-lan-menu")).to_be_visible()
+    expect(page.locator("#btn-vpn-menu")).to_be_visible()
+    expect(page.locator("#lan-dot")).to_have_class(re.compile(r"\berr\b"))
+    expect(page.locator("#vpn-dot")).to_have_class(re.compile(r"\berr\b"))
+
+    # Clicking LAN button opens LAN popover
+    page.locator("#btn-lan-menu").click()
+    expect(page.locator("#lan-popover")).to_be_visible()
+    expect(page.locator("#vpn-popover")).not_to_be_visible()
     expect(page.locator("#btn-toggle-lan")).to_be_visible()
-    expect(page.locator("#btn-toggle-vpn")).to_be_visible()
     expect(page.locator("#net-lan-status")).to_have_text("Disabled")
+
+    # Clicking VPN button switches to VPN popover
+    page.locator("#btn-vpn-menu").click()
+    expect(page.locator("#vpn-popover")).to_be_visible()
+    expect(page.locator("#lan-popover")).not_to_be_visible()
+    expect(page.locator("#btn-toggle-vpn")).to_be_visible()
     expect(page.locator("#net-vpn-status")).to_have_text("Disabled")
-    page.locator("#network-modal .icon-btn").click()
-    expect(page.locator("#network-modal")).not_to_be_visible()
