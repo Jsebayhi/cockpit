@@ -165,6 +165,77 @@ pub fn detect_default_gateway_mac() -> Option<MacAddress> {
     parse_default_gateway_mac(&route, &arp)
 }
 
+/// Detects the host's primary outbound private LAN IPv4 address using a non-transmitting UDP connect.
+#[must_use]
+pub fn detect_primary_lan_ip() -> Option<IpAddr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("1.1.1.1:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if cockpit_ingress::PrivateLanIp::new(ip).is_ok() {
+        Some(ip)
+    } else {
+        None
+    }
+}
+
+/// Resolves `$XDG_CONFIG_HOME/cockpit` (for persisting `lan.env` and `vpn.env`).
+pub fn cockpit_config_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let base = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        PathBuf::from(xdg)
+    } else if let Ok(home) = std::env::var("HOME") {
+        PathBuf::from(home).join(".config")
+    } else {
+        return Err("neither XDG_CONFIG_HOME nor HOME is set".into());
+    };
+    let dir = base.join("cockpit");
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Persists `lan.env` atomically with `0600` permissions.
+pub fn write_lan_env(cfg: &LanConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = cockpit_config_dir()?;
+    let content = format!(
+        "COCKPIT_LAN_ENABLED=1\nCOCKPIT_LAN_IP={}\nCOCKPIT_LAN_PORT={}\nCOCKPIT_GATEWAY_MAC={}\n",
+        cfg.lan_ip, cfg.lan_port, cfg.gateway_mac
+    );
+    write_secret_file(&dir.join("lan.env"), content.as_bytes())?;
+    Ok(())
+}
+
+/// Removes `lan.env` if present.
+pub fn remove_lan_env() {
+    if let Ok(dir) = cockpit_config_dir() {
+        let _ = fs::remove_file(dir.join("lan.env"));
+    }
+}
+
+/// Persists `vpn.env` atomically with `0600` permissions.
+pub fn write_vpn_env(tailscale_user: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = cockpit_config_dir()?;
+    let content = format!("COCKPIT_TAILSCALE_USER={tailscale_user}\n");
+    write_secret_file(&dir.join("vpn.env"), content.as_bytes())?;
+    Ok(())
+}
+
+/// Removes `vpn.env` if present.
+pub fn remove_vpn_env() {
+    if let Ok(dir) = cockpit_config_dir() {
+        let _ = fs::remove_file(dir.join("vpn.env"));
+    }
+}
+
+/// Returns `true` if `tailscale` CLI is installed in `PATH`.
+#[must_use]
+pub fn is_tailscale_installed() -> bool {
+    std::process::Command::new("tailscale")
+        .arg("version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Resolves the XDG state directory for Cockpit (`$XDG_STATE_HOME/cockpit`).
 pub fn cockpit_state_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let base = if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {

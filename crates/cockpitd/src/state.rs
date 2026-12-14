@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
 use cockpit_session::{AtomicStateStore, SessionRuntime};
+use tokio::sync::watch;
 
 /// Unspoofable listener-level ingress channel attached via Axum `Extension` per TCP/TLS listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct AuthConfig {
     pub lan_token: Option<String>,
     /// Advertised Home LAN HTTPS URL (e.g. `https://192.168.1.42:7443`) when LAN mode is active.
     pub lan_url: Option<String>,
+    /// Pinned home router gateway MAC when LAN mode is active.
+    pub gateway_mac: Option<String>,
 }
 
 /// Shared daemon state injected into Axum handlers.
@@ -33,9 +36,13 @@ pub struct AppState {
     pub runtime: Mutex<Box<dyn SessionRuntime + Send>>,
     pub store: AtomicStateStore,
     pub leases: Mutex<HashMap<SessionId, ViewportLease>>,
-    pub auth: AuthConfig,
+    pub auth: RwLock<AuthConfig>,
     /// Reflects whether the Home LAN HTTPS listener is currently bound and healthy.
     pub lan_active: Arc<AtomicBool>,
+    /// Cancellation sender for the currently running Home LAN HTTPS listener (if any).
+    pub lan_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
+    /// Loopback port (used when configuring `tailscale serve`).
+    pub loopback_port: u16,
 }
 
 impl AppState {
@@ -50,9 +57,22 @@ impl AppState {
             runtime: Mutex::new(runtime),
             store,
             leases: Mutex::new(HashMap::new()),
-            auth,
+            auth: RwLock::new(auth),
             lan_active: Arc::new(AtomicBool::new(false)),
+            lan_shutdown_tx: Mutex::new(None),
+            loopback_port: 7000,
         }
+    }
+
+    pub fn with_loopback_port(mut self, port: u16) -> Self {
+        self.loopback_port = port;
+        self
+    }
+
+    /// Snapshots the current auth config safely.
+    #[must_use]
+    pub fn auth_snapshot(&self) -> AuthConfig {
+        self.auth.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Returns a default 120x40 geometry for newly initialized leases.

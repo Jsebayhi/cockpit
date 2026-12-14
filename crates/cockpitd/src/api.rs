@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::extract::{Extension, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -157,10 +157,11 @@ pub fn check_channel_auth(
     state: &AppState,
 ) -> Result<(), ApiError> {
     check_same_origin(headers)?;
+    let auth = state.auth_snapshot();
 
     match channel {
         IngressChannel::HomeLan => {
-            let Some(expected_token) = &state.auth.lan_token else {
+            let Some(expected_token) = &auth.lan_token else {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "LAN access is not enabled on this Cockpit instance",
@@ -181,7 +182,7 @@ pub fn check_channel_auth(
             Ok(())
         }
         IngressChannel::Loopback => {
-            let Some(expected_user) = &state.auth.allowed_tailscale_user else {
+            let Some(expected_user) = &auth.allowed_tailscale_user else {
                 return Ok(());
             };
             let Some(header_val) = headers.get("Tailscale-User-Login") else {
@@ -241,7 +242,8 @@ pub async fn pair_lan_client(
     Json(req): Json<PairLanRequest>,
 ) -> Result<Response, ApiError> {
     check_same_origin(&headers)?;
-    let Some(expected) = &app.auth.lan_token else {
+    let auth = app.auth_snapshot();
+    let Some(expected) = &auth.lan_token else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "LAN access is not enabled on this Cockpit instance",
@@ -266,6 +268,235 @@ pub async fn pair_lan_client(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
+}
+
+#[derive(Serialize)]
+pub struct IngressStatusResponse {
+    pub can_manage: bool,
+    pub lan_enabled: bool,
+    pub lan_url: Option<String>,
+    pub lan_pairing_url: Option<String>,
+    pub gateway_mac: Option<String>,
+    pub vpn_enabled: bool,
+    pub tailscale_user: Option<String>,
+    pub tailscale_installed: bool,
+}
+
+fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatusResponse {
+    let auth = app.auth_snapshot();
+    let can_manage = channel == IngressChannel::Loopback;
+    let lan_enabled = app.lan_active.load(Ordering::SeqCst);
+    let lan_url = if lan_enabled { auth.lan_url } else { None };
+    let lan_pairing_url = if can_manage && lan_enabled {
+        match (&lan_url, &auth.lan_token) {
+            (Some(u), Some(tok)) => Some(format!("{u}/#pair={tok}")),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    IngressStatusResponse {
+        can_manage,
+        lan_enabled,
+        lan_url,
+        lan_pairing_url,
+        gateway_mac: if lan_enabled { auth.gateway_mac } else { None },
+        vpn_enabled: auth.allowed_tailscale_user.is_some(),
+        tailscale_user: auth.allowed_tailscale_user,
+        tailscale_installed: crate::lan::is_tailscale_installed(),
+    }
+}
+
+pub async fn get_ingress_status(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+) -> Json<IngressStatusResponse> {
+    let ch = channel
+        .map(|Extension(c)| c)
+        .unwrap_or(IngressChannel::Loopback);
+    Json(build_ingress_status(&app, ch))
+}
+
+#[derive(Deserialize)]
+pub struct ToggleLanRequest {
+    pub enabled: bool,
+    pub port: Option<u16>,
+}
+
+pub async fn toggle_lan_ingress(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<ToggleLanRequest>,
+) -> Result<Json<IngressStatusResponse>, ApiError> {
+    let ch = channel
+        .map(|Extension(c)| c)
+        .unwrap_or(IngressChannel::Loopback);
+    if ch != IngressChannel::Loopback {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Network ingress settings can only be changed from the host/loopback UI",
+        ));
+    }
+
+    // Always stop any existing LAN listener first.
+    if let Ok(mut tx_guard) = app.lan_shutdown_tx.lock() {
+        if let Some(prev_tx) = tx_guard.take() {
+            let _ = prev_tx.send(true);
+        }
+    }
+
+    if !req.enabled {
+        crate::lan::remove_lan_env();
+        app.lan_active.store(false, Ordering::SeqCst);
+        if let Ok(mut auth) = app.auth.write() {
+            auth.lan_token = None;
+            auth.lan_url = None;
+            auth.gateway_mac = None;
+        }
+        return Ok(Json(build_ingress_status(&app, ch)));
+    }
+
+    let lan_port = req.port.unwrap_or(7443);
+    if !(1024..=65534).contains(&lan_port) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "LAN port must be between 1024 and 65534",
+        ));
+    }
+    let lan_ip = crate::lan::detect_primary_lan_ip().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Could not detect a private LAN IPv4 address on this host",
+        )
+    })?;
+    let gateway_mac = crate::lan::detect_default_gateway_mac().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Could not detect default home router gateway MAC address",
+        )
+    })?;
+    let cfg = crate::lan::LanConfig {
+        lan_ip,
+        lan_port,
+        gateway_mac,
+    };
+
+    let state_dir = crate::lan::cockpit_state_dir()
+        .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
+    let token = crate::lan::ensure_lan_pairing_token(&state_dir)
+        .map_err(|e| ApiError::internal(format!("token error: {e}")))?;
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "cockpit".to_owned());
+    let acceptor = crate::lan::ensure_lan_tls_acceptor(&state_dir.join("tls"), lan_ip, &hostname)
+        .map_err(|e| ApiError::internal(format!("TLS error: {e}")))?;
+    crate::lan::write_lan_env(&cfg)
+        .map_err(|e| ApiError::internal(format!("failed to persist lan.env: {e}")))?;
+
+    let url = cfg.url();
+    if let Ok(mut auth) = app.auth.write() {
+        auth.lan_token = Some(token);
+        auth.lan_url = Some(url);
+        auth.gateway_mac = Some(gateway_mac.to_string());
+    }
+
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    if let Ok(mut tx_guard) = app.lan_shutdown_tx.lock() {
+        *tx_guard = Some(tx);
+    }
+
+    let lan_router =
+        crate::build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
+    let lan_active = Arc::clone(&app.lan_active);
+    tokio::spawn(async move {
+        crate::lan::serve_lan_https(cfg, acceptor, lan_router, lan_active, rx).await;
+    });
+
+    // Wait briefly for TcpListener::bind to mark `lan_active = true`.
+    for _ in 0..10 {
+        if app.lan_active.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+
+    Ok(Json(build_ingress_status(&app, ch)))
+}
+
+#[derive(Deserialize)]
+pub struct ToggleVpnRequest {
+    pub enabled: bool,
+    pub tailscale_user: Option<String>,
+}
+
+pub async fn toggle_vpn_ingress(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<ToggleVpnRequest>,
+) -> Result<Json<IngressStatusResponse>, ApiError> {
+    let ch = channel
+        .map(|Extension(c)| c)
+        .unwrap_or(IngressChannel::Loopback);
+    if ch != IngressChannel::Loopback {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Network ingress settings can only be changed from the host/loopback UI",
+        ));
+    }
+
+    if !req.enabled {
+        if crate::lan::is_tailscale_installed() {
+            let _ = std::process::Command::new("tailscale")
+                .args(["serve", "reset"])
+                .status();
+        }
+        crate::lan::remove_vpn_env();
+        if let Ok(mut auth) = app.auth.write() {
+            auth.allowed_tailscale_user = None;
+        }
+        return Ok(Json(build_ingress_status(&app, ch)));
+    }
+
+    if !crate::lan::is_tailscale_installed() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Tailscale CLI is not installed on this host. Install Tailscale first, then enable VPN here.",
+        ));
+    }
+    let user = req.tailscale_user.unwrap_or_default().trim().to_owned();
+    let valid_user = !user.is_empty()
+        && user.contains('@')
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '+'));
+    if !valid_user {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Provide a valid Tailscale user email (e.g. you@example.com)",
+        ));
+    }
+
+    let target = format!("http://127.0.0.1:{}", app.loopback_port);
+    let status = std::process::Command::new("tailscale")
+        .args(["serve", "--bg", &target])
+        .status()
+        .map_err(|e| ApiError::internal(format!("failed to invoke tailscale serve: {e}")))?;
+    if !status.success() {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "tailscale serve exited with an error — check 'tailscale status'",
+        ));
+    }
+
+    crate::lan::write_vpn_env(&user)
+        .map_err(|e| ApiError::internal(format!("failed to persist vpn.env: {e}")))?;
+    if let Ok(mut auth) = app.auth.write() {
+        auth.allowed_tailscale_user = Some(user);
+    }
+
+    Ok(Json(build_ingress_status(&app, ch)))
 }
 
 #[derive(Serialize)]
@@ -377,16 +608,14 @@ pub async fn get_state(
         })
         .collect();
 
+    let auth = app.auth_snapshot();
+    let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     Ok(Json(StateSnapshotResponse {
         version: env!("CARGO_PKG_VERSION"),
         git_sha: env!("COCKPIT_GIT_SHA"),
-        lan_enabled: app.lan_active.load(Ordering::SeqCst),
-        lan_url: if app.lan_active.load(Ordering::SeqCst) {
-            app.auth.lan_url.clone()
-        } else {
-            None
-        },
-        vpn_enabled: app.auth.allowed_tailscale_user.is_some(),
+        lan_enabled,
+        lan_url: if lan_enabled { auth.lan_url } else { None },
+        vpn_enabled: auth.allowed_tailscale_user.is_some(),
         workspaces,
         sessions,
         active_session,

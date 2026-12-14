@@ -400,6 +400,7 @@
       </div>
 
       <div class="hdr-right">
+        <button id="btn-network-modal" onclick="openNetworkModal()" title="Enable or disable Home LAN & VPN access">🌐 Network</button>
         <button id="btn-profiles-modal" onclick="openProfilesModal()" title="Manage Session Profiles">⚙️ Profiles</button>
         <button id="btn-new-session" class="primary" onclick="openSessionWizard()">+ New Session</button>
         <span id="status-dot" class="dot" title="Connection status"></span>
@@ -531,6 +532,58 @@
       <button id="mnav-editor" onclick="setMobilePane('editor')">Editor</button>
       <button id="mnav-sessions" onclick="openSessionWizard()">+ Session</button>
     </nav>
+  </div>
+
+  <!-- Network & Remote Access Modal (Independent LAN & VPN Toggles) -->
+  <div id="network-modal" class="modal-bg">
+    <div class="modal" style="max-width:520px">
+      <div class="modal-hdr">
+        <span>🌐 Network &amp; Remote Access</span>
+        <button class="icon-btn" onclick="closeModals()">✕</button>
+      </div>
+      <div id="net-modal-error" style="color:var(--red);font-size:12px;display:none"></div>
+
+      <!-- Home LAN HTTPS Card -->
+      <div class="profile-card" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div>
+            <div class="profile-card-title">🏠 Home LAN HTTPS <span id="net-lan-status" class="ctx-badge">Disabled</span></div>
+            <div style="font-size:11.5px;color:var(--muted)">Connect from another computer on your home Wi-Fi (pinned to router MAC).</div>
+          </div>
+          <button id="btn-toggle-lan" class="primary xs-btn" onclick="toggleLanFromUi()">Enable LAN</button>
+        </div>
+        <div id="net-lan-details" style="display:none;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
+          <div style="font-size:11.5px;color:var(--muted)">URL: <code id="net-lan-url"></code> • Router MAC: <code id="net-lan-mac"></code></div>
+          <div id="net-lan-pair-wrap" style="display:none;flex-direction:column;gap:4px">
+            <label style="font-size:11px;color:var(--muted);font-weight:600">One-Click Kitchen Pairing Link</label>
+            <div style="display:flex;gap:6px">
+              <input id="net-lan-pair-url" readonly style="flex:1;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:11.5px" />
+              <button type="button" id="btn-copy-lan-pair" class="xs-btn" onclick="copyLanPairUrl()">📋 Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tailscale VPN Card -->
+      <div class="profile-card" style="flex-direction:column;align-items:stretch;gap:8px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div>
+            <div class="profile-card-title">🛡️ Tailscale VPN <span id="net-vpn-status" class="ctx-badge">Disabled</span></div>
+            <div style="font-size:11.5px;color:var(--muted)">Connect from your phone or anywhere over Tailscale Serve (fail-closed identity auth).</div>
+          </div>
+          <button id="btn-toggle-vpn" class="primary xs-btn" onclick="toggleVpnFromUi()">Enable VPN</button>
+        </div>
+        <div class="field" style="padding-top:6px;border-top:1px solid var(--border)">
+          <label>Allowed Tailscale User Email</label>
+          <input id="net-vpn-user" placeholder="e.g. you@example.com" />
+          <div id="net-vpn-hint" style="font-size:11px;color:var(--muted)"></div>
+        </div>
+      </div>
+
+      <div id="net-readonly-note" style="display:none;font-size:11.5px;color:var(--muted)">
+        ℹ️ Network toggles can only be changed from the host computer (<code>http://127.0.0.1:7000</code>).
+      </div>
+    </div>
   </div>
 
   <!-- LAN Pairing Unlock Modal -->
@@ -1048,10 +1101,10 @@
         if (ingEl) {
           const badges = [];
           if (appState.lan_enabled) {
-            badges.push(`<span class="ctx-badge" title="${escapeHtml(appState.lan_url || "Home LAN HTTPS active")}">🏠 LAN</span>`);
+            badges.push(`<span class="ctx-badge" style="cursor:pointer" onclick="openNetworkModal()" title="${escapeHtml(appState.lan_url || "Home LAN HTTPS active")}">🏠 LAN</span>`);
           }
           if (appState.vpn_enabled) {
-            badges.push(`<span class="ctx-badge" title="Tailscale VPN auth active">🛡️ VPN</span>`);
+            badges.push(`<span class="ctx-badge" style="cursor:pointer" onclick="openNetworkModal()" title="Tailscale VPN auth active">🛡️ VPN</span>`);
           }
           ingEl.innerHTML = badges.join("");
         }
@@ -2223,6 +2276,111 @@
         if (k) env[k] = v;
       });
       return env;
+    }
+
+    // --- Network & Access Modal (Independent LAN & VPN Toggles) ---
+    let lastIngressStatus = null;
+
+    async function openNetworkModal() {
+      document.getElementById("net-modal-error").style.display = "none";
+      document.getElementById("network-modal").classList.add("open");
+      try {
+        lastIngressStatus = await api("/api/v1/ingress");
+        renderNetworkModal(lastIngressStatus);
+      } catch (e) {
+        showNetError(e.message);
+      }
+    }
+
+    function showNetError(msg) {
+      const el = document.getElementById("net-modal-error");
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+
+    function renderNetworkModal(st) {
+      const lanStatus = document.getElementById("net-lan-status");
+      const lanBtn = document.getElementById("btn-toggle-lan");
+      const lanDetails = document.getElementById("net-lan-details");
+      lanStatus.textContent = st.lan_enabled ? "Active" : "Disabled";
+      lanStatus.style.color = st.lan_enabled ? "var(--green)" : "var(--muted)";
+      lanBtn.textContent = st.lan_enabled ? "Disable LAN" : "Enable LAN";
+      lanBtn.className = st.lan_enabled ? "danger xs-btn" : "primary xs-btn";
+      lanBtn.disabled = !st.can_manage;
+
+      if (st.lan_enabled) {
+        lanDetails.style.display = "flex";
+        document.getElementById("net-lan-url").textContent = st.lan_url || "";
+        document.getElementById("net-lan-mac").textContent = st.gateway_mac || "";
+        const pairWrap = document.getElementById("net-lan-pair-wrap");
+        if (st.lan_pairing_url) {
+          pairWrap.style.display = "flex";
+          document.getElementById("net-lan-pair-url").value = st.lan_pairing_url;
+        } else {
+          pairWrap.style.display = "none";
+        }
+      } else {
+        lanDetails.style.display = "none";
+      }
+
+      const vpnStatus = document.getElementById("net-vpn-status");
+      const vpnBtn = document.getElementById("btn-toggle-vpn");
+      const vpnInput = document.getElementById("net-vpn-user");
+      const vpnHint = document.getElementById("net-vpn-hint");
+      vpnStatus.textContent = st.vpn_enabled ? "Active" : "Disabled";
+      vpnStatus.style.color = st.vpn_enabled ? "var(--green)" : "var(--muted)";
+      vpnBtn.textContent = st.vpn_enabled ? "Disable VPN" : "Enable VPN";
+      vpnBtn.className = st.vpn_enabled ? "danger xs-btn" : "primary xs-btn";
+      vpnBtn.disabled = !st.can_manage || (!st.vpn_enabled && !st.tailscale_installed);
+      if (st.tailscale_user) vpnInput.value = st.tailscale_user;
+      vpnInput.disabled = !st.can_manage || st.vpn_enabled;
+      vpnHint.textContent = st.tailscale_installed
+        ? "Tailscale CLI detected on this host."
+        : "Tailscale CLI is not installed on this host yet.";
+
+      document.getElementById("net-readonly-note").style.display = st.can_manage ? "none" : "block";
+    }
+
+    async function toggleLanFromUi() {
+      if (!lastIngressStatus) return;
+      document.getElementById("net-modal-error").style.display = "none";
+      const next = !lastIngressStatus.lan_enabled;
+      try {
+        lastIngressStatus = await api("/api/v1/ingress/lan", {
+          method: "POST",
+          body: JSON.stringify({ enabled: next }),
+        });
+        renderNetworkModal(lastIngressStatus);
+        await refreshState();
+      } catch (e) {
+        showNetError(e.message);
+      }
+    }
+
+    async function toggleVpnFromUi() {
+      if (!lastIngressStatus) return;
+      document.getElementById("net-modal-error").style.display = "none";
+      const next = !lastIngressStatus.vpn_enabled;
+      const tailscale_user = document.getElementById("net-vpn-user").value.trim();
+      try {
+        lastIngressStatus = await api("/api/v1/ingress/vpn", {
+          method: "POST",
+          body: JSON.stringify({ enabled: next, tailscale_user: next ? tailscale_user : null }),
+        });
+        renderNetworkModal(lastIngressStatus);
+        await refreshState();
+      } catch (e) {
+        showNetError(e.message);
+      }
+    }
+
+    async function copyLanPairUrl() {
+      const val = document.getElementById("net-lan-pair-url").value;
+      if (!val) return;
+      await navigator.clipboard.writeText(val).catch(() => {});
+      const btn = document.getElementById("btn-copy-lan-pair");
+      btn.textContent = "✅ Copied";
+      setTimeout(() => { btn.textContent = "📋 Copy"; }, 1500);
     }
 
     // --- Manage Profiles Modal (Full CRUD) ---

@@ -71,6 +71,7 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
             allowed_tailscale_user: Some("owner@example.com".to_owned()),
             lan_token: None,
             lan_url: None,
+            gateway_mac: None,
         },
     );
 
@@ -316,6 +317,7 @@ IP address       HW type     Flags       HW address            Mask     Device
             allowed_tailscale_user: Some("owner@example.com".to_owned()),
             lan_token: Some(tok1.clone()),
             lan_url: Some("https://192.168.1.42:7443".to_owned()),
+            gateway_mac: Some("aa:bb:cc:dd:ee:01".to_owned()),
         },
     );
 

@@ -626,3 +626,15 @@ def test_multi_client_independent_sessions_not_screen_mirroring(browser: Browser
 
     office_ctx.close()
     kitchen_ctx.close()
+
+
+def test_network_modal_independent_lan_and_vpn_controls(page: Page) -> None:
+    """Verify the Network modal displays independent Home LAN and Tailscale VPN controls."""
+    page.locator("#btn-network-modal").click()
+    expect(page.locator("#network-modal")).to_be_visible()
+    expect(page.locator("#btn-toggle-lan")).to_be_visible()
+    expect(page.locator("#btn-toggle-vpn")).to_be_visible()
+    expect(page.locator("#net-lan-status")).to_have_text("Disabled")
+    expect(page.locator("#net-vpn-status")).to_have_text("Disabled")
+    page.locator("#network-modal .icon-btn").click()
+    expect(page.locator("#network-modal")).not_to_be_visible()

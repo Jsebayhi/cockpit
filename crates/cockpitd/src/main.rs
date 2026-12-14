@@ -73,29 +73,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None, None)
     };
 
-    let app_state = Arc::new(AppState::new(
-        initial_state,
-        Box::new(runtime),
-        store,
-        AuthConfig {
-            allowed_tailscale_user,
-            lan_token,
-            lan_url,
-        },
-    ));
+    let lan_gateway_mac = lan_cfg.as_ref().map(|c| c.gateway_mac.to_string());
+    let app_state = Arc::new(
+        AppState::new(
+            initial_state,
+            Box::new(runtime),
+            store,
+            AuthConfig {
+                allowed_tailscale_user,
+                lan_token,
+                lan_url,
+                gateway_mac: lan_gateway_mac,
+            },
+        )
+        .with_loopback_port(port),
+    );
 
     let loopback_router =
         build_router(Arc::clone(&app_state)).layer(axum::Extension(IngressChannel::Loopback));
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, _shutdown_rx) = watch::channel(false);
 
     let lan_handle = match (lan_cfg, lan_acceptor) {
         (Some(cfg), Some(acceptor)) => {
+            let (lan_tx, lan_rx) = watch::channel(false);
+            if let Ok(mut guard) = app_state.lan_shutdown_tx.lock() {
+                *guard = Some(lan_tx);
+            }
             let lan_router = build_router(Arc::clone(&app_state))
                 .layer(axum::Extension(IngressChannel::HomeLan));
             let lan_active = Arc::clone(&app_state.lan_active);
-            let lan_shutdown = shutdown_rx.clone();
             Some(tokio::spawn(async move {
-                serve_lan_https(cfg, acceptor, lan_router, lan_active, lan_shutdown).await;
+                serve_lan_https(cfg, acceptor, lan_router, lan_active, lan_rx).await;
             }))
         }
         _ => None,
@@ -105,10 +113,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("cockpitd listening on http://{addr}");
 
+    let shutdown_state = Arc::clone(&app_state);
     axum::serve(listener, loopback_router)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             let _ = shutdown_tx.send(true);
+            if let Ok(mut guard) = shutdown_state.lan_shutdown_tx.lock() {
+                if let Some(tx) = guard.take() {
+                    let _ = tx.send(true);
+                }
+            }
         })
         .await?;
 
