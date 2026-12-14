@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
   <style>
     :root {
+      color-scheme: dark;
       --bg: #0d1117;
       --surface: #161b22;
       --surface-2: #1c2128;
@@ -181,7 +182,11 @@
       height: 36px; background: var(--surface); border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; padding: 0 8px; gap: 6px; flex-shrink: 0;
     }
-    .tabs { display: flex; gap: 4px; overflow-x: auto; align-items: center; min-width: 0; flex: 1; }
+    .tabs {
+      display: flex; gap: 4px; overflow-x: auto; align-items: center; min-width: 0; flex: 1;
+      scrollbar-width: none; -ms-overflow-style: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
     .tab {
       padding: 4px 10px; border-radius: 5px; font-size: 12px; background: var(--surface-2);
       border: 1px solid transparent; display: flex; align-items: center; gap: 6px;
@@ -264,7 +269,9 @@
     .touch-bar {
       display: none; gap: 6px; padding: 6px 8px; overflow-x: auto;
       background: var(--surface); border-top: 1px solid var(--border); flex-shrink: 0;
+      scrollbar-width: none; -ms-overflow-style: none;
     }
+    .touch-bar::-webkit-scrollbar { display: none; }
     .touch-bar button { padding: 6px 10px; font-family: ui-monospace, monospace; font-size: 12px; }
 
     /* Compact Bottom Session Bar */
@@ -273,7 +280,11 @@
       border-top: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
     }
-    .session-pills { display: flex; align-items: center; gap: 6px; overflow-x: auto; flex: 1; min-width: 0; }
+    .session-pills {
+      display: flex; align-items: center; gap: 6px; overflow-x: auto; flex: 1; min-width: 0;
+      scrollbar-width: none; -ms-overflow-style: none;
+    }
+    .session-pills::-webkit-scrollbar { display: none; }
     .session-pill {
       display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
       border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border);
@@ -2296,6 +2307,14 @@
       getOpenFileState: () => openFileState,
       getAppState: () => appState,
     };
+
+    // Smooth vertical-wheel horizontal scrolling on the tab bar (VS Code style)
+    document.getElementById("tab-bar").addEventListener("wheel", (ev) => {
+      if (Math.abs(ev.deltaY) > 0) {
+        ev.preventDefault();
+        ev.currentTarget.scrollLeft += ev.deltaY;
+      }
+    }, { passive: false });
 
     refreshState();
   </script>
