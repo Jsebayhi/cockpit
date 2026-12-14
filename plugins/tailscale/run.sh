@@ -59,8 +59,8 @@ fi
 docker run -d --rm \
   --name "${CONTAINER_NAME}" \
   --label "cockpit.role=plugin-tailscale" \
-  --user "$(id -u):$(id -g)" \
   --cap-drop=ALL \
+  --cap-add=DAC_OVERRIDE \
   --security-opt=no-new-privileges \
   "${ENV_FILE_ARGS[@]}" \
   -e TS_USERSPACE=true \
