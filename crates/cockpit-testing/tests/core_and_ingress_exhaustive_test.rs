@@ -306,6 +306,25 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert!(legacy_profile.args.is_empty());
     assert!(legacy_profile.default_dir.is_none());
 
+    // Default profile seeding runs exactly once and never resurrects deleted defaults.
+    let mut fresh = CockpitState::new();
+    assert!(fresh.seed_default_profiles_if_needed());
+    assert_eq!(fresh.profiles().len(), 3);
+    assert!(!fresh.seed_default_profiles_if_needed());
+    let seeded_ids: Vec<ProfileId> = fresh.profiles().iter().map(|p| p.id).collect();
+    for id in seeded_ids {
+        assert!(fresh.remove_profile(id));
+    }
+    assert!(fresh.profiles().is_empty());
+    assert!(!fresh.seed_default_profiles_if_needed());
+    assert!(fresh.profiles().is_empty());
+
+    // If custom profiles already exist before first seed, seeding preserves them without overwriting.
+    let mut preloaded = CockpitState::new();
+    preloaded.add_profile(legacy_profile);
+    assert!(preloaded.seed_default_profiles_if_needed());
+    assert_eq!(preloaded.profiles().len(), 1);
+
     // Workspace removal cleans up its sessions and rejects missing workspace IDs.
     state.register_session(s1, ws_id, "temp", "bash")?;
     assert_eq!(

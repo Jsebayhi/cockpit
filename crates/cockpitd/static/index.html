@@ -584,12 +584,6 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
-    const BUILTIN_PRESETS = [
-      { id: "builtin-shell", icon: "🐚", name: "Bash Shell", command: "", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
-      { id: "builtin-agy", icon: "🚀", name: "Antigravity (agy)", command: "agy", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
-      { id: "builtin-gemini", icon: "✨", name: "Gemini CLI", command: "gemini", args: [], default_dir: null, env: {}, mouse_mode: true, builtin: true },
-    ];
-
     let appState = { workspaces: [], sessions: [], active_session: null, profiles: [] };
     let selectedWorkspaceId = null;
     let sidebarView = "files"; // "files" | "workspaces"
@@ -1330,8 +1324,14 @@
       document.getElementById("chk-save-profile").checked = false;
       document.getElementById("save-profile-wrap").style.display = "none";
       syncWizardWorkdirFromWorkspace();
-      renderPresetPills("builtin-shell");
-      applyPreset(BUILTIN_PRESETS[0]);
+      const firstProfile = (appState.profiles || [])[0] || null;
+      renderPresetPills(firstProfile ? firstProfile.id : null);
+      if (firstProfile) {
+        applyPreset(firstProfile);
+      } else {
+        document.getElementById("sess-cmd").value = "";
+        document.getElementById("sess-name").value = "shell";
+      }
       document.getElementById("sess-modal").classList.add("open");
     }
 
@@ -1408,7 +1408,11 @@
     function renderPresetPills(activeId) {
       const wrap = document.getElementById("preset-pills");
       wrap.innerHTML = "";
-      const all = [...BUILTIN_PRESETS, ...(appState.profiles || [])];
+      const all = appState.profiles || [];
+      if (all.length === 0) {
+        wrap.innerHTML = '<span style="font-size:12px;color:var(--muted)">No saved profiles. Create one in ⚙️ Profiles.</span>';
+        return;
+      }
       for (const p of all) {
         const pill = document.createElement("span");
         pill.className = "preset-pill" + (p.id === activeId ? " active" : "");
@@ -1466,7 +1470,7 @@
       grid.innerHTML = "";
       const custom = appState.profiles || [];
       if (custom.length === 0) {
-        grid.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px">No custom profiles yet. Click "+ New Profile" to create one.</div>';
+        grid.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px">No profiles yet. Click "+ New Profile" to create one.</div>';
         return;
       }
       for (const p of custom) {

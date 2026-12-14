@@ -564,6 +564,8 @@ struct RawCockpitState {
     registry: SessionRegistry,
     #[serde(default)]
     profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    profiles_seeded: bool,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -576,6 +578,8 @@ pub struct CockpitState {
     registry: SessionRegistry,
     #[serde(default)]
     profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    profiles_seeded: bool,
 }
 
 impl Default for CockpitState {
@@ -616,6 +620,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             sessions: raw.sessions,
             registry: raw.registry,
             profiles: raw.profiles,
+            profiles_seeded: raw.profiles_seeded,
         })
     }
 }
@@ -629,7 +634,52 @@ impl CockpitState {
             sessions: Vec::new(),
             registry: SessionRegistry::new(),
             profiles: Vec::new(),
+            profiles_seeded: false,
         }
+    }
+
+    /// Seeds the editable predefined profiles (`Bash Shell`, `Antigravity (agy)`, `Gemini CLI`)
+    /// exactly once on first boot. Returns `true` if state was modified.
+    pub fn seed_default_profiles_if_needed(&mut self) -> bool {
+        if self.profiles_seeded {
+            return false;
+        }
+        self.profiles_seeded = true;
+        if self.profiles.is_empty() {
+            self.profiles.extend([
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Bash Shell".to_owned(),
+                    icon: "🐚".to_owned(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Antigravity (agy)".to_owned(),
+                    icon: "🚀".to_owned(),
+                    command: "agy".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Gemini CLI".to_owned(),
+                    icon: "✨".to_owned(),
+                    command: "gemini".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+            ]);
+        }
+        true
     }
 
     #[must_use]

@@ -246,11 +246,22 @@ def test_tmux_session_exit_closes_cleanly_in_ui(page: Page) -> None:
 
 
 def test_profile_full_crud_and_wizard_application(page: Page) -> None:
-    """Verify full Profile CRUD (Create, Read, Update, Delete) and preset application."""
+    """Verify editing predefined profiles + full Profile CRUD (Create, Read, Update, Delete)."""
     page.locator("#btn-profiles-modal").click()
     expect(page.locator("#profiles-modal")).to_be_visible()
 
-    # Create profile
+    # Predefined profiles are seeded and directly editable
+    expect(page.locator("#profiles-grid")).to_contain_text("Bash Shell")
+    expect(page.locator("#profiles-grid")).to_contain_text("Antigravity (agy)")
+    expect(page.locator("#profiles-grid")).to_contain_text("Gemini CLI")
+
+    agy_card = page.locator("#profiles-grid .profile-card", has_text="Antigravity (agy)")
+    agy_card.locator('[data-edit="1"]').click()
+    page.fill("#prof-args", "--model pro")
+    page.locator("#btn-save-profile").click()
+    expect(page.locator("#profiles-grid")).to_contain_text("agy --model pro")
+
+    # Create a custom profile
     page.locator("#btn-new-profile").click()
     page.fill("#prof-icon", "🤖")
     page.fill("#prof-name", "Custom Agy")
@@ -262,8 +273,9 @@ def test_profile_full_crud_and_wizard_application(page: Page) -> None:
     expect(page.locator("#profiles-grid")).to_contain_text("Custom Agy")
     expect(page.locator("#profiles-grid")).to_contain_text("agy --fast")
 
-    # Edit profile
-    page.locator('#profiles-grid .profile-card [data-edit="1"]').first.click()
+    # Edit custom profile
+    custom_card = page.locator("#profiles-grid .profile-card", has_text="Custom Agy")
+    custom_card.locator('[data-edit="1"]').click()
     page.fill("#prof-name", "Custom Agy v2")
     page.fill("#prof-args", "--pro")
     page.locator("#btn-save-profile").click()
@@ -279,10 +291,10 @@ def test_profile_full_crud_and_wizard_application(page: Page) -> None:
     expect(page.locator("#chk-sess-mouse")).not_to_be_checked()
     page.locator("#sess-modal .icon-btn").click()
 
-    # Delete profile
+    # Delete custom profile
     page.locator("#btn-profiles-modal").click()
-    page.locator('#profiles-grid .profile-card [data-del="1"]').first.click()
-    expect(page.locator("#profiles-grid")).to_contain_text("No custom profiles yet")
+    page.locator("#profiles-grid .profile-card", has_text="Custom Agy v2").locator('[data-del="1"]').click()
+    expect(page.locator("#profiles-grid .profile-card", has_text="Custom Agy v2")).to_have_count(0)
 
 
 def test_session_wizard_rich_options_and_folder_browser(page: Page) -> None:
