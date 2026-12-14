@@ -2,9 +2,10 @@
 # Governed by docs/NORTH_STAR.md and docs/standards/agent_native_engineering_standard.md
 
 image := "cockpit-dev:latest"
-container := "cockpit-dev-factory"
+ws_hash := `pwd | sha256sum | cut -c1-8`
+container := "cockpit-dev-" + ws_hash
 cargo_vol := "cockpit-cargo-cache"
-target_vol := "cockpit-target-cache"
+target_vol := "cockpit-target-" + ws_hash
 
 # Default recipe: display all available recipes
 default:
@@ -14,7 +15,7 @@ default:
 dev-build:
     docker build -t {{image}} -f docker/Dockerfile.dev .
 
-# Start the warm, resource-capped Docker dev container (anti-host-starvation quotas)
+# Start the warm, worktree-scoped, resource-capped Docker dev container
 dev-up:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -41,11 +42,11 @@ dev-up:
             "{{image}}" >/dev/null
     fi
 
-# Stop and remove the warm Docker dev container (preserves cargo/target cache volumes)
+# Stop and remove this worktree's warm Docker dev container
 dev-down:
     docker rm -f "{{container}}" >/dev/null 2>&1 || true
 
-# Open an interactive shell inside the warm Docker dev container
+# Open an interactive shell inside this worktree's warm Docker dev container
 dev-shell: dev-up
     docker exec -it "{{container}}" bash
 
@@ -62,6 +63,10 @@ lint: dev-up
     docker exec "{{container}}" cargo clippy --workspace --all-targets -- -D warnings
     docker exec "{{container}}" cargo fmt --check
 
+# Supply-chain, license, and duplicate-crate verification via cargo-deny
+deny: dev-up
+    docker exec "{{container}}" cargo deny check
+
 # Autonomous self-healing (automatic clippy fixes and code formatting)
 fix: dev-up
     docker exec "{{container}}" cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
@@ -71,8 +76,8 @@ fix: dev-up
 verify-boundary: dev-up
     docker exec "{{container}}" cargo nextest run --package cockpit-testing --test architecture_boundary_test
 
-# Complete fast-gate verification pipeline (compile check, linter, unit & boundary tests)
-verify: check lint test
+# Complete fast-gate verification pipeline (compile check, linter, cargo-deny, unit & boundary tests)
+verify: check lint deny test
 
 # Build a stripped single-binary release executable (cockpitd) into ./dist/
 release: dev-up

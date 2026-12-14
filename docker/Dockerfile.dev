@@ -1,5 +1,5 @@
 # Cockpit vNext — Standardized Pure Docker Dev, CI & Release Factory
-# Single image shared by local warm dev container, air-gapped E2E, and GitLab CI.
+# Single image shared by local warm dev container, air-gapped E2E, and CI.
 
 FROM rust:1.90.0-slim-bookworm
 
@@ -21,8 +21,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install Rust components pinned to image toolchain
 RUN rustup component add clippy rustfmt
 
-# Install prebuilt static binaries for sub-second agent feedback loops (just, cargo-nextest, cargo-deny)
+# Install prebuilt static binaries for sub-second agent feedback loops (cargo-nextest, cargo-deny, just)
+ARG CARGO_DENY_VERSION=0.22.3
 RUN curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin \
+    && curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+        | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" \
     && curl -LsSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
 
 # Ensure non-root UID:GID dev runs can write to cargo cache and target volumes

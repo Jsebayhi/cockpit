@@ -12,6 +12,7 @@ cockpit-ingress.workspace = true
 
 [dev-dependencies]
 cargo_metadata.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

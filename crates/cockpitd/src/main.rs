@@ -3,9 +3,6 @@
 use cockpit_ingress::{IngressError, IngressMode};
 
 fn main() -> Result<(), IngressError> {
-    let default_ingress = IngressMode::LoopbackOnly {
-        control_port: 8766,
-        preview_port: 8767,
-    };
-    default_ingress.validate()
+    let _default_ingress = IngressMode::loopback(8766, 8767)?;
+    Ok(())
 }

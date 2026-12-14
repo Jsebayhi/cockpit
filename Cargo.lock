@@ -79,6 +79,7 @@ dependencies = [
  "cockpit-core",
  "cockpit-ingress",
  "cockpit-session",
+ "serde_json",
 ]
 
 [[package]]

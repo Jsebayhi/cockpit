@@ -1,0 +1,75 @@
+# Cockpit vNext — GitHub Actions CI/CD Pipeline
+# Strategy: Trunk-Based Development (push directly to `main`, release on `v*` tags).
+
+name: CI & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    container:
+      image: rust:1.90.0-slim-bookworm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system toolchain
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates clang curl mold pkg-config libssl-dev tmux
+          rustup component add clippy rustfmt
+          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin
+          curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
+            | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Verify workspace (check, clippy, fmt, deny, nextest)
+        run: |
+          cargo check --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo fmt --check
+          cargo deny check
+          cargo nextest run --workspace
+
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    container:
+      image: rust:1.90.0-slim-bookworm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates clang mold pkg-config libssl-dev
+
+      - name: Build stripped release binary
+        run: |
+          cargo build --release --package cockpitd
+          strip target/release/cockpitd
+          mkdir -p dist
+          cp target/release/cockpitd "dist/cockpitd-${GITHUB_REF_NAME}-linux-x86_64"
+
+      - name: Upload release binary
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/cockpitd-*-linux-x86_64

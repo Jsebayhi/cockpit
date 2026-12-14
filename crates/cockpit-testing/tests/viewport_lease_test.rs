@@ -1,44 +1,91 @@
-//! Behavioral verification tests for ViewportLease, NavigationContext,
-//! IngressMode security invariants, and MockSessionRuntime.
+//! Behavioral and boundary verification tests for ViewportLease, NavigationContext,
+//! SessionRegistry, IngressMode security invariants, and MockSessionRuntime.
 
 use cockpit_core::{
-    BrowsingContextId, ClientId, DomainError, NavigationContext, Tab, TabId, TabKind,
-    ViewportGeometry, ViewportLease, WorkspaceId,
+    BrowsingContextId, ClientId, DomainError, NavigationContext, SessionId, SessionRegistry, Tab,
+    TabId, TabKind, ViewportGeometry, ViewportLease, WorkspaceId,
 };
 use cockpit_ingress::{IngressError, IngressMode};
 use cockpit_session::SessionRuntime;
 use cockpit_testing::MockSessionRuntime;
 
 #[test]
-fn viewport_lease_blocks_passive_mobile_resize() -> Result<(), Box<dyn std::error::Error>> {
+fn viewport_geometry_rejects_zero_dimensions_on_new_and_deserialize(
+) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        ViewportGeometry::new(0, 40),
+        Err(DomainError::InvalidGeometry { cols: 0, rows: 40 })
+    );
+    assert_eq!(
+        ViewportGeometry::new(80, 0),
+        Err(DomainError::InvalidGeometry { cols: 80, rows: 0 })
+    );
+
+    let valid = ViewportGeometry::new(160, 48)?;
+    assert_eq!(valid.cols(), 160);
+    assert_eq!(valid.rows(), 48);
+
+    let bad_json = r#"{"cols":0,"rows":24}"#;
+    let parsed: Result<ViewportGeometry, _> = serde_json::from_str(bad_json);
+    assert!(parsed.is_err());
+
+    let bad_lease_json = r#"{"holder":null,"geometry":{"cols":80,"rows":0}}"#;
+    let parsed_lease: Result<ViewportLease, _> = serde_json::from_str(bad_lease_json);
+    assert!(parsed_lease.is_err());
+    Ok(())
+}
+
+#[test]
+fn viewport_lease_enforces_single_writer_and_coordinates_with_runtime(
+) -> Result<(), Box<dyn std::error::Error>> {
     let desktop = ClientId::new();
     let mobile = ClientId::new();
 
     let desktop_geom = ViewportGeometry::new(160, 48)?;
     let mobile_geom = ViewportGeometry::new(42, 28)?;
 
+    let mut runtime = MockSessionRuntime::new();
+    let session_id = runtime.create_session(WorkspaceId::new(), desktop_geom)?;
     let mut lease = ViewportLease::new(desktop_geom);
-    lease.claim(desktop);
 
-    let denied = lease.authorize_resize(mobile, mobile_geom);
+    // Resize denied when nobody holds the lease.
     assert_eq!(
-        denied,
+        lease.authorize_resize(desktop, desktop_geom),
+        Err(DomainError::ViewportLeaseDenied { client: desktop })
+    );
+
+    lease.claim(desktop);
+    assert_eq!(lease.holder(), Some(desktop));
+
+    // Passive mobile resize is denied and never reaches runtime.
+    assert_eq!(
+        lease.authorize_resize(mobile, mobile_geom),
         Err(DomainError::ViewportLeaseDenied { client: mobile })
     );
-    assert_eq!(lease.geometry(), desktop_geom);
+    // Releasing by a non-holder does not evict desktop.
+    lease.release(mobile);
+    assert_eq!(lease.holder(), Some(desktop));
 
+    // Explicit lease takeover allows resize and forwards to runtime.
     lease.claim(mobile);
     let granted = lease.authorize_resize(mobile, mobile_geom)?;
-    assert_eq!(granted, mobile_geom);
-    assert_eq!(lease.geometry(), mobile_geom);
+    runtime.resize_session(session_id, granted)?;
+
+    let record = runtime
+        .get(session_id)
+        .ok_or("session missing from mock runtime")?;
+    assert_eq!(record.geometry, mobile_geom);
+    assert_eq!(record.resize_history, vec![desktop_geom, mobile_geom]);
 
     lease.release(mobile);
     assert_eq!(lease.holder(), None);
+    runtime.terminate_session(session_id)?;
+    assert!(runtime.is_empty());
     Ok(())
 }
 
 #[test]
-fn navigation_context_preserves_tabs_including_web_and_canvas(
+fn navigation_context_enforces_unique_tabs_and_valid_active_tab(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ws = WorkspaceId::new();
     let mut nav = NavigationContext::new(ws);
@@ -51,7 +98,17 @@ fn navigation_context_preserves_tabs_including_web_and_canvas(
             url: "https://docs.google.com/presentation/d/example".to_owned(),
             browsing_context_id: BrowsingContextId("work-google".to_owned()),
         },
+    })?;
+
+    // Duplicate TabId must be rejected.
+    let dup = nav.open_tab(Tab {
+        id: slide_tab_id,
+        title: "Duplicate".to_owned(),
+        payload: TabKind::File {
+            path: "README.md".to_owned(),
+        },
     });
+    assert_eq!(dup, Err(DomainError::DuplicateTabId { tab: slide_tab_id }));
 
     let canvas_tab_id = TabId::new();
     nav.open_tab(Tab {
@@ -60,69 +117,127 @@ fn navigation_context_preserves_tabs_including_web_and_canvas(
         payload: TabKind::Canvas {
             sketch_path: ".cockpit/sketches/arch.excalidraw".to_owned(),
         },
-    });
+    })?;
 
-    assert_eq!(nav.active_tab, Some(canvas_tab_id));
+    assert_eq!(nav.active_tab(), Some(canvas_tab_id));
     nav.focus_tab(slide_tab_id)?;
-    assert_eq!(nav.active_tab, Some(slide_tab_id));
-
+    assert_eq!(nav.active_tab(), Some(slide_tab_id));
     nav.close_tab(slide_tab_id)?;
-    assert_eq!(nav.active_tab, Some(canvas_tab_id));
+    assert_eq!(nav.active_tab(), Some(canvas_tab_id));
+
+    // Deserializing a dangling active_tab must fail.
+    let dangling = format!(
+        r#"{{"id":"{}","workspace_id":"{}","tabs":[],"active_tab":"{}"}}"#,
+        nav.id().0,
+        ws.0,
+        TabId::new().0
+    );
+    let parsed: Result<NavigationContext, _> = serde_json::from_str(&dangling);
+    assert!(parsed.is_err());
     Ok(())
 }
 
 #[test]
-fn ingress_enforces_preview_origin_separation_and_forbids_wildcard(
+fn session_registry_preserves_navigation_context_across_session_switches(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let colliding = IngressMode::LoopbackOnly {
-        control_port: 8766,
-        preview_port: 8766,
-    };
+    let mut registry = SessionRegistry::new();
+    let ws_a = WorkspaceId::new();
+    let ws_b = WorkspaceId::new();
+    let session_a = SessionId::new();
+    let session_b = SessionId::new();
+
+    let ctx_a_id = registry.bind_session(session_a, ws_a)?;
+    let tab_a = TabId::new();
+    registry.context_mut(session_a)?.open_tab(Tab {
+        id: tab_a,
+        title: "main.rs".to_owned(),
+        payload: TabKind::File {
+            path: "src/main.rs".to_owned(),
+        },
+    })?;
+
+    let ctx_b_id = registry.bind_session(session_b, ws_b)?;
+    assert_ne!(ctx_a_id, ctx_b_id);
+    assert_eq!(registry.active_session(), Some(session_b));
+
+    let restored = registry.switch_session(session_a)?;
+    assert_eq!(restored.id(), ctx_a_id);
+    assert_eq!(restored.active_tab(), Some(tab_a));
+    assert_eq!(restored.tabs().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn ingress_enforces_private_ip_mac_ports_and_deserialize_invariants(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Valid LoopbackOnly.
+    assert!(IngressMode::loopback(8766, 8767).is_ok());
+
+    // Port collisions rejected in both modes.
     assert_eq!(
-        colliding.validate(),
+        IngressMode::loopback(8766, 8766),
         Err(IngressError::PreviewOriginCollision(8766))
     );
-
-    let wildcard = IngressMode::HomeLanTls {
-        bind_ip: "0.0.0.0".to_owned(),
-        control_port: 7443,
-        preview_port: 7444,
-        pinned_gateway_mac: "aa:bb:cc:dd:ee:ff".to_owned(),
-    };
     assert_eq!(
-        wildcard.validate(),
-        Err(IngressError::WildcardBindForbidden)
+        IngressMode::home_lan_tls("192.168.1.50", 7443, 7443, "aa:bb:cc:dd:ee:ff"),
+        Err(IngressError::PreviewOriginCollision(7443))
     );
 
-    let valid_lan = IngressMode::HomeLanTls {
-        bind_ip: "192.168.1.50".to_owned(),
-        control_port: 7443,
-        preview_port: 7444,
-        pinned_gateway_mac: "aa:bb:cc:dd:ee:ff".to_owned(),
-    };
-    valid_lan.validate()?;
-    Ok(())
-}
+    // Privileged / zero ports rejected.
+    assert_eq!(
+        IngressMode::loopback(0, 8767),
+        Err(IngressError::PrivilegedPort(0))
+    );
+    assert_eq!(
+        IngressMode::loopback(80, 8767),
+        Err(IngressError::PrivilegedPort(80))
+    );
+    assert_eq!(
+        IngressMode::loopback(1023, 8767),
+        Err(IngressError::PrivilegedPort(1023))
+    );
 
-#[test]
-fn mock_session_runtime_tracks_lifecycle_without_host_shells(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut runtime = MockSessionRuntime::new();
-    let ws = WorkspaceId::new();
-    let initial = ViewportGeometry::new(120, 40)?;
-    let resized = ViewportGeometry::new(160, 48)?;
+    // Unspecified, padded, invalid, loopback, and public IPs rejected for HomeLanTls.
+    for bad_ip in [
+        "0.0.0.0",
+        "::",
+        "::0",
+        "0:0:0:0:0:0:0:0",
+        "::ffff:0.0.0.0",
+        " 0.0.0.0",
+        "127.0.0.1",
+        "8.8.8.8",
+        "not-an-ip",
+    ] {
+        assert!(
+            IngressMode::home_lan_tls(bad_ip, 7443, 7444, "aa:bb:cc:dd:ee:ff").is_err(),
+            "expected HomeLanTls to reject bind_ip={bad_ip}"
+        );
+    }
 
-    let session_id = runtime.create_session(ws, initial)?;
-    assert_eq!(runtime.len(), 1);
+    // Invalid, empty, zero, and broadcast MACs rejected.
+    for bad_mac in [
+        "",
+        "00:00:00:00:00:00",
+        "ff:ff:ff:ff:ff:ff",
+        "aa:bb:cc",
+        "zz:bb:cc:dd:ee:ff",
+    ] {
+        assert!(
+            IngressMode::home_lan_tls("192.168.1.50", 7443, 7444, bad_mac).is_err(),
+            "expected HomeLanTls to reject mac={bad_mac}"
+        );
+    }
 
-    runtime.resize_session(session_id, resized)?;
-    let record = runtime
-        .get(session_id)
-        .ok_or("created session missing from mock runtime")?;
-    assert_eq!(record.geometry, resized);
-    assert_eq!(record.resize_history, vec![initial, resized]);
+    // Valid RFC 1918 IPv4 and IPv6 ULA accepted.
+    assert!(IngressMode::home_lan_tls("192.168.1.50", 7443, 7444, "aa:bb:cc:dd:ee:ff").is_ok());
+    assert!(
+        IngressMode::home_lan_tls("fd12:3456:789a::1", 7443, 7444, "aa:bb:cc:dd:ee:ff").is_ok()
+    );
 
-    runtime.terminate_session(session_id)?;
-    assert!(runtime.is_empty());
+    // Deserialization must enforce all invariants too.
+    let bad_serde = r#"{"mode":"home_lan_tls","bind_ip":"8.8.8.8","control_port":7443,"preview_port":7443,"pinned_gateway_mac":""}"#;
+    let parsed: Result<IngressMode, _> = serde_json::from_str(bad_serde);
+    assert!(parsed.is_err());
     Ok(())
 }
