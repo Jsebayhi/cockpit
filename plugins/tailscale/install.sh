@@ -12,5 +12,4 @@ install -m 0644 "${SRC_DIR}/cockpit-plugin-tailscale.service" "${UNIT_DIR}/cockp
 
 systemctl --user daemon-reload
 echo "==> Installed Cockpit plugin 'tailscale' (cockpit-plugin-tailscale.service)"
-echo "    Ensure COCKPIT_REMOTE_ALLOWED_USER=<your-email> is set in ~/.config/cockpit/vpn.env"
-echo "    Then refresh Cockpit Studio and click [VPN] -> Start."
+echo "    Refresh Cockpit Studio, click [VPN], set your Allowed remote user, and click Start."

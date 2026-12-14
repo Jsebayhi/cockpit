@@ -37,7 +37,6 @@ Environment=RUST_LOG=info
 Environment=TERM=xterm-256color
 Environment=PATH=%h/.gemini/antigravity-cli/bin:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-${CONF_DIR}/lan.env
-EnvironmentFile=-${CONF_DIR}/vpn.env
 
 [Install]
 WantedBy=default.target

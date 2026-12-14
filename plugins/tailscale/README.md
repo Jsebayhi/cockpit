@@ -8,17 +8,20 @@ Exposes **only** Cockpit over your private Tailscale tailnet (`https://cockpit.<
 * Persists node identity in `$XDG_STATE_HOME/cockpit/plugins/tailscale/` so you only authenticate once.
 
 ## Setup
-1. Set your allowed Tailscale email in `~/.config/cockpit/vpn.env` (so `remote-ingress.sock` enforces fail-closed identity verification):
-   ```bash
-   umask 077 && mkdir -p ~/.config/cockpit
-   printf 'COCKPIT_REMOTE_ALLOWED_USER=you@example.com\n' > ~/.config/cockpit/vpn.env
-   systemctl --user restart cockpitd.service
-   ```
-2. Install the plugin:
+1. Install the plugin:
    ```bash
    just plugin-install tailscale
    ```
-3. Refresh Cockpit Studio (`http://127.0.0.1:7000`): click **`[○ VPN]`** -> **Start**. On first run, click **Sign in** to authorize the container in your browser.
+2. Refresh Cockpit Studio (`http://127.0.0.1:7000`) and click **`[○ VPN]`**:
+   - Enter your Tailscale account email under **Allowed remote user** and click **Save** (takes effect immediately, zero daemon restart; persisted to `~/.config/cockpit/remote.json` with `0600` permissions).
+   - Click **Start VPN**. On first run, click **Sign in** in the popover to authorize the container in your browser.
+
+## Optional: Headless Tailscale Auth Key
+If you prefer non-interactive authentication via a Tailscale Auth Key (`tskey-auth-...`), place it in a `0600` env file (passed to Docker via `--env-file`, never via CLI arguments):
+```bash
+umask 077 && mkdir -p ~/.config/cockpit/plugins
+printf 'TS_AUTHKEY=tskey-auth-...\n' > ~/.config/cockpit/plugins/tailscale.env
+```
 
 ## Uninstall
 ```bash

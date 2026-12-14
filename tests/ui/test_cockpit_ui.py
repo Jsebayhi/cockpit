@@ -663,3 +663,16 @@ def test_network_modal_independent_lan_and_plugin_controls(page: Page) -> None:
     expect(page.locator("#lan-popover")).not_to_be_visible()
     expect(demo_pop).to_contain_text("Demo VPN")
     expect(demo_pop.locator("[data-plugin-action]")).to_be_visible()
+
+    # Zero-restart live Allowed remote user configuration persists across page reload
+    remote_input = demo_pop.locator("[data-remote-user-input]")
+    expect(remote_input).to_be_visible()
+    remote_input.fill("owner@example.com")
+    demo_pop.locator("[data-save-remote-user]").click()
+    expect(demo_pop).to_contain_text("Active")
+
+    page.reload(wait_until="networkidle")
+    page.locator('#plugin-pills [data-plugin-btn="demo"]').click()
+    expect(page.locator('[data-plugin-popover="demo"] [data-remote-user-input]')).to_have_value(
+        "owner@example.com"
+    )

@@ -21,11 +21,11 @@ pub enum IngressChannel {
     RemoteProxy,
 }
 
-/// Independent authentication & ingress configuration for VPN (Tailscale) and Home LAN HTTPS.
+/// Independent authentication & ingress configuration for Remote Proxy plugins and Home LAN HTTPS.
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfig {
-    /// When `Some`, loopback/Tailscale requests must carry `Tailscale-User-Login` matching this user.
-    pub allowed_tailscale_user: Option<String>,
+    /// When `Some`, `RemoteProxy` (`remote-ingress.sock`) requests must carry `Tailscale-User-Login` matching this user.
+    pub remote_allowed_user: Option<String>,
     /// When `Some`, Home LAN HTTPS requests must present this pairing token via `__Host-cockpit_lan` cookie or header.
     pub lan_token: Option<String>,
     /// Advertised Home LAN HTTPS URL (e.g. `https://192.168.1.42:7443`) when LAN mode is active.

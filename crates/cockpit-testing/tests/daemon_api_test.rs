@@ -14,7 +14,10 @@ use cockpitd::files::{
     rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
 use cockpitd::lan::{ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac};
-use cockpitd::plugins::{discover_plugins_in_dir, parse_unit_metadata, read_status_file};
+use cockpitd::plugins::{
+    discover_plugins_in_dir, load_remote_allowed_user_from_dir, parse_unit_metadata,
+    read_status_file, save_remote_allowed_user_to_dir,
+};
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use uuid::Uuid;
 
@@ -69,7 +72,7 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
         Box::new(MockSessionRuntime::new()),
         AtomicStateStore::new(dir.0.join("state.json")),
         AuthConfig {
-            allowed_tailscale_user: Some("owner@example.com".to_owned()),
+            remote_allowed_user: Some("owner@example.com".to_owned()),
             lan_token: None,
             lan_url: None,
             gateway_mac: None,
@@ -315,7 +318,7 @@ IP address       HW type     Flags       HW address            Mask     Device
         Box::new(MockSessionRuntime::new()),
         AtomicStateStore::new(dir.0.join("state.json")),
         AuthConfig {
-            allowed_tailscale_user: Some("owner@example.com".to_owned()),
+            remote_allowed_user: Some("owner@example.com".to_owned()),
             lan_token: Some(tok1.clone()),
             lan_url: Some("https://192.168.1.42:7443".to_owned()),
             gateway_mac: Some("aa:bb:cc:dd:ee:01".to_owned()),
@@ -487,6 +490,30 @@ ExecStart=/bin/true
     fs::write(&bad_json, "{not-json")?;
     assert!(read_status_file(&bad_json).is_none());
     assert!(read_status_file(&dir.0.join("missing.json")).is_none());
+
+    // Zero-restart persisted remote.json (0600) save/load/clear + validation
+    let cfg_dir = dir.0.join("cockpit-cfg");
+    assert_eq!(load_remote_allowed_user_from_dir(&cfg_dir), None);
+    assert!(save_remote_allowed_user_to_dir(&cfg_dir, Some("bad user")).is_err());
+    assert!(save_remote_allowed_user_to_dir(&cfg_dir, Some(&"a".repeat(255))).is_err());
+
+    let saved = save_remote_allowed_user_to_dir(&cfg_dir, Some("  owner@example.com  "))?;
+    assert_eq!(saved.as_deref(), Some("owner@example.com"));
+    assert_eq!(
+        load_remote_allowed_user_from_dir(&cfg_dir).as_deref(),
+        Some("owner@example.com")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(cfg_dir.join("remote.json"))?
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert_eq!(save_remote_allowed_user_to_dir(&cfg_dir, None)?, None);
+    assert_eq!(load_remote_allowed_user_from_dir(&cfg_dir), None);
 
     Ok(())
 }

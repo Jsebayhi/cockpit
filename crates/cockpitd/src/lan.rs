@@ -178,7 +178,7 @@ pub fn detect_primary_lan_ip() -> Option<IpAddr> {
     }
 }
 
-/// Resolves `$XDG_CONFIG_HOME/cockpit` (for persisting `lan.env` and `vpn.env`).
+/// Resolves `$XDG_CONFIG_HOME/cockpit` (for persisting `lan.env`).
 pub fn cockpit_config_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let base = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         PathBuf::from(xdg)

@@ -37,10 +37,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.save(&initial_state)?;
     }
 
-    let allowed_tailscale_user = std::env::var("COCKPIT_REMOTE_ALLOWED_USER")
+    let remote_allowed_user = std::env::var("COCKPIT_REMOTE_ALLOWED_USER")
         .ok()
-        .or_else(|| std::env::var("COCKPIT_TAILSCALE_USER").ok())
-        .filter(|s| !s.trim().is_empty());
+        .and_then(|s| {
+            cockpitd::plugins::normalize_remote_allowed_user(Some(&s))
+                .ok()
+                .flatten()
+        })
+        .or_else(cockpitd::plugins::load_remote_allowed_user);
 
     let lan_cfg = match LanConfig::from_env() {
         Ok(cfg) => cfg,
@@ -81,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Box::new(runtime),
             store,
             AuthConfig {
-                allowed_tailscale_user,
+                remote_allowed_user,
                 lan_token,
                 lan_url,
                 gateway_mac: lan_gateway_mac,

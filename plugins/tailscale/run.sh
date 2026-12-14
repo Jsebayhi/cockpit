@@ -13,6 +13,7 @@ SOCK_PATH="${INGRESS_DIR}/remote-ingress.sock"
 STATUS_DIR="${RUNTIME_DIR}/plugins"
 STATUS_FILE="${STATUS_DIR}/tailscale.status.json"
 STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/cockpit/plugins/tailscale"
+PLUGIN_ENV="${XDG_CONFIG_HOME:-${HOME}/.config}/cockpit/plugins/tailscale.env"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVE_CFG="${SCRIPT_DIR}/serve.json"
 
@@ -46,12 +47,18 @@ fi
 write_status '{"state":"starting","summary":"Starting Tailscale userspace container..."}'
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
+ENV_FILE_ARGS=()
+if [ -f "${PLUGIN_ENV}" ] && [ -s "${PLUGIN_ENV}" ]; then
+  ENV_FILE_ARGS=(--env-file "${PLUGIN_ENV}")
+fi
+
 docker run -d --rm \
   --name "${CONTAINER_NAME}" \
   --label "cockpit.role=plugin-tailscale" \
   --user "$(id -u):$(id -g)" \
   --cap-drop=ALL \
   --security-opt=no-new-privileges \
+  "${ENV_FILE_ARGS[@]}" \
   -e TS_USERSPACE=true \
   -e TS_SOCKET=/tmp/tailscaled.sock \
   -e TS_HOSTNAME="${HOSTNAME_TS}" \

@@ -214,14 +214,14 @@ pub fn check_channel_auth(
         }
         IngressChannel::RemoteProxy => {
             let Some(expected_user) = auth
-                .allowed_tailscale_user
+                .remote_allowed_user
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
-                    "Remote proxy access requires COCKPIT_REMOTE_ALLOWED_USER to be configured",
+                    "Remote proxy access requires an allowed remote user to be configured",
                 ));
             };
             // Trust ONLY `Tailscale-User-Login` (no `Remote-User` fallback) so tagged tailnet
@@ -478,11 +478,41 @@ pub async fn toggle_lan_ingress(
     Ok(Json(build_ingress_status(&app, ch)))
 }
 
+#[derive(Deserialize)]
+pub struct SetRemoteUserRequest {
+    pub allowed_user: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SetRemoteUserResponse {
+    pub remote_allowed_user: Option<String>,
+}
+
+/// Live zero-restart update of the allowed remote proxy identity (`~/.config/cockpit/remote.json`).
+/// Strictly loopback-only (`403` on LAN or RemoteProxy).
+pub async fn set_remote_user(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<SetRemoteUserRequest>,
+) -> Result<Json<SetRemoteUserResponse>, ApiError> {
+    let Some(Extension(IngressChannel::Loopback)) = channel else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Allowed remote user can only be changed from the host/loopback UI",
+        ));
+    };
+    let saved = crate::plugins::save_remote_allowed_user(req.allowed_user.as_deref())
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    if let Ok(mut auth) = app.auth.write() {
+        auth.remote_allowed_user = saved.clone();
+    }
+    Ok(Json(SetRemoteUserResponse {
+        remote_allowed_user: saved,
+    }))
+}
+
 pub async fn list_plugins(channel: Option<Extension<IngressChannel>>) -> Json<Vec<PluginSnapshot>> {
-    let ch = channel
-        .map(|Extension(c)| c)
-        .unwrap_or(IngressChannel::Loopback);
-    let can_manage = ch == IngressChannel::Loopback;
+    let can_manage = matches!(channel, Some(Extension(IngressChannel::Loopback)));
     Json(crate::plugins::list_plugin_snapshots(can_manage).await)
 }
 
@@ -491,15 +521,12 @@ pub async fn start_plugin(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<String>,
 ) -> Result<Json<PluginSnapshot>, ApiError> {
-    let ch = channel
-        .map(|Extension(c)| c)
-        .unwrap_or(IngressChannel::Loopback);
-    if ch != IngressChannel::Loopback {
+    let Some(Extension(IngressChannel::Loopback)) = channel else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Plugins can only be started from the host/loopback UI",
         ));
-    }
+    };
     let id =
         PluginId::new(raw_id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let snap = crate::plugins::run_plugin_action(&app.plugin_locks, &id, "start", true)
@@ -513,15 +540,12 @@ pub async fn stop_plugin(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<String>,
 ) -> Result<Json<PluginSnapshot>, ApiError> {
-    let ch = channel
-        .map(|Extension(c)| c)
-        .unwrap_or(IngressChannel::Loopback);
-    if ch != IngressChannel::Loopback {
+    let Some(Extension(IngressChannel::Loopback)) = channel else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Plugins can only be stopped from the host/loopback UI",
         ));
-    }
+    };
     let id =
         PluginId::new(raw_id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let snap = crate::plugins::run_plugin_action(&app.plugin_locks, &id, "stop", true)
@@ -560,6 +584,7 @@ pub struct StateSnapshotResponse {
     pub git_sha: &'static str,
     pub lan_enabled: bool,
     pub lan_url: Option<String>,
+    pub remote_allowed_user: Option<String>,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
@@ -645,6 +670,7 @@ pub async fn get_state(
         git_sha: env!("COCKPIT_GIT_SHA"),
         lan_enabled,
         lan_url: if lan_enabled { auth.lan_url } else { None },
+        remote_allowed_user: auth.remote_allowed_user,
         workspaces,
         sessions,
         active_session,

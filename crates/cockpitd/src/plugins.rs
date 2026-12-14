@@ -11,6 +11,7 @@ use axum::Router;
 use cockpit_core::{PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -62,6 +63,122 @@ fn runtime_cockpit_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)?;
     Some(base.join("cockpit"))
+}
+
+fn cockpit_config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("cockpit"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RemoteIdentityFile {
+    allowed_user: String,
+}
+
+/// Validates and normalizes an allowed remote user identity string.
+pub fn normalize_remote_allowed_user(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if s.len() > 254 {
+        return Err("allowed remote user exceeds 254 characters".to_owned());
+    }
+    if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("allowed remote user must not contain whitespace or control chars".to_owned());
+    }
+    Ok(Some(s.to_owned()))
+}
+
+/// Loads persisted `remote.json` from `config_dir` (`$XDG_CONFIG_HOME/cockpit`).
+#[must_use]
+pub fn load_remote_allowed_user_from_dir(config_dir: &Path) -> Option<String> {
+    let path = config_dir.join("remote.json");
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() > MAX_STATUS_FILE_BYTES {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    let parsed: RemoteIdentityFile = serde_json::from_str(&raw).ok()?;
+    normalize_remote_allowed_user(Some(&parsed.allowed_user))
+        .ok()
+        .flatten()
+}
+
+/// Loads persisted `remote.json` from `$XDG_CONFIG_HOME/cockpit`.
+#[must_use]
+pub fn load_remote_allowed_user() -> Option<String> {
+    let dir = cockpit_config_dir()?;
+    load_remote_allowed_user_from_dir(&dir)
+}
+
+/// Atomically persists (or removes) `remote.json` (`0600`) inside `config_dir` (`0700`).
+pub fn save_remote_allowed_user_to_dir(
+    config_dir: &Path,
+    user: Option<&str>,
+) -> Result<Option<String>, String> {
+    let normalized = normalize_remote_allowed_user(user)?;
+    let path = config_dir.join("remote.json");
+    let Some(val) = normalized else {
+        if let Err(err) = fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("failed to remove remote.json: {err}"));
+            }
+        }
+        return Ok(None);
+    };
+
+    fs::create_dir_all(config_dir)
+        .map_err(|e| format!("failed to create cockpit config dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("failed to set 0700 on cockpit config dir: {e}"))?;
+    }
+
+    let payload = serde_json::to_string_pretty(&RemoteIdentityFile {
+        allowed_user: val.clone(),
+    })
+    .map_err(|e| format!("failed to serialize remote.json: {e}"))?;
+    let tmp = config_dir.join(format!("remote.json.tmp.{}", uuid::Uuid::new_v4().simple()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("failed to create temp remote.json: {e}"))?;
+        f.write_all(payload.as_bytes())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("failed to write temp remote.json: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp, payload.as_bytes())
+            .map_err(|e| format!("failed to write temp remote.json: {e}"))?;
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("failed to replace remote.json: {e}")
+    })?;
+    Ok(Some(val))
+}
+
+/// Atomically persists (or removes) `$XDG_CONFIG_HOME/cockpit/remote.json` (`0600`).
+pub fn save_remote_allowed_user(user: Option<&str>) -> Result<Option<String>, String> {
+    let dir =
+        cockpit_config_dir().ok_or_else(|| "cannot resolve XDG_CONFIG_HOME or HOME".to_owned())?;
+    save_remote_allowed_user_to_dir(&dir, user)
 }
 
 fn title_case_id(id: &str) -> String {

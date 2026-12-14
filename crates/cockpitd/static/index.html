@@ -2367,6 +2367,10 @@
 
     async function refreshPlugins() {
       discoveredPlugins = await api("/api/v1/plugins");
+      const container = document.getElementById("plugin-pills");
+      if (container && container.contains(document.activeElement) && document.activeElement.tagName === "INPUT") {
+        return;
+      }
       renderPluginPills();
     }
 
@@ -2428,6 +2432,19 @@
                <button type="button" class="xs-btn" data-copy-url="${escapeHtml(safeUrl)}">📋 Copy</button>
              </div>`
           : "";
+        const currentRemoteUser = (appState && appState.remote_allowed_user) ? appState.remote_allowed_user : "";
+        const remoteUserSection = p.can_manage
+          ? `<div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--border)">
+               <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)">
+                 <span>Allowed remote user</span>
+                 ${currentRemoteUser ? `<span style="color:var(--green)">✓ Active</span>` : `<span style="color:var(--amber, #f59e0b)">Required</span>`}
+               </div>
+               <div style="display:flex;gap:6px;align-items:center">
+                 <input type="text" data-remote-user-input value="${escapeHtml(currentRemoteUser)}" placeholder="you@example.com" style="flex:1;min-width:0;font-size:12px;padding:4px 6px" />
+                 <button type="button" class="xs-btn" data-save-remote-user>Save</button>
+               </div>
+             </div>`
+          : "";
         const roNote = p.can_manage
           ? ""
           : `<div style="font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>`;
@@ -2439,11 +2456,35 @@
           </div>
           ${p.summary ? `<div style="font-size:11.5px;color:var(--muted)">${escapeHtml(p.summary)}</div>` : ""}
           ${urlSection}
+          ${remoteUserSection}
           <div class="plugin-err" style="color:var(--red);font-size:11.5px;display:none"></div>
           ${roNote}
           <button type="button" class="${isRunning ? "danger" : "primary"}" data-plugin-action="${isRunning ? "stop" : "start"}" ${p.can_manage ? "" : "disabled"}>
             ${isRunning ? `Stop ${escapeHtml(p.label)}` : `Start ${escapeHtml(p.label)}`}
           </button>`;
+
+        const saveRemoteBtn = pop.querySelector("[data-save-remote-user]");
+        const remoteInput = pop.querySelector("[data-remote-user-input]");
+        if (saveRemoteBtn && remoteInput) {
+          saveRemoteBtn.onclick = async () => {
+            const errEl = pop.querySelector(".plugin-err");
+            errEl.style.display = "none";
+            saveRemoteBtn.disabled = true;
+            try {
+              const res = await api("/api/v1/ingress/remote-user", {
+                method: "PUT",
+                body: JSON.stringify({ allowed_user: remoteInput.value.trim() || null }),
+              });
+              if (appState) appState.remote_allowed_user = res.remote_allowed_user;
+              saveRemoteBtn.textContent = "✅ Saved";
+              setTimeout(() => { renderPluginPills(); }, 600);
+            } catch (e) {
+              errEl.textContent = e.message;
+              errEl.style.display = "block";
+              saveRemoteBtn.disabled = false;
+            }
+          };
+        }
 
         const copyBtn = pop.querySelector("[data-copy-url]");
         if (copyBtn) {

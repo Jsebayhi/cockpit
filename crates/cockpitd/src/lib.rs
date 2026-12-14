@@ -22,6 +22,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/pair", post(api::pair_lan_client))
         .route("/api/v1/ingress", get(api::get_ingress_status))
         .route("/api/v1/ingress/lan", post(api::toggle_lan_ingress))
+        .route("/api/v1/ingress/remote-user", put(api::set_remote_user))
         .route("/api/v1/plugins", get(api::list_plugins))
         .route("/api/v1/plugins/{id}/start", post(api::start_plugin))
         .route("/api/v1/plugins/{id}/stop", post(api::stop_plugin))
