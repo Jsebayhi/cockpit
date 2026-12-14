@@ -48,6 +48,14 @@ Each listener operates with its own lifecycle, access policies, and authenticati
     *   **Default State:** Disabled at daemon boot.
     *   **Lifecycle:** Requires explicit user activation via desktop UI or loopback API call.
     *   **Security Context:** Local domestic network. Requires ephemeral pairing protocol.
+*   **UNIX Domain Socket Profile (Desktop IPC):**
+    *   **Socket Path:** `$XDG_RUNTIME_DIR/cockpit/pty.sock`.
+    *   **Default State:** Enabled when running desktop Electron shell or CLI IPC.
+    *   **Permissions:** File mode `0600` (readable/writable strictly by the current user UID).
+    *   **Stale Socket Unlinking (`EADDRINUSE` Deadlock Defense):**
+        *   Before calling `bind()`, the daemon MUST test whether an existing socket file is active by attempting a non-blocking `connect()` with a 50ms timeout.
+        *   If `connect()` succeeds, another daemon instance is running; the daemon MUST fail fast with `ERR_DAEMON_ALREADY_RUNNING`.
+        *   If `connect()` fails with `ECONNREFUSED` or timeout, the socket is dead; the daemon MUST safely `unlink()` the stale socket file before binding.
 
 ### 3.2 Port Allocation Strategy
 *   The daemon SHALL accept a preferred base port (`DEFAULT_PORT = 4040`).

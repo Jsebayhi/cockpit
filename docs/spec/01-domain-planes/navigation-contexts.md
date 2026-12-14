@@ -74,3 +74,11 @@ The system MUST save the Navigation Context automatically on every state change.
   }
 }
 ```
+
+## 6. Atomic State Disk Persistence
+To prevent file corruption and zero-byte truncation during crashes or power loss:
+*   The daemon MUST NOT write JSON payloads directly to destination state files (`$XDG_CONFIG_HOME/cockpit/contexts/<id>.json`).
+*   The daemon MUST write the serialized JSON to a sibling temporary file: `<destination>.tmp.<pid>`.
+*   The daemon MUST call `fsync()` (or `sync_data()`) on the file descriptor to ensure the data is flushed from OS page caches to physical disk.
+*   The daemon MUST execute an atomic POSIX `rename()` over the destination path.
+*   If the write or sync fails, the temporary file MUST be unlinked, leaving the previous valid snapshot intact.
