@@ -25,8 +25,8 @@ Every historical Feature Request delivered or accepted in Cockpit v0 has been cr
     *   **Specification:** `03_session_management_and_terminal_stage.md` (Section 5).
     *   **Receipt:** Preserves Gemini CLI deterministic UUID injection (`--session-id <uuid>`), `.jsonl` session discovery under `~/.gemini/tmp/*/chats/`, Antigravity CLI registry support, and one-click `[ 🔄 Resume Chat ]` header action.
 *   **`FR-COCKPIT-002` (4-Panel Workspace Studio & Monaco Editor):**
-    *   **Specification:** `01_studio_shell_and_command_bar.md` (Section 3) and `02_workspace_file_explorer.md`.
-    *   **Receipt:** Fully specifies the 4-panel layout (Command Bar, File Tree, Stage Split, Session Bar) and Monaco integration.
+    *   **Specification:** `01_studio_shell_and_command_bar.md` (Section 3), `02_workspace_file_explorer.md`, and `04_editor_working_sets_and_splits.md` (Section 5).
+    *   **Receipt:** Establishes the canonical 4-panel architecture: Top Command Bar (`Panel 1`), Left File Tree (`Panel 2`), Center Live Terminal Hero Stage (`Panel 3`), and Right Editor/Content Stage (`Panel 4`), with Bottom Session Bar. Replaces the inverted editor-in-center bug with the true CLI-native command center layout.
 *   **`FR-COCKPIT-003` (Inline Session Renaming):**
     *   **Specification:** `03_session_management_and_terminal_stage.md` (Section 4).
     *   **Receipt:** Double-click session tab or click stage header title to rename; input sanitized (1–64 characters); zero WebSocket stream disruption.
@@ -99,7 +99,7 @@ The technical engineering specifications (`docs/spec/`) have been audited and ha
 ### Journey 1: Desktop Developer Studio
 *   **Step 1 (Workspace Opening):** User launches Cockpit; left command bar shows active directory. File tree loads via `GET /api/fs/tree` with expand/collapse states restored from `cockpit:workspace:<id>:expanded_folders`.
 *   **Step 2 (Quick Navigation):** User presses `Ctrl+P`; Quick Switcher modal opens with browser print suppressed. User types file name, fuzzy matcher highlights prefix matches, and pressing `Enter` loads buffer in Monaco.
-*   **Step 3 (Multi-Tab & Split):** User edits file (dirty indicator `*` appears). User drags tab toward right pane border; `Drop to Split Right` ribbon appears; dropping creates vertical 50/50 split. ViewState (cursor and scroll position) is preserved across both panes.
+*   **Step 3 (Multi-Tab & Split):** User opens file; Right Editor Stage expands to the right of the Center Terminal Stage. User edits file (dirty indicator `*` appears). User drags tab toward right pane border; `Drop to Split Right` ribbon appears; dropping creates internal vertical 50/50 split within the right panel while Center Terminal remains actively streaming in the center.
 *   **Step 4 (Leader Hotkey & Terminal):** User presses `Alt+Space`; HUD overlay appears at bottom center. User presses `t`; Terminal multiplexer focuses. Session bar shows green idle dot.
 *   **Step 5 (Execution & Working Status):** User runs Gemini CLI; daemon intercepts ANSI OSC 0 title `Thinking...`. Tab dot transitions to pulsing blue with spinner; `document.title` updates to `(⏳ Thinking)`. On completion, dot returns to steady green.
 *   **Step 6 (Live Documentation Preview):** User opens `README.md`; toolbar presents `[ 👁️ Preview | 📝 Code ]`. In split mode, proportional scroll lock ensures editor scrolling smoothly advances the preview.

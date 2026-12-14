@@ -14,6 +14,7 @@ This specification defines integrated viewers and embedded web preview capabilit
 It formalizes real-time Markdown preview rendering and proportional scroll synchronization.
 It specifies native image viewing with canvas zoom and pan controls.
 It defines embedded HTML presentation slide rendering and reverse-proxied local web previews.
+These viewers render inside the Right Content Stage, side-by-side with the Center Live Terminal Stage (`FR-COCKPIT-002`).
 
 This document grounds its requirements in three foundational feature specifications:
 *   `FR-COCKPIT-008`: Integrated Markdown Preview & Rendered Document Viewer.

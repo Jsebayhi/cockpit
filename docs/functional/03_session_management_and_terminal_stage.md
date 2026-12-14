@@ -40,7 +40,27 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ---
 
-## 3. Bottom Session Navigation Bar
+## 3. Central Live Terminal Stage Architecture
+
+Cockpit is an agent-native CLI command center; the interactive live terminal serves as the central hero canvas (`FR-COCKPIT-002`).
+
+### 3.1 Spatial Center Stage Docking
+*   The terminal stage SHALL dock in the center of the desktop studio viewport.
+*   The terminal stage sits between the left File Explorer drawer and the right Editor stage.
+*   When the right editor is collapsed, the central terminal MUST expand to fill 100 percent of remaining stage width.
+*   When the right editor is open, the center terminal and right editor share the stage side-by-side.
+*   A resizable vertical splitter (`#resizer-terminal`) SHALL allow adjusting the width ratio between center and right panels.
+
+### 3.2 Terminal Stage Header
+*   A dedicated stage header bar SHALL dock immediately above the `xterm.js` canvas.
+*   The stage header SHALL display the active session status dot (idle green vs working pulsing blue).
+*   The stage header SHALL display the editable session label (`FR-COCKPIT-003`).
+*   The stage header SHALL display the terminal geometry badge (e.g. `120x34`).
+*   The stage header SHALL provide quick action buttons for Detach, Popout, and Clear Buffer.
+
+---
+
+## 4. Bottom Session Navigation Bar
 
 The bottom session bar provides quick access to all sessions in the active workspace.
 

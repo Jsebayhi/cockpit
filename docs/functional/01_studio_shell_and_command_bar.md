@@ -31,7 +31,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ## 3. Four-Panel Studio Layout Anatomy
 
-The studio shell SHALL structure the application viewport into four primary functional regions:
+The studio shell SHALL structure the desktop application viewport into four primary functional regions (`FR-COCKPIT-002`):
 
 *   **Panel 1: Top Command Bar**
     *   The command bar SHALL dock at the absolute top of the studio viewport.
@@ -41,14 +41,22 @@ The studio shell SHALL structure the application viewport into four primary func
     *   The drawer SHALL dock beneath the command bar along the left viewport edge.
     *   The drawer SHALL support width resizing between 200 pixels and 600 pixels.
     *   The default drawer width SHALL be 280 pixels.
-    *   The client SHALL support complete collapse of the drawer via button toggle or shortcut.
-*   **Panel 3: Center Stage Split**
-    *   The center stage SHALL occupy all remaining horizontal and vertical space.
-    *   The stage SHALL host active Monaco editor buffers, terminal sessions, previews, and drawing canvases.
-    *   The stage SHALL support horizontal and vertical binary splits between views.
-*   **Panel 4: Bottom Session Bar**
-    *   The session bar SHALL dock directly beneath the center stage.
-    *   The session bar SHALL display active Execution Session tabs and geometry badges.
+    *   The client SHALL support complete collapse of the drawer via button toggle or shortcut (`Ctrl+B`).
+*   **Panel 3: Center Live Terminal Stage (Primary Hero Surface)**
+    *   The terminal stage SHALL dock in the center of the studio viewport.
+    *   Cockpit is an agent-native CLI command center; the interactive terminal MUST serve as the central hero canvas.
+    *   When the editor panel is collapsed, the terminal stage SHALL occupy 100 percent of remaining viewport width.
+    *   The terminal stage SHALL host active `xterm.js` PTY streams, session metadata, and status badges.
+    *   A resizable vertical gutter (`#resizer-terminal`) SHALL separate the center terminal from the right editor.
+*   **Panel 4: Right Editor and Content Stage**
+    *   The editor and content stage SHALL dock along the right edge of the studio viewport.
+    *   The panel SHALL collapse by default until the user opens a file, preview, or drawing board.
+    *   The stage SHALL host active Monaco editor buffers, Markdown previews, Image canvases, and Webviews.
+    *   The stage SHALL support internal binary splits (Pane 1 and Pane 2) in side-by-side or stacked orientation.
+    *   The user SHALL toggle the editor panel between collapsed, split, or solo mode via header controls.
+*   **Bottom Anchor: Bottom Session Bar**
+    *   The session bar SHALL dock directly beneath the central workspace stage.
+    *   The session bar SHALL display active Execution Session tabs, idle/working states, and geometry badges.
     *   The session bar SHALL maintain a fixed height of 36 pixels.
     *   When a workspace contains zero active sessions, the session bar SHALL collapse automatically (`display: none`).
     *   When a session launches, the session bar SHALL expand immediately.
@@ -69,12 +77,12 @@ The Top Command Bar SHALL enforce strict spatial separation across three semanti
 
 ### 4.2 Center Zone: Segmented View Switchers
 *   The center zone SHALL contain a single segmented button group (`.segmented-control`).
-*   The segmented group SHALL contain five view mode toggle buttons:
-    *   `[📁 Files]`: Toggles the left File Explorer drawer.
-    *   `[📝 Editor]`: Focuses or opens the Monaco code editor pane.
-    *   `[🖥️ Terminal]`: Focuses or opens the active interactive terminal multiplexer.
-    *   `[🌐 Preview]`: Focuses or opens the sandboxed web application preview pane.
-    *   `[🎨 Drawing]`: Opens the freehand architecture sketchpad canvas.
+*   The segmented group SHALL contain five view mode toggle buttons reflecting spatial layout order:
+    *   `[📁 Files]`: Toggles the left File Explorer drawer (`Panel 2`).
+    *   `[🖥️ Terminal]`: Toggles or focuses the center Live Terminal Stage (`Panel 3`).
+    *   `[📝 Editor]`: Toggles or focuses the right Monaco Code Editor Stage (`Panel 4`).
+    *   `[🌐 Preview]`: Toggles or focuses the right sandboxed Web Preview.
+    *   `[🎨 Drawing]`: Toggles or focuses the right architecture sketchpad canvas.
 *   The shell SHALL highlight the active view button with the accent background token.
 *   Each toggle button SHALL accept single mouse clicks or leader hotkey commands.
 
