@@ -495,3 +495,43 @@ def test_file_and_folder_crud_in_files_pane(page: Page) -> None:
     page.once("dialog", lambda d: d.accept())
     renamed_dir.locator('[data-act="delete"]').click()
     expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_have_count(0)
+
+
+def test_multi_root_workspace_creation_and_browsing(page: Page, sample_workspace: Path) -> None:
+    """Verify creating a multi-root workspace defaults name to first folder and browses both roots."""
+    second_root = Path(tempfile.mkdtemp(prefix="cockpit-ui-ws2-"))
+    try:
+        (second_root / "second.txt").write_text("SECOND_ROOT_DATA\n", encoding="utf-8")
+
+        page.locator("#tab-btn-workspaces").click()
+        page.locator("#btn-add-ws-sidebar").click()
+        expect(page.locator("#ws-modal")).to_be_visible()
+
+        # Queue first folder (subdir), then add second_root -> default name stays 'subdir' (first folder)
+        page.fill("#ws-path", str(sample_workspace / "subdir"))
+        page.locator("#btn-ws-add-root").click()
+        expect(page.locator("#ws-name")).to_have_value("subdir")
+
+        page.fill("#ws-path", str(second_root))
+        page.locator("#btn-ws-add-root").click()
+        expect(page.locator("#ws-name")).to_have_value("subdir")
+
+        page.fill("#ws-name", "multi-root-ws")
+        page.locator("#btn-submit-ws").click()
+        expect(page.locator("#all-workspaces-list")).to_contain_text("multi-root-ws")
+
+        # Open multi-root-ws in Files view -> sees both virtual roots
+        page.locator("#all-workspaces-list .ws-card-title", has_text="multi-root-ws").click()
+        expect(page.locator('#file-tree .tree-node[data-path="subdir"]')).to_be_visible()
+        second_slug = second_root.name
+        second_node = page.locator(f'#file-tree .tree-node[data-path="{second_slug}"]')
+        expect(second_node).to_be_visible()
+
+        # Expand second root and open second.txt
+        second_node.click()
+        second_file = page.locator(f'#file-tree .tree-node[data-path="{second_slug}/second.txt"]')
+        expect(second_file).to_be_visible()
+        second_file.click()
+        expect(page.locator(f'#tab-bar .tab[data-path="{second_slug}/second.txt"]')).to_be_visible()
+    finally:
+        shutil.rmtree(second_root, ignore_errors=True)

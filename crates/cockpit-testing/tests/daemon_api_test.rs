@@ -9,8 +9,9 @@ use cockpit_session::AtomicStateStore;
 use cockpit_testing::MockSessionRuntime;
 use cockpitd::api::check_tailscale_auth;
 use cockpitd::files::{
-    create_directory, create_file, delete_path, list_directory, read_file_view, rename_path,
-    FileApiError,
+    create_directory, create_directory_multi, create_file, create_file_multi, delete_path,
+    delete_path_multi, list_directory, list_directory_multi, read_file_view, read_file_view_multi,
+    rename_path, rename_path_multi, FileApiError,
 };
 use cockpitd::state::{AppState, AuthConfig};
 use uuid::Uuid;
@@ -146,6 +147,52 @@ fn file_and_folder_crud_enforces_workspace_containment() -> Result<(), Box<dyn s
     ));
     delete_path(&dir.0, "specs")?;
     assert!(list_directory(&dir.0, "")?.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn multi_root_workspace_lists_reads_creates_renames_and_blocks_root_delete(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = TempDir::new()?;
+    let root_a = base.0.join("alpha");
+    let root_b = base.0.join("beta");
+    fs::create_dir_all(&root_a)?;
+    fs::create_dir_all(&root_b)?;
+    fs::write(root_a.join("a.txt"), b"from-alpha")?;
+    fs::write(root_b.join("b.txt"), b"from-beta")?;
+
+    let roots = vec![root_a, root_b];
+    let top = list_directory_multi(&roots, "")?;
+    assert_eq!(top.len(), 2);
+    assert_eq!(top.first().map(|e| e.path.as_str()), Some("alpha"));
+    assert_eq!(top.get(1).map(|e| e.path.as_str()), Some("beta"));
+
+    // Read inside each root
+    assert_eq!(
+        read_file_view_multi(&roots, "alpha/a.txt")?.content,
+        "from-alpha"
+    );
+    assert_eq!(
+        read_file_view_multi(&roots, "beta/b.txt")?.content,
+        "from-beta"
+    );
+
+    // Create dir & file inside beta, rename across roots, and reject deleting a root slug
+    create_directory_multi(&roots, "beta/sub")?;
+    let created = create_file_multi(&roots, "beta/sub/c.txt", "hello")?;
+    assert_eq!(created.path, "beta/sub/c.txt");
+    let moved = rename_path_multi(&roots, "beta/sub/c.txt", "alpha/moved.txt")?;
+    assert_eq!(moved.path, "alpha/moved.txt");
+    assert_eq!(
+        read_file_view_multi(&roots, "alpha/moved.txt")?.content,
+        "hello"
+    );
+    assert!(matches!(
+        delete_path_multi(&roots, "alpha"),
+        Err(FileApiError::InvalidPath(_))
+    ));
+    delete_path_multi(&roots, "alpha/moved.txt")?;
 
     Ok(())
 }

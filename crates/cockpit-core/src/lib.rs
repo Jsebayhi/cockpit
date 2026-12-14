@@ -204,22 +204,30 @@ struct RawWorkspace {
     id: WorkspaceId,
     name: String,
     root_path: String,
+    #[serde(default)]
+    extra_roots: Vec<String>,
 }
 
-/// Registered workspace folder containing projects and agent sessions.
+/// Registered workspace containing one or more root folders and agent sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawWorkspace")]
 pub struct Workspace {
     id: WorkspaceId,
     name: String,
     root_path: String,
+    #[serde(default)]
+    extra_roots: Vec<String>,
 }
 
 impl TryFrom<RawWorkspace> for Workspace {
     type Error = DomainError;
 
     fn try_from(raw: RawWorkspace) -> Result<Self, Self::Error> {
-        Self::with_id(raw.id, raw.name, raw.root_path)
+        let mut ws = Self::with_id(raw.id, raw.name, raw.root_path)?;
+        for extra in raw.extra_roots {
+            ws.add_root(extra)?;
+        }
+        Ok(ws)
     }
 }
 
@@ -246,6 +254,7 @@ impl Workspace {
             id,
             name: trimmed_name.to_owned(),
             root_path,
+            extra_roots: Vec::new(),
         })
     }
 
@@ -262,6 +271,54 @@ impl Workspace {
     #[must_use]
     pub fn root_path(&self) -> &str {
         &self.root_path
+    }
+
+    #[must_use]
+    pub fn extra_roots(&self) -> &[String] {
+        &self.extra_roots
+    }
+
+    /// Returns all root folder paths in order (primary root first).
+    #[must_use]
+    pub fn roots(&self) -> Vec<&str> {
+        let mut out = Vec::with_capacity(self.extra_roots.len().saturating_add(1));
+        out.push(self.root_path.as_str());
+        for extra in &self.extra_roots {
+            out.push(extra.as_str());
+        }
+        out
+    }
+
+    /// Adds an additional absolute root folder path (deduplicated).
+    pub fn add_root(&mut self, path: impl Into<String>) -> Result<(), DomainError> {
+        let path = path.into();
+        let trimmed = path.trim().trim_end_matches('/');
+        let normalized = if trimmed.is_empty() && path.trim().starts_with('/') {
+            "/".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        if normalized.is_empty() || !normalized.starts_with('/') {
+            return Err(DomainError::InvalidWorkspacePath(path));
+        }
+        if self.root_path == normalized || self.extra_roots.iter().any(|r| r == &normalized) {
+            return Ok(());
+        }
+        self.extra_roots.push(normalized);
+        Ok(())
+    }
+
+    /// Removes a root folder path. Fails if it is not present or is the last remaining root.
+    pub fn remove_root(&mut self, path: &str) -> Result<(), DomainError> {
+        if let Some(pos) = self.extra_roots.iter().position(|r| r == path) {
+            self.extra_roots.remove(pos);
+            return Ok(());
+        }
+        if self.root_path == path && !self.extra_roots.is_empty() {
+            self.root_path = self.extra_roots.remove(0);
+            return Ok(());
+        }
+        Err(DomainError::InvalidWorkspacePath(path.to_owned()))
     }
 }
 
@@ -953,6 +1010,10 @@ impl CockpitState {
     #[must_use]
     pub fn find_workspace(&self, workspace_id: WorkspaceId) -> Option<&Workspace> {
         self.workspaces.iter().find(|w| w.id() == workspace_id)
+    }
+
+    pub fn find_workspace_mut(&mut self, workspace_id: WorkspaceId) -> Option<&mut Workspace> {
+        self.workspaces.iter_mut().find(|w| w.id() == workspace_id)
     }
 
     pub fn register_session(

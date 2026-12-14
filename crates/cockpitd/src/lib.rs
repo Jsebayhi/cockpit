@@ -21,6 +21,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/fs/browse", get(api::browse_host_dirs))
         .route("/api/v1/workspaces", post(api::create_workspace))
         .route("/api/v1/workspaces/{id}", delete(api::delete_workspace))
+        .route(
+            "/api/v1/workspaces/{id}/roots",
+            post(api::add_workspace_root).delete(api::remove_workspace_root),
+        )
         .route("/api/v1/workspaces/{id}/tree", get(api::get_workspace_tree))
         .route(
             "/api/v1/workspaces/{id}/file",

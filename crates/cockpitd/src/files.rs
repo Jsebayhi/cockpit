@@ -367,3 +367,199 @@ pub fn delete_path(workspace_root: &Path, rel_path: &str) -> Result<(), FileApiE
     }
     Ok(())
 }
+
+/// Assigns deterministic, unique display slugs for each root folder in a multi-root workspace.
+fn named_roots(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut used = std::collections::HashMap::<String, usize>::new();
+    let mut out = Vec::with_capacity(roots.len());
+    for root in roots {
+        let base = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "root".to_owned());
+        let count = used.entry(base.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        let slug = if *count == 1 {
+            base
+        } else {
+            format!("{base}-{count}")
+        };
+        out.push((slug, root.clone()));
+    }
+    out
+}
+
+fn split_multi_root<'a>(
+    named: &'a [(String, PathBuf)],
+    rel_path: &str,
+) -> Result<(&'a str, &'a Path, String), FileApiError> {
+    let trimmed = rel_path
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    let (slug, inner) = match trimmed.split_once('/') {
+        Some((s, rest)) => (s, rest.to_owned()),
+        None => (trimmed, String::new()),
+    };
+    let Some((matched_slug, root_path)) = named.iter().find(|(s, _)| s == slug) else {
+        return Err(FileApiError::NotFound(rel_path.to_owned()));
+    };
+    Ok((matched_slug.as_str(), root_path.as_path(), inner))
+}
+
+/// Lists directory entries across a single-root or multi-root workspace.
+pub fn list_directory_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+) -> Result<Vec<TreeEntry>, FileApiError> {
+    if let [single] = roots {
+        return list_directory(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let trimmed = rel_path
+        .trim()
+        .trim_start_matches('/')
+        .trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(named
+            .into_iter()
+            .map(|(slug, _)| TreeEntry {
+                name: slug.clone(),
+                path: slug,
+                is_dir: true,
+                size_bytes: 0,
+            })
+            .collect());
+    }
+    let (slug, root_dir, inner) = split_multi_root(&named, trimmed)?;
+    let mut entries = list_directory(root_dir, &inner)?;
+    for entry in &mut entries {
+        entry.path = format!("{slug}/{}", entry.path);
+    }
+    Ok(entries)
+}
+
+pub fn read_file_view_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+) -> Result<FileViewResponse, FileApiError> {
+    if let [single] = roots {
+        return read_file_view(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    let mut view = read_file_view(root_dir, &inner)?;
+    view.path = format!("{slug}/{}", view.path);
+    Ok(view)
+}
+
+pub fn write_file_atomic_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+    expected_etag: &str,
+    content: &str,
+) -> Result<FileViewResponse, FileApiError> {
+    if let [single] = roots {
+        return write_file_atomic(single, rel_path, expected_etag, content);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    let mut view = write_file_atomic(root_dir, &inner, expected_etag, content)?;
+    view.path = format!("{slug}/{}", view.path);
+    Ok(view)
+}
+
+pub fn create_file_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+    content: &str,
+) -> Result<FileViewResponse, FileApiError> {
+    if let [single] = roots {
+        return create_file(single, rel_path, content);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    if inner.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    let mut view = create_file(root_dir, &inner, content)?;
+    view.path = format!("{slug}/{}", view.path);
+    Ok(view)
+}
+
+pub fn create_directory_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+) -> Result<TreeEntry, FileApiError> {
+    if let [single] = roots {
+        return create_directory(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    if inner.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    let mut entry = create_directory(root_dir, &inner)?;
+    entry.path = format!("{slug}/{}", entry.path);
+    Ok(entry)
+}
+
+pub fn rename_path_multi(
+    roots: &[PathBuf],
+    from_rel: &str,
+    to_rel: &str,
+) -> Result<TreeEntry, FileApiError> {
+    if let [single] = roots {
+        return rename_path(single, from_rel, to_rel);
+    }
+    let named = named_roots(roots);
+    let (from_slug, from_root, from_inner) = split_multi_root(&named, from_rel)?;
+    let (to_slug, to_root, to_inner) = split_multi_root(&named, to_rel)?;
+    if from_inner.is_empty() || to_inner.is_empty() {
+        return Err(FileApiError::InvalidPath(from_rel.to_owned()));
+    }
+    if from_slug == to_slug {
+        let mut entry = rename_path(from_root, &from_inner, &to_inner)?;
+        entry.path = format!("{to_slug}/{}", entry.path);
+        return Ok(entry);
+    }
+    // Cross-root move inside the same multi-root workspace.
+    let src = resolve_contained_path(from_root, &from_inner)?;
+    let (_dst_root, dst, normalized_dst) = resolve_new_contained_path(to_root, &to_inner)?;
+    if dst.exists() {
+        return Err(FileApiError::AlreadyExists(format!(
+            "{to_slug}/{normalized_dst}"
+        )));
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::rename(&src, &dst)?;
+    let meta = fs::metadata(&dst)?;
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| normalized_dst.clone());
+    Ok(TreeEntry {
+        name,
+        path: format!("{to_slug}/{normalized_dst}"),
+        is_dir: meta.is_dir(),
+        size_bytes: meta.len(),
+    })
+}
+
+pub fn delete_path_multi(roots: &[PathBuf], rel_path: &str) -> Result<(), FileApiError> {
+    if let [single] = roots {
+        return delete_path(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    if inner.is_empty() {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    }
+    delete_path(root_dir, &inner)
+}

@@ -524,24 +524,28 @@
     </nav>
   </div>
 
-  <!-- Add Workspace Modal -->
+  <!-- Add Workspace / Add Root Folder Modal -->
   <div id="ws-modal" class="modal-bg">
     <div class="modal">
-      <div class="modal-hdr"><span>Add Workspace</span><button class="icon-btn" onclick="closeModals()">✕</button></div>
+      <div class="modal-hdr"><span id="ws-modal-title">Add Workspace</span><button class="icon-btn" onclick="closeModals()">✕</button></div>
       <div class="field">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <label>Folder Path</label>
-          <button type="button" id="btn-toggle-ws-browser" class="xs-btn" onclick="toggleWsDirBrowser()">📁 Hide Browser</button>
+          <div style="display:flex;gap:4px">
+            <button type="button" id="btn-ws-add-root" class="xs-btn" onclick="queueWorkspaceRoot()">+ Add Folder</button>
+            <button type="button" id="btn-toggle-ws-browser" class="xs-btn" onclick="toggleWsDirBrowser()">📁 Hide Browser</button>
+          </div>
         </div>
         <input id="ws-path" placeholder="/path/to/project" oninput="wsPathManuallyEdited = true; syncWsNameFromPath()" />
+        <div id="ws-roots-list" style="display:none;flex-direction:column;gap:4px;margin-top:4px"></div>
         <div id="ws-dir-browser" class="dir-browser open">
           <div id="ws-dir-shortcuts" class="dir-shortcuts"></div>
           <div id="ws-dir-list" class="dir-list"></div>
         </div>
       </div>
-      <div class="field">
-        <label>Workspace Name (defaults to folder name)</label>
-        <input id="ws-name" placeholder="Auto-filled from selected folder" oninput="wsNameManuallyEdited = this.value.trim().length > 0" />
+      <div id="ws-name-field" class="field">
+        <label>Workspace Name (defaults to first folder name)</label>
+        <input id="ws-name" placeholder="Auto-filled from first folder" oninput="wsNameManuallyEdited = this.value.trim().length > 0" />
       </div>
       <div class="modal-ftr">
         <button onclick="closeModals()">Cancel</button>
@@ -675,6 +679,8 @@
     let navMode = "session"; // "session" | "ambient"
     let wsNameManuallyEdited = false;
     let wsPathManuallyEdited = false;
+    let wsModalTargetId = null; // non-null when adding a root folder to an existing workspace
+    let pendingWsRoots = [];
     let expandedDirs = new Set();
     let dirCache = new Map(); // relPath -> TreeEntry[]
     let openFileState = null; // { wsId, path, etag, originalContent, isBinary, isMarkdown, previewMode }
@@ -1071,6 +1077,13 @@
         const actions = document.createElement("div");
         actions.style.display = "flex";
         actions.style.gap = "4px";
+        const addRootBtn = document.createElement("button");
+        addRootBtn.className = "icon-btn";
+        addRootBtn.textContent = "+📁";
+        addRootBtn.title = `Add another root folder to ${w.name}`;
+        addRootBtn.dataset.addRootWs = w.id;
+        addRootBtn.onclick = () => openAddRootModal(w.id, w.name);
+
         const launchBtn = document.createElement("button");
         launchBtn.className = "icon-btn";
         launchBtn.textContent = "+";
@@ -1084,6 +1097,7 @@
         delBtn.textContent = "✕";
         delBtn.title = `Remove workspace ${w.name}`;
         delBtn.onclick = () => removeWorkspaceById(w.id, w.name);
+        actions.appendChild(addRootBtn);
         actions.appendChild(launchBtn);
         actions.appendChild(delBtn);
 
@@ -1091,10 +1105,29 @@
         top.appendChild(actions);
         card.appendChild(top);
 
-        const pathEl = document.createElement("div");
-        pathEl.className = "ws-card-path";
-        pathEl.textContent = w.root_path;
-        card.appendChild(pathEl);
+        const allRoots = [w.root_path, ...(w.extra_roots || [])];
+        for (const r of allRoots) {
+          const pathRow = document.createElement("div");
+          pathRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:4px";
+          const pathEl = document.createElement("div");
+          pathEl.className = "ws-card-path";
+          pathEl.textContent = allRoots.length > 1 ? `📁 ${r}` : r;
+          pathRow.appendChild(pathEl);
+          if (allRoots.length > 1) {
+            const rmRoot = document.createElement("button");
+            rmRoot.className = "tree-act-btn danger";
+            rmRoot.textContent = "✕";
+            rmRoot.title = `Remove folder ${r} from ${w.name}`;
+            rmRoot.onclick = async () => {
+              await api(`/api/v1/workspaces/${w.id}/roots?path=${encodeURIComponent(r)}`, { method: "DELETE" });
+              dirCache.clear();
+              expandedDirs.clear();
+              await refreshState();
+            };
+            pathRow.appendChild(rmRoot);
+          }
+          card.appendChild(pathRow);
+        }
 
         if (wsSessions.length > 0) {
           const sessWrap = document.createElement("div");
@@ -1299,6 +1332,24 @@
       }
     }
 
+    async function closeTabsMatchingPath(targetPath) {
+      const nav = getCurrentNav();
+      if (!nav || !nav.tabs) return;
+      const matching = nav.tabs.filter(
+        (t) => t.payload && t.payload.path && (t.payload.path === targetPath || t.payload.path.startsWith(targetPath + "/"))
+      );
+      if (matching.length === 0) return;
+      const ambientOn = isAmbientActive();
+      const active = getActiveSession();
+      for (const t of matching) {
+        if (ambientOn) {
+          await api(`/api/v1/ambient/tabs/${t.id}`, { method: "DELETE" }).catch(() => {});
+        } else if (active) {
+          await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" }).catch(() => {});
+        }
+      }
+    }
+
     async function renameFsEntry(wsId, entry) {
       const next = prompt(`Rename '${entry.path}' to:`, entry.path);
       if (!next || !next.trim() || next.trim() === entry.path) return;
@@ -1307,14 +1358,17 @@
           method: "POST",
           body: JSON.stringify({ from: entry.path, to: next.trim() }),
         });
+        const wasOpen = openFileState && openFileState.wsId === wsId && openFileState.path === entry.path;
+        await closeTabsMatchingPath(entry.path);
         if (expandedDirs.has(entry.path)) {
           expandedDirs.delete(entry.path);
           expandedDirs.add(updated.path);
           persistExpandedDirs();
         }
+        await refreshState();
         await reloadTree();
-        if (openFileState && openFileState.wsId === wsId && openFileState.path === entry.path && !updated.is_dir) {
-          await loadFileIntoEditor(wsId, updated.path);
+        if (wasOpen && !updated.is_dir) {
+          await openFileInSession(wsId, updated.path, updated.name);
         }
       } catch (err) {
         alert(`Rename failed: ${err.message}`);
@@ -1328,11 +1382,13 @@
         await api(`/api/v1/workspaces/${wsId}/fs?path=${encodeURIComponent(entry.path)}`, {
           method: "DELETE",
         });
+        await closeTabsMatchingPath(entry.path);
         expandedDirs.delete(entry.path);
         persistExpandedDirs();
         if (openFileState && openFileState.wsId === wsId && (openFileState.path === entry.path || openFileState.path.startsWith(entry.path + "/"))) {
           clearEditor();
         }
+        await refreshState();
         await reloadTree();
       } catch (err) {
         alert(`Delete failed: ${err.message}`);
@@ -1371,13 +1427,16 @@
           row.dataset.path = e.path;
           row.style.paddingLeft = `${8 + depth * 14}px`;
           if (e.is_dir) {
+            const activeWsObj = appState.workspaces.find((w) => w.id === wsId);
+            const isVirtualRoot = depth === 0 && activeWsObj && (activeWsObj.extra_roots || []).length > 0;
             row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span><span class="folder-icon">📁</span><span class="tree-node-label">${escapeHtml(e.name)}</span>`;
             const acts = document.createElement("span");
             acts.className = "tree-node-actions";
             acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="new-file" title="New file in ${escapeHtml(e.name)}">+📄</button>` +
               `<button type="button" class="tree-act-btn" data-act="new-dir" title="New folder in ${escapeHtml(e.name)}">+📁</button>` +
-              `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
-              `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`;
+              (isVirtualRoot ? "" :
+                `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
+                `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`);
             acts.onclick = (ev) => {
               ev.stopPropagation();
               const btn = ev.target.closest("[data-act]");
@@ -1729,22 +1788,83 @@
     }
 
     function syncWsNameFromPath() {
-      if (wsNameManuallyEdited) return;
-      const base = folderBasename(document.getElementById("ws-path").value);
+      if (wsNameManuallyEdited || wsModalTargetId) return;
+      const primary = pendingWsRoots.length > 0 ? pendingWsRoots[0] : document.getElementById("ws-path").value;
+      const base = folderBasename(primary);
       document.getElementById("ws-name").value = base;
     }
 
+    function renderPendingWsRoots() {
+      const box = document.getElementById("ws-roots-list");
+      box.innerHTML = "";
+      if (pendingWsRoots.length === 0) {
+        box.style.display = "none";
+        return;
+      }
+      box.style.display = "flex";
+      for (const r of pendingWsRoots) {
+        const chip = document.createElement("div");
+        chip.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;font-size:11.5px";
+        chip.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📁 ${escapeHtml(r)}</span>`;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "tree-act-btn danger";
+        rm.textContent = "✕";
+        rm.onclick = () => {
+          pendingWsRoots = pendingWsRoots.filter((x) => x !== r);
+          renderPendingWsRoots();
+          syncWsNameFromPath();
+        };
+        chip.appendChild(rm);
+        box.appendChild(chip);
+      }
+    }
+
+    function queueWorkspaceRoot() {
+      const p = document.getElementById("ws-path").value.trim().replace(/\/+$/, "") || "/";
+      if (!p || pendingWsRoots.includes(p)) return;
+      pendingWsRoots.push(p);
+      renderPendingWsRoots();
+      syncWsNameFromPath();
+    }
+
     function openWorkspaceModal() {
+      wsModalTargetId = null;
+      pendingWsRoots = [];
       wsNameManuallyEdited = false;
       wsPathManuallyEdited = false;
+      document.getElementById("ws-modal-title").textContent = "Add Workspace";
+      document.getElementById("btn-submit-ws").textContent = "Add Workspace";
+      document.getElementById("btn-ws-add-root").style.display = "inline-block";
+      document.getElementById("ws-name-field").style.display = "flex";
       document.getElementById("ws-name").value = "";
       document.getElementById("ws-path").value = "";
+      renderPendingWsRoots();
       const box = document.getElementById("ws-dir-browser");
       box.classList.add("open");
       document.getElementById("btn-toggle-ws-browser").textContent = "📁 Hide Browser";
       document.getElementById("ws-modal").classList.add("open");
       const startPath = getActiveWorkspace()?.root_path || "";
       loadWsBrowseDir(startPath, true);
+    }
+
+    function openAddRootModal(wsId, wsName) {
+      wsModalTargetId = wsId;
+      pendingWsRoots = [];
+      wsNameManuallyEdited = true;
+      wsPathManuallyEdited = false;
+      document.getElementById("ws-modal-title").textContent = `Add Root Folder to ${wsName}`;
+      document.getElementById("btn-submit-ws").textContent = "Add Folder";
+      document.getElementById("btn-ws-add-root").style.display = "none";
+      document.getElementById("ws-name-field").style.display = "none";
+      document.getElementById("ws-path").value = "";
+      renderPendingWsRoots();
+      const box = document.getElementById("ws-dir-browser");
+      box.classList.add("open");
+      document.getElementById("btn-toggle-ws-browser").textContent = "📁 Hide Browser";
+      document.getElementById("ws-modal").classList.add("open");
+      const wsObj = appState.workspaces.find((w) => w.id === wsId);
+      loadWsBrowseDir(wsObj?.root_path || "", true);
     }
 
     async function toggleWsDirBrowser() {
@@ -2069,9 +2189,29 @@
     }
 
     async function submitWorkspace() {
-      const root_path = document.getElementById("ws-path").value.trim();
+      const typedPath = document.getElementById("ws-path").value.trim();
+      if (wsModalTargetId) {
+        if (!typedPath) return;
+        await api(`/api/v1/workspaces/${wsModalTargetId}/roots`, {
+          method: "POST",
+          body: JSON.stringify({ path: typedPath }),
+        });
+        dirCache.clear();
+        expandedDirs.clear();
+        closeModals();
+        await refreshState();
+        return;
+      }
+      const allRoots = [...pendingWsRoots];
+      if (typedPath && !allRoots.includes(typedPath)) allRoots.push(typedPath);
+      if (allRoots.length === 0) return;
+      const root_path = allRoots[0];
+      const extra_roots = allRoots.slice(1);
       const name = document.getElementById("ws-name").value.trim() || folderBasename(root_path);
-      await api("/api/v1/workspaces", { method: "POST", body: JSON.stringify({ name, root_path }) });
+      await api("/api/v1/workspaces", {
+        method: "POST",
+        body: JSON.stringify({ name, root_path, extra_roots }),
+      });
       closeModals();
       await refreshState();
     }

@@ -585,5 +585,44 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
         Some(1)
     );
 
+    // Multi-root workspace support: add_root, deduplication, remove_root promotion, and serde roundtrip
+    let mut multi_ws = Workspace::new("multi", "/tmp/root-a")?;
+    assert_eq!(multi_ws.roots(), vec!["/tmp/root-a"]);
+    assert!(multi_ws.extra_roots().is_empty());
+    assert!(multi_ws.add_root("relative/bad").is_err());
+    assert!(multi_ws.add_root("").is_err());
+    multi_ws.add_root("/tmp/root-b/")?;
+    multi_ws.add_root("/tmp/root-b")?; // deduplicated
+    multi_ws.add_root("/tmp/root-a")?; // deduplicated against primary
+    multi_ws.add_root("/")?;
+    assert_eq!(multi_ws.roots(), vec!["/tmp/root-a", "/tmp/root-b", "/"]);
+    assert_eq!(multi_ws.extra_roots(), &["/tmp/root-b", "/"]);
+
+    // Serde roundtrip preserves extra_roots and rejects invalid extra_roots
+    let multi_json = serde_json::to_string(&multi_ws)?;
+    assert_eq!(serde_json::from_str::<Workspace>(&multi_json)?, multi_ws);
+    let bad_multi_json = serde_json::json!({
+        "id": WorkspaceId::new(),
+        "name": "bad",
+        "root_path": "/tmp/a",
+        "extra_roots": ["relative/nope"]
+    })
+    .to_string();
+    assert!(serde_json::from_str::<Workspace>(&bad_multi_json).is_err());
+
+    // Removing primary promotes first extra root; removing last remaining root fails
+    multi_ws.remove_root("/")?;
+    assert_eq!(multi_ws.roots(), vec!["/tmp/root-a", "/tmp/root-b"]);
+    multi_ws.remove_root("/tmp/root-a")?;
+    assert_eq!(multi_ws.root_path(), "/tmp/root-b");
+    assert_eq!(multi_ws.roots(), vec!["/tmp/root-b"]);
+    assert!(multi_ws.remove_root("/tmp/root-b").is_err());
+    assert!(multi_ws.remove_root("/tmp/nonexistent").is_err());
+
+    let multi_id = multi_ws.id();
+    state.add_workspace(multi_ws)?;
+    assert!(state.find_workspace_mut(multi_id).is_some());
+    assert!(state.find_workspace_mut(WorkspaceId::new()).is_none());
+
     Ok(())
 }
