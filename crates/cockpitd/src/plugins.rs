@@ -403,6 +403,44 @@ pub async fn run_plugin_action(
     Ok(inspect_plugin(&plugin, can_manage).await)
 }
 
+const MAX_PLUGIN_LOG_BYTES: usize = 32 * 1024;
+
+/// Reads the last 80 journal lines for a discovered `cockpit-plugin-<id>.service` unit.
+pub async fn read_plugin_logs(id: &PluginId) -> Result<String, String> {
+    let plugins = discover_plugins();
+    if !plugins.iter().any(|p| &p.id == id) {
+        return Err(format!("plugin '{}' is not installed", id.as_str()));
+    }
+    let unit = id.systemd_unit_name();
+    let mut cmd = Command::new("journalctl");
+    cmd.args([
+        "--user",
+        "-u",
+        &unit,
+        "-n",
+        "80",
+        "--no-pager",
+        "-o",
+        "short-iso",
+    ]);
+    let out = tokio::time::timeout(STATUS_QUERY_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| format!("timed out reading logs for plugin '{}'", id.as_str()))?
+        .map_err(|_| format!("failed to invoke journalctl for plugin '{}'", id.as_str()))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if text.trim().is_empty() && !out.stderr.is_empty() {
+        text = String::from_utf8_lossy(&out.stderr).into_owned();
+    }
+    if text.len() > MAX_PLUGIN_LOG_BYTES {
+        let mut start = text.len().saturating_sub(MAX_PLUGIN_LOG_BYTES);
+        while start < text.len() && !text.is_char_boundary(start) {
+            start = start.saturating_add(1);
+        }
+        text = text.split_off(start);
+    }
+    Ok(text)
+}
+
 /// Serves HTTP/1.1 + WebSocket traffic on `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock` (`0600`)
 /// for external reverse proxies and containerized tunnels (physically separate from loopback trust).
 #[cfg(unix)]

@@ -2365,6 +2365,19 @@
       return map[state] || "Stopped";
     }
 
+    let openPluginLogsId = null;
+    const pluginLogsCache = {};
+
+    async function fetchPluginLogs(pluginId) {
+      try {
+        const res = await api(`/api/v1/plugins/${encodeURIComponent(pluginId)}/logs`);
+        pluginLogsCache[pluginId] = res.logs || "(no logs yet)";
+      } catch (e) {
+        pluginLogsCache[pluginId] = `Error loading logs: ${e.message}`;
+      }
+      renderPluginPills();
+    }
+
     async function refreshPlugins() {
       discoveredPlugins = await api("/api/v1/plugins");
       const container = document.getElementById("plugin-pills");
@@ -2445,6 +2458,16 @@
                </div>
              </div>`
           : "";
+        const showLogs = p.can_manage && openPluginLogsId === p.id;
+        const logsSection = showLogs
+          ? `<div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--border)">
+               <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)">
+                 <span>Recent logs</span>
+                 <button type="button" class="xs-btn" data-plugin-logs-refresh>↻ Refresh</button>
+               </div>
+               <pre data-plugin-logs style="margin:0;padding:6px;max-height:180px;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:4px;font-size:10.5px;line-height:1.35;white-space:pre-wrap;word-break:break-all;color:var(--fg)">${escapeHtml(pluginLogsCache[p.id] || "Loading logs…")}</pre>
+             </div>`
+          : "";
         const roNote = p.can_manage
           ? ""
           : `<div style="font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>`;
@@ -2457,11 +2480,39 @@
           ${p.summary ? `<div style="font-size:11.5px;color:var(--muted)">${escapeHtml(p.summary)}</div>` : ""}
           ${urlSection}
           ${remoteUserSection}
+          ${logsSection}
           <div class="plugin-err" style="color:var(--red);font-size:11.5px;display:none"></div>
           ${roNote}
-          <button type="button" class="${isRunning ? "danger" : "primary"}" data-plugin-action="${isRunning ? "stop" : "start"}" ${p.can_manage ? "" : "disabled"}>
-            ${isRunning ? `Stop ${escapeHtml(p.label)}` : `Start ${escapeHtml(p.label)}`}
-          </button>`;
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" style="flex:1" class="${isRunning ? "danger" : "primary"}" data-plugin-action="${isRunning ? "stop" : "start"}" ${p.can_manage ? "" : "disabled"}>
+              ${isRunning ? `Stop ${escapeHtml(p.label)}` : `Start ${escapeHtml(p.label)}`}
+            </button>
+            ${p.can_manage ? `<button type="button" class="xs-btn" data-plugin-logs-toggle>${showLogs ? "Hide logs" : "📋 Logs"}</button>` : ""}
+          </div>`;
+
+        const logsToggleBtn = pop.querySelector("[data-plugin-logs-toggle]");
+        if (logsToggleBtn) {
+          logsToggleBtn.onclick = async () => {
+            if (openPluginLogsId === p.id) {
+              openPluginLogsId = null;
+              renderPluginPills();
+            } else {
+              openPluginLogsId = p.id;
+              renderPluginPills();
+              await fetchPluginLogs(p.id);
+            }
+          };
+        }
+        const logsRefreshBtn = pop.querySelector("[data-plugin-logs-refresh]");
+        if (logsRefreshBtn) {
+          logsRefreshBtn.onclick = async () => {
+            await fetchPluginLogs(p.id);
+          };
+        }
+        const logsPre = pop.querySelector("[data-plugin-logs]");
+        if (logsPre) {
+          logsPre.scrollTop = logsPre.scrollHeight;
+        }
 
         const saveRemoteBtn = pop.querySelector("[data-save-remote-user]");
         const remoteInput = pop.querySelector("[data-remote-user-input]");

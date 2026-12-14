@@ -555,6 +555,30 @@ pub async fn stop_plugin(
 }
 
 #[derive(Serialize)]
+pub struct PluginLogsResponse {
+    pub logs: String,
+}
+
+/// Reads recent `journalctl --user` logs for an installed plugin. Strictly loopback-only (`403` on LAN/RemoteProxy).
+pub async fn get_plugin_logs(
+    channel: Option<Extension<IngressChannel>>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<PluginLogsResponse>, ApiError> {
+    let Some(Extension(IngressChannel::Loopback)) = channel else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Plugin logs can only be viewed from the host/loopback UI",
+        ));
+    };
+    let id =
+        PluginId::new(raw_id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let logs = crate::plugins::read_plugin_logs(&id)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(PluginLogsResponse { logs }))
+}
+
+#[derive(Serialize)]
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,

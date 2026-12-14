@@ -27,10 +27,14 @@ write_status() {
 }
 
 CLEAN_STOP=0
+LOGS_PID=""
 on_signal() {
   CLEAN_STOP=1
 }
 cleanup() {
+  if [ -n "${LOGS_PID}" ]; then
+    kill "${LOGS_PID}" >/dev/null 2>&1 || true
+  fi
   docker stop -t 5 "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   if [ "${CLEAN_STOP}" -eq 1 ]; then
     write_status '{"state":"stopped","summary":"Stopped"}'
@@ -69,9 +73,14 @@ docker run -d --rm \
   -v "${SERVE_CFG}:/config/serve.json:ro" \
   "${IMAGE}" >/dev/null
 
+# Stream container logs to stdout so `journalctl --user -u cockpit-plugin-tailscale.service`
+# (and Cockpit's plugin log viewer) captures Tailscale startup, AuthURL, and Serve errors.
+docker logs -f "${CONTAINER_NAME}" 2>&1 &
+LOGS_PID=$!
+
 # Poll Tailscale state inside the container and publish sanitized JSON status.
 while docker ps --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; do
-  RAW_JSON="$(docker exec "${CONTAINER_NAME}" tailscale status --json 2>/dev/null || true)"
+  RAW_JSON="$(docker exec "${CONTAINER_NAME}" tailscale --socket=/tmp/tailscaled.sock status --json 2>/dev/null || true)"
   if [ -n "${RAW_JSON}" ]; then
     STATUS_OUT="$(python3 -c '
 import json, sys

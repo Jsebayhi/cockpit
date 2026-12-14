@@ -26,6 +26,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/plugins", get(api::list_plugins))
         .route("/api/v1/plugins/{id}/start", post(api::start_plugin))
         .route("/api/v1/plugins/{id}/stop", post(api::stop_plugin))
+        .route("/api/v1/plugins/{id}/logs", get(api::get_plugin_logs))
         .route("/api/v1/state", get(api::get_state))
         .route("/api/v1/fs/browse", get(api::browse_host_dirs))
         .route("/api/v1/workspaces", post(api::create_workspace))

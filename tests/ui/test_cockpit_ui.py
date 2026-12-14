@@ -673,6 +673,9 @@ def test_network_modal_independent_lan_and_plugin_controls(page: Page) -> None:
 
     page.reload(wait_until="networkidle")
     page.locator('#plugin-pills [data-plugin-btn="demo"]').click()
-    expect(page.locator('[data-plugin-popover="demo"] [data-remote-user-input]')).to_have_value(
-        "owner@example.com"
-    )
+    reopened_pop = page.locator('[data-plugin-popover="demo"]')
+    expect(reopened_pop.locator("[data-remote-user-input]")).to_have_value("owner@example.com")
+
+    # Plugin logs viewer toggles open and loads journal output
+    reopened_pop.locator("[data-plugin-logs-toggle]").click()
+    expect(reopened_pop.locator("[data-plugin-logs]")).to_be_visible()
