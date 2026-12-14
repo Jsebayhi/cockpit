@@ -4,6 +4,13 @@ Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed
 
 ---
 
+## 0. Operating Discipline (Non-Negotiable)
+
+* **Corrections as Code (Zero Chat-Only Promises):** NEVER respond to a user correction or operational rule with a conversational promise alone. ALWAYS immediately encode it into a mechanical check (test, Clippy/deny gate, script assertion) and/or `AGENTS.md` before replying.
+* **Agent-Owned Deployment & Hot-Redeploy:** The human often directs work from a phone. Never ask the user to manually run build, launch, or deploy commands on the host. Once a stable slice passes `just verify`, the agent MUST execute `just deploy` (atomic swap, `systemd --user` `KillMode=process`, `/healthz` probe with automatic rollback) and report the live URL/status.
+
+---
+
 ## 1. Core Operating Commands (Sub-Second Feedback)
 
 All development tasks must be executed via standard `just` verbs (configured in `Justfile`):
