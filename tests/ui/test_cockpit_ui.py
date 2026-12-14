@@ -99,15 +99,20 @@ def page(browser: Browser, live_daemon: str) -> Generator[Page, None, None]:
     pg.goto(live_daemon, wait_until="networkidle")
     yield pg
     ctx.close()
-    had_net_churn = any("net::ERR_NETWORK_CHANGED" in e for e in errors)
+    had_net_churn = any(
+        "net::ERR_NETWORK_CHANGED" in e or "net::ERR_QUIC_PROTOCOL_ERROR" in e
+        for e in errors
+    )
     if had_net_churn:
         errors = [
             e
             for e in errors
             if not (
                 "net::ERR_NETWORK_CHANGED" in e
+                or "net::ERR_QUIC_PROTOCOL_ERROR" in e
                 or "cdn.jsdelivr.net" in e
                 or "vs/editor/editor.main" in e
+                or "vs/css!" in e
                 or "Here are the modules that depend on it" in e
                 or "[===anonymous" in e
                 or e == "pageerror: [object Event]"
@@ -527,11 +532,53 @@ def test_multi_root_workspace_creation_and_browsing(page: Page, sample_workspace
         second_node = page.locator(f'#file-tree .tree-node[data-path="{second_slug}"]')
         expect(second_node).to_be_visible()
 
-        # Expand second root and open second.txt
+        # Expand second root and open second.txt, then close the tab before removing temp dir
         second_node.click()
         second_file = page.locator(f'#file-tree .tree-node[data-path="{second_slug}/second.txt"]')
         expect(second_file).to_be_visible()
         second_file.click()
-        expect(page.locator(f'#tab-bar .tab[data-path="{second_slug}/second.txt"]')).to_be_visible()
+        tab = page.locator(f'#tab-bar .tab[data-path="{second_slug}/second.txt"]')
+        expect(tab).to_be_visible()
+        tab.locator(".tab-close").click()
+        expect(tab).to_have_count(0)
     finally:
         shutil.rmtree(second_root, ignore_errors=True)
+
+
+def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, live_daemon: str) -> None:
+    """Verify running Cockpit version is displayed and Markdown Preview sandboxes XSS payloads."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    console_msgs: list[str] = []
+    pg.on("console", lambda msg: console_msgs.append(msg.text))
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    expect(pg.locator("#cockpit-version")).to_have_text(re.compile(r"^v\d+\.\d+\.\d+"))
+
+    # Create a markdown file containing an XSS payload and open Markdown Preview
+    pg.locator("#tab-btn-files").click()
+    pg.locator("#btn-new-file").click()
+    pg.fill("#fs-inline-input", "xss-test.md")
+    pg.locator("#btn-fs-inline-submit").click()
+    expect(pg.locator('#tab-bar .tab[data-path="xss-test.md"]')).to_be_visible()
+
+    ws_id = pg.evaluate("window.__cockpitDebug.getOpenFileState().wsId")
+    etag = pg.evaluate("window.__cockpitDebug.getOpenFileState().etag")
+    pg.request.put(
+        f"{live_daemon}/api/v1/workspaces/{ws_id}/file",
+        data={
+            "path": "xss-test.md",
+            "etag": etag,
+            "content": '# Safe Heading\n\n<script>window.top.__xss_pwned=2</script>',
+        },
+    )
+    pg.locator('#file-tree .tree-node[data-path="xss-test.md"]').click()
+    expect(pg.locator("#btn-md-preview")).to_be_visible()
+    pg.locator("#btn-md-preview").click()
+
+    iframe = pg.locator("#md-preview")
+    expect(iframe).to_be_visible()
+    expect(pg.frame_locator("#md-preview").locator("h1")).to_have_text("Safe Heading")
+    assert iframe.get_attribute("sandbox") == ""
+    assert pg.evaluate("Boolean(window.__xss_pwned)") is False
+    ctx.close()

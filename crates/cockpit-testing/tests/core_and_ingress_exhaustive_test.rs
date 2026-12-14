@@ -624,5 +624,47 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     assert!(state.find_workspace_mut(multi_id).is_some());
     assert!(state.find_workspace_mut(WorkspaceId::new()).is_none());
 
+    // Trailing-slash normalization on Workspace::with_id prevents duplicate roots
+    let mut slash_ws = Workspace::new("slash", "/tmp/root-s/")?;
+    assert_eq!(slash_ws.root_path(), "/tmp/root-s");
+    slash_ws.add_root("/tmp/root-s")?;
+    assert!(slash_ws.extra_roots().is_empty());
+
+    // Cross-workspace NavigationContext link is rejected, and remove_workspace prunes saved_contexts & ambient_context
+    let ws2_ctx = state.create_navigation_context("WS2 Ctx", multi_id)?;
+    assert_eq!(
+        state.link_session_to_context(s2, ws2_ctx),
+        Err(DomainError::CrossWorkspaceContextLink {
+            session: s2,
+            context: ws2_ctx
+        })
+    );
+    state.remove_workspace(multi_id)?;
+    assert!(state.navigation_context(ws2_ctx).is_none());
+    state.remove_workspace(ws_id)?;
+    assert!(state.ambient_context().is_none());
+
+    // Deserialization rejects saved_contexts referencing unknown workspace and dangling session_context_links
+    let orphan_ctx_json = serde_json::json!({
+        "version": 1,
+        "workspaces": [],
+        "sessions": [],
+        "registry": { "contexts": {}, "active_session": null },
+        "saved_contexts": [NavigationContext::named("Orphan", WorkspaceId::new())?]
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&orphan_ctx_json).is_err());
+
+    let dangling_link_json = serde_json::json!({
+        "version": 1,
+        "workspaces": [],
+        "sessions": [],
+        "registry": { "contexts": {}, "active_session": null },
+        "saved_contexts": [],
+        "session_context_links": { SessionId::new().0.to_string(): NavigationContextId::new() }
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&dangling_link_json).is_err());
+
     Ok(())
 }

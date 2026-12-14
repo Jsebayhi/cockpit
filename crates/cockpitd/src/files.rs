@@ -175,6 +175,14 @@ pub fn write_file_atomic(
     content: &str,
 ) -> Result<FileViewResponse, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
+    let existing_meta = fs::metadata(&target)?;
+    if !existing_meta.is_file() {
+        return Err(FileApiError::NotFound(rel_path.to_owned()));
+    }
+    if existing_meta.len() > MAX_VIEW_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    let existing_perms = existing_meta.permissions();
     let existing_bytes = fs::read(&target)?;
     let current_etag = blake3::hash(&existing_bytes).to_hex().to_string();
     if current_etag != expected_etag {
@@ -195,6 +203,7 @@ pub fn write_file_atomic(
         let mut f = File::create(&tmp_path)?;
         f.write_all(new_bytes)?;
         f.sync_all()?;
+        fs::set_permissions(&tmp_path, existing_perms)?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -245,13 +254,22 @@ fn resolve_new_contained_path(
     }
 
     let candidate = canonical_root.join(rel);
-    // Verify deepest existing ancestor cannot escape workspace_root via symlink.
+    // Verify deepest existing ancestor (including dangling symlinks) cannot escape workspace_root.
     let mut ancestor = candidate.parent();
     while let Some(dir) = ancestor {
-        if dir.exists() {
-            let canonical_ancestor = fs::canonicalize(dir)?;
-            if !canonical_ancestor.starts_with(&canonical_root) {
-                return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() {
+                let Ok(canonical_ancestor) = fs::canonicalize(dir) else {
+                    return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+                };
+                if !canonical_ancestor.starts_with(&canonical_root) {
+                    return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+                }
+            } else {
+                let canonical_ancestor = fs::canonicalize(dir)?;
+                if !canonical_ancestor.starts_with(&canonical_root) {
+                    return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+                }
             }
             break;
         }
@@ -268,7 +286,7 @@ pub fn create_file(
     content: &str,
 ) -> Result<FileViewResponse, FileApiError> {
     let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
-    if target.exists() {
+    if fs::symlink_metadata(&target).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized));
     }
     if let Some(parent) = target.parent() {
@@ -298,7 +316,7 @@ pub fn create_file(
 /// Creates a new directory strictly inside `workspace_root`, rejecting existing paths and escapes.
 pub fn create_directory(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry, FileApiError> {
     let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
-    if target.exists() {
+    if fs::symlink_metadata(&target).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized));
     }
     fs::create_dir_all(&target)?;
@@ -326,7 +344,7 @@ pub fn rename_path(
         return Err(FileApiError::InvalidPath(from_rel.to_owned()));
     }
     let (_root, dst, normalized_dst) = resolve_new_contained_path(&canonical_root, to_rel)?;
-    if dst.exists() {
+    if fs::symlink_metadata(&dst).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized_dst));
     }
     if let Some(parent) = dst.parent() {
@@ -346,7 +364,7 @@ pub fn rename_path(
     })
 }
 
-/// Deletes a file or directory strictly inside `workspace_root` (never the workspace root itself).
+/// Deletes a file, symlink (unlinked without following), or directory strictly inside `workspace_root`.
 pub fn delete_path(workspace_root: &Path, rel_path: &str) -> Result<(), FileApiError> {
     let canonical_root = fs::canonicalize(workspace_root)?;
     let trimmed = rel_path
@@ -356,21 +374,56 @@ pub fn delete_path(workspace_root: &Path, rel_path: &str) -> Result<(), FileApiE
     if trimmed.is_empty() {
         return Err(FileApiError::InvalidPath(rel_path.to_owned()));
     }
-    let target = resolve_contained_path(&canonical_root, trimmed)?;
-    if target == canonical_root {
+    let rel = Path::new(trimmed);
+    for component in rel.components() {
+        if matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        ) {
+            return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+        }
+    }
+    let candidate = canonical_root.join(rel);
+    let parent = candidate
+        .parent()
+        .ok_or_else(|| FileApiError::InvalidPath(rel_path.to_owned()))?;
+    let canonical_parent = fs::canonicalize(parent).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            FileApiError::NotFound(rel_path.to_owned())
+        } else {
+            FileApiError::Io(err)
+        }
+    })?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+    }
+    let Some(file_name) = candidate.file_name() else {
+        return Err(FileApiError::InvalidPath(rel_path.to_owned()));
+    };
+    let safe_target = canonical_parent.join(file_name);
+    if safe_target == canonical_root {
         return Err(FileApiError::InvalidPath(rel_path.to_owned()));
     }
-    if target.is_dir() {
-        fs::remove_dir_all(&target)?;
+    let meta = fs::symlink_metadata(&safe_target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            FileApiError::NotFound(rel_path.to_owned())
+        } else {
+            FileApiError::Io(err)
+        }
+    })?;
+    if meta.file_type().is_symlink() {
+        fs::remove_file(&safe_target)?;
+    } else if meta.is_dir() {
+        fs::remove_dir_all(&safe_target)?;
     } else {
-        fs::remove_file(&target)?;
+        fs::remove_file(&safe_target)?;
     }
     Ok(())
 }
 
 /// Assigns deterministic, unique display slugs for each root folder in a multi-root workspace.
 fn named_roots(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    let mut used = std::collections::HashMap::<String, usize>::new();
+    let mut assigned = std::collections::HashSet::<String>::with_capacity(roots.len());
     let mut out = Vec::with_capacity(roots.len());
     for root in roots {
         let base = root
@@ -378,13 +431,12 @@ fn named_roots(roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "root".to_owned());
-        let count = used.entry(base.clone()).or_insert(0);
-        *count = count.saturating_add(1);
-        let slug = if *count == 1 {
-            base
-        } else {
-            format!("{base}-{count}")
-        };
+        let mut slug = base.clone();
+        let mut suffix: usize = 2;
+        while !assigned.insert(slug.clone()) {
+            slug = format!("{base}-{suffix}");
+            suffix = suffix.saturating_add(1);
+        }
         out.push((slug, root.clone()));
     }
     out
@@ -528,9 +580,13 @@ pub fn rename_path_multi(
         return Ok(entry);
     }
     // Cross-root move inside the same multi-root workspace.
-    let src = resolve_contained_path(from_root, &from_inner)?;
+    let canonical_from_root = fs::canonicalize(from_root)?;
+    let src = resolve_contained_path(&canonical_from_root, &from_inner)?;
+    if src == canonical_from_root {
+        return Err(FileApiError::InvalidPath(from_rel.to_owned()));
+    }
     let (_dst_root, dst, normalized_dst) = resolve_new_contained_path(to_root, &to_inner)?;
-    if dst.exists() {
+    if fs::symlink_metadata(&dst).is_ok() {
         return Err(FileApiError::AlreadyExists(format!(
             "{to_slug}/{normalized_dst}"
         )));
@@ -538,7 +594,14 @@ pub fn rename_path_multi(
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::rename(&src, &dst)?;
+    if let Err(err) = fs::rename(&src, &dst) {
+        if err.kind() == std::io::ErrorKind::CrossesDevices && src.is_file() {
+            fs::copy(&src, &dst)?;
+            fs::remove_file(&src)?;
+        } else {
+            return Err(FileApiError::Io(err));
+        }
+    }
     let meta = fs::metadata(&dst)?;
     let name = dst
         .file_name()

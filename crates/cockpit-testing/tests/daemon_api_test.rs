@@ -7,11 +7,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use cockpit_core::CockpitState;
 use cockpit_session::AtomicStateStore;
 use cockpit_testing::MockSessionRuntime;
-use cockpitd::api::check_tailscale_auth;
+use cockpitd::api::{check_same_origin, check_tailscale_auth};
 use cockpitd::files::{
     create_directory, create_directory_multi, create_file, create_file_multi, delete_path,
     delete_path_multi, list_directory, list_directory_multi, read_file_view, read_file_view_multi,
-    rename_path, rename_path_multi, FileApiError,
+    rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
 use cockpitd::state::{AppState, AuthConfig};
 use uuid::Uuid;
@@ -78,6 +78,27 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
         HeaderValue::from_static("owner@example.com"),
     );
     assert!(check_tailscale_auth(&ok_headers, &app).is_ok());
+
+    // Missing Tailscale header must fail closed with 403 when auth is configured.
+    let empty_headers = HeaderMap::new();
+    let missing_err = check_tailscale_auth(&empty_headers, &app)
+        .err()
+        .ok_or("expected 403 when Tailscale-User-Login header is missing")?;
+    assert_eq!(missing_err.status, StatusCode::FORBIDDEN);
+
+    // Cross-origin requests (CSWSH / CSRF) must be rejected with 403.
+    let mut evil_headers = HeaderMap::new();
+    evil_headers.insert("Host", HeaderValue::from_static("127.0.0.1:7000"));
+    evil_headers.insert("Origin", HeaderValue::from_static("https://evil.example"));
+    let origin_err = check_same_origin(&evil_headers)
+        .err()
+        .ok_or("expected 403 for cross-origin request")?;
+    assert_eq!(origin_err.status, StatusCode::FORBIDDEN);
+
+    let mut same_headers = HeaderMap::new();
+    same_headers.insert("Host", HeaderValue::from_static("127.0.0.1:7000"));
+    same_headers.insert("Origin", HeaderValue::from_static("http://127.0.0.1:7000"));
+    assert!(check_same_origin(&same_headers).is_ok());
 
     // Different Tailscale user rejected with 403.
     let mut bad_headers = HeaderMap::new();
@@ -192,7 +213,60 @@ fn multi_root_workspace_lists_reads_creates_renames_and_blocks_root_delete(
         delete_path_multi(&roots, "alpha"),
         Err(FileApiError::InvalidPath(_))
     ));
+    // CRITICAL regression: cross-root rename of "alpha/." must NOT move the workspace root directory.
+    assert!(matches!(
+        rename_path_multi(&roots, "alpha/.", "beta/stolen"),
+        Err(FileApiError::InvalidPath(_))
+    ));
     delete_path_multi(&roots, "alpha/moved.txt")?;
+
+    // Slug collision regression: ["app", "app", "app-2"] must yield 3 distinct slugs.
+    let slug_base = TempDir::new()?;
+    let s1 = slug_base.0.join("d1").join("app");
+    let s2 = slug_base.0.join("d2").join("app");
+    let s3 = slug_base.0.join("d3").join("app-2");
+    fs::create_dir_all(&s1)?;
+    fs::create_dir_all(&s2)?;
+    fs::create_dir_all(&s3)?;
+    let slug_entries = list_directory_multi(&[s1, s2, s3], "")?;
+    let slugs: Vec<&str> = slug_entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(slugs, vec!["app", "app-2", "app-2-2"]);
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_deletion_unlinks_only_and_atomic_write_preserves_permissions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = TempDir::new()?;
+    let target_dir = dir.0.join("important");
+    fs::create_dir_all(&target_dir)?;
+    fs::write(target_dir.join("keep.txt"), b"precious")?;
+
+    // Deleting a symlink to a directory must unlink the symlink, NOT delete `important/`.
+    symlink(&target_dir, dir.0.join("link_to_important"))?;
+    delete_path(&dir.0, "link_to_important")?;
+    assert!(target_dir.join("keep.txt").is_file());
+    assert!(fs::symlink_metadata(dir.0.join("link_to_important")).is_err());
+
+    // Dangling symlink must be detected as AlreadyExists on create_file.
+    symlink(dir.0.join("missing_target"), dir.0.join("dangling"))?;
+    assert!(matches!(
+        create_file(&dir.0, "dangling", "overwrite"),
+        Err(FileApiError::AlreadyExists(_))
+    ));
+
+    // write_file_atomic must preserve executable permissions (0755).
+    let script = dir.0.join("run.sh");
+    fs::write(&script, b"#!/bin/sh\necho hi\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let view = read_file_view(&dir.0, "run.sh")?;
+    write_file_atomic(&dir.0, "run.sh", &view.etag, "#!/bin/sh\necho updated\n")?;
+    let mode = fs::metadata(&script)?.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755);
 
     Ok(())
 }

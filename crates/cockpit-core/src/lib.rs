@@ -195,6 +195,12 @@ pub enum DomainError {
     #[error("navigation context {context:?} was not found")]
     NavigationContextNotFound { context: NavigationContextId },
 
+    #[error("navigation context {context:?} does not belong to session {session:?}'s workspace")]
+    CrossWorkspaceContextLink {
+        session: SessionId,
+        context: NavigationContextId,
+    },
+
     #[error("unsupported state schema version {0}")]
     UnsupportedSchemaVersion(u32),
 }
@@ -231,6 +237,19 @@ impl TryFrom<RawWorkspace> for Workspace {
     }
 }
 
+fn normalize_workspace_path(raw: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let normalized = if trimmed.is_empty() && raw.trim().starts_with('/') {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    if normalized.is_empty() || !normalized.starts_with('/') {
+        return Err(DomainError::InvalidWorkspacePath(raw.to_owned()));
+    }
+    Ok(normalized)
+}
+
 impl Workspace {
     pub fn new(name: impl Into<String>, root_path: impl Into<String>) -> Result<Self, DomainError> {
         Self::with_id(WorkspaceId::new(), name, root_path)
@@ -246,10 +265,7 @@ impl Workspace {
         if trimmed_name.is_empty() {
             return Err(DomainError::EmptyWorkspaceName);
         }
-        let root_path = root_path.into();
-        if root_path.is_empty() || !root_path.starts_with('/') {
-            return Err(DomainError::InvalidWorkspacePath(root_path));
-        }
+        let root_path = normalize_workspace_path(&root_path.into())?;
         Ok(Self {
             id,
             name: trimmed_name.to_owned(),
@@ -291,16 +307,7 @@ impl Workspace {
 
     /// Adds an additional absolute root folder path (deduplicated).
     pub fn add_root(&mut self, path: impl Into<String>) -> Result<(), DomainError> {
-        let path = path.into();
-        let trimmed = path.trim().trim_end_matches('/');
-        let normalized = if trimmed.is_empty() && path.trim().starts_with('/') {
-            "/".to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-        if normalized.is_empty() || !normalized.starts_with('/') {
-            return Err(DomainError::InvalidWorkspacePath(path));
-        }
+        let normalized = normalize_workspace_path(&path.into())?;
         if self.root_path == normalized || self.extra_roots.iter().any(|r| r == &normalized) {
             return Ok(());
         }
@@ -737,6 +744,23 @@ impl TryFrom<RawCockpitState> for CockpitState {
                 });
             }
         }
+        let mut seen_ctx = HashSet::with_capacity(raw.saved_contexts.len());
+        for ctx in &raw.saved_contexts {
+            if !seen_ws.contains(&ctx.workspace_id()) {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: ctx.workspace_id(),
+                });
+            }
+            seen_ctx.insert(ctx.id());
+        }
+        for (&sid, &cid) in &raw.session_context_links {
+            if !seen_sessions.contains(&sid) {
+                return Err(DomainError::SessionNotFound { session: sid });
+            }
+            if !seen_ctx.contains(&cid) {
+                return Err(DomainError::NavigationContextNotFound { context: cid });
+            }
+        }
         Ok(Self {
             version: raw.version,
             workspaces: raw.workspaces,
@@ -840,19 +864,30 @@ impl CockpitState {
     }
 
     /// Links (or re-links) an existing session to a persisted `NavigationContext`.
-    /// Multiple sessions may share the same `NavigationContext`.
+    /// Multiple sessions in the same workspace may share the same `NavigationContext`.
     pub fn link_session_to_context(
         &mut self,
         session_id: SessionId,
         context_id: NavigationContextId,
     ) -> Result<(), DomainError> {
-        if !self.sessions.iter().any(|s| s.id == session_id) {
+        let Some(session_ws) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.workspace_id)
+        else {
             return Err(DomainError::SessionNotFound {
                 session: session_id,
             });
-        }
-        if self.navigation_context(context_id).is_none() {
+        };
+        let Some(ctx) = self.navigation_context(context_id) else {
             return Err(DomainError::NavigationContextNotFound {
+                context: context_id,
+            });
+        };
+        if ctx.workspace_id() != session_ws {
+            return Err(DomainError::CrossWorkspaceContextLink {
+                session: session_id,
                 context: context_id,
             });
         }
@@ -973,6 +1008,23 @@ impl CockpitState {
             .collect();
         for sid in session_ids {
             let _ = self.remove_session(sid);
+        }
+        let removed_ctx_ids: HashSet<NavigationContextId> = self
+            .saved_contexts
+            .iter()
+            .filter(|c| c.workspace_id() == workspace_id)
+            .map(NavigationContext::id)
+            .collect();
+        self.saved_contexts
+            .retain(|c| c.workspace_id() != workspace_id);
+        self.session_context_links
+            .retain(|_, cid| !removed_ctx_ids.contains(cid));
+        if self
+            .ambient_context
+            .as_ref()
+            .is_some_and(|c| c.workspace_id() == workspace_id)
+        {
+            self.ambient_context = None;
         }
         self.workspaces.remove(pos);
         Ok(())

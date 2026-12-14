@@ -75,19 +75,62 @@ impl From<FileApiError> for ApiError {
     }
 }
 
-/// Verifies optional Tailscale identity header allowlist when configured.
+/// Extracts `host[:port]` authority from an `Origin` header (`http://...` or `https://...`).
+fn extract_origin_authority(origin: &str) -> Option<&str> {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() {
+        None
+    } else {
+        Some(authority)
+    }
+}
+
+/// Rejects cross-origin browser requests and WebSocket upgrades (CSWSH / CSRF protection).
+pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(origin_val) = headers.get(axum::http::header::ORIGIN) else {
+        return Ok(());
+    };
+    let origin = origin_val.to_str().unwrap_or_default();
+    let Some(origin_authority) = extract_origin_authority(origin) else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Invalid Origin header",
+        ));
+    };
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if host.is_empty() || !origin_authority.eq_ignore_ascii_case(host) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Cross-origin request rejected",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies same-origin browser safety and fail-closed Tailscale identity allowlist when configured.
 pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+    check_same_origin(headers)?;
     let Some(expected_user) = &state.auth.allowed_tailscale_user else {
         return Ok(());
     };
-    if let Some(header_val) = headers.get("Tailscale-User-Login") {
-        let actual = header_val.to_str().unwrap_or_default();
-        if actual != expected_user {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Tailscale identity is not authorized for this Cockpit instance",
-            ));
-        }
+    let Some(header_val) = headers.get("Tailscale-User-Login") else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Missing required Tailscale identity header",
+        ));
+    };
+    let actual = header_val.to_str().unwrap_or_default();
+    if actual != expected_user {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Tailscale identity is not authorized for this Cockpit instance",
+        ));
     }
     Ok(())
 }
@@ -116,6 +159,7 @@ pub struct SessionStatusView {
 
 #[derive(Serialize)]
 pub struct StateSnapshotResponse {
+    pub version: &'static str,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
@@ -195,6 +239,7 @@ pub async fn get_state(
         .collect();
 
     Ok(Json(StateSnapshotResponse {
+        version: env!("CARGO_PKG_VERSION"),
         workspaces,
         sessions,
         active_session,
@@ -499,6 +544,13 @@ pub async fn create_session(
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
     check_tailscale_auth(&headers, &app)?;
 
+    if req.name.trim().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "session name must not be empty",
+        ));
+    }
+
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
     let workspace_root = {
@@ -510,10 +562,16 @@ pub async fn create_session(
             .find_workspace(workspace_id)
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
         if let Some(ctx_id) = requested_ctx_id {
-            if guard.navigation_context(ctx_id).is_none() {
+            let Some(ctx) = guard.navigation_context(ctx_id) else {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "navigation context not found",
+                ));
+            };
+            if ctx.workspace_id() != workspace_id {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "navigation context belongs to a different workspace",
                 ));
             }
         }
@@ -569,16 +627,17 @@ pub async fn create_session(
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     }
 
-    {
+    let register_result: Result<(), ApiError> = (|| {
         let mut guard = app
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let mut staged = guard.clone();
         let session_name = req.name.clone();
-        guard
+        staged
             .register_session(session_id, workspace_id, req.name, display_cmd)
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
-        guard
+        staged
             .set_session_options(session_id, req.label, mouse_mode)
             .map_err(|e| ApiError::internal(e.to_string()))?;
         let ctx_id = match requested_ctx_id {
@@ -590,17 +649,26 @@ pub async fn create_session(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| session_name.trim());
-                guard
+                staged
                     .create_navigation_context(ctx_name, workspace_id)
                     .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
             }
         };
-        guard
+        staged
             .link_session_to_context(session_id, ctx_id)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
         app.store
-            .save(&guard)
+            .save(&staged)
             .map_err(|e| ApiError::internal(e.to_string()))?;
+        *guard = staged;
+        Ok(())
+    })();
+
+    if let Err(err) = register_result {
+        if let Ok(mut rt) = app.runtime.lock() {
+            let _ = rt.terminate_session(session_id);
+        }
+        return Err(err);
     }
 
     {
@@ -1059,7 +1127,7 @@ pub async fn open_ambient_tab(
         .map(WorkspaceId)
         .or_else(|| guard.ambient_context().map(NavigationContext::workspace_id))
         .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .unwrap_or_else(WorkspaceId::new);
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
         .open_tab(tab.clone())
@@ -1086,7 +1154,7 @@ pub async fn close_ambient_tab(
         .ambient_context()
         .map(NavigationContext::workspace_id)
         .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .unwrap_or_else(WorkspaceId::new);
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
         .close_tab(tab_id)
@@ -1113,7 +1181,7 @@ pub async fn focus_ambient_tab(
         .ambient_context()
         .map(NavigationContext::workspace_id)
         .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .unwrap_or_else(WorkspaceId::new);
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
         .focus_tab(tab_id)
@@ -1146,7 +1214,7 @@ pub async fn update_ambient_navigation(
         .map(WorkspaceId)
         .or_else(|| guard.ambient_context().map(NavigationContext::workspace_id))
         .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .unwrap_or_else(WorkspaceId::new);
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
         .set_expanded_dirs(req.expanded_dirs);
