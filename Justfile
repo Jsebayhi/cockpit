@@ -86,7 +86,7 @@ coverage: dev-up
 
 # Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
 mutants: dev-up
-    docker exec "{{container}}" cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
 # Build a stripped single-binary release executable (cockpitd) into ./dist/
 release: dev-up
