@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Cockpit Tailscale userspace sidecar runner.
+# Mounts ONLY $XDG_RUNTIME_DIR/cockpit/remote-ingress.sock (zero host networking).
+set -euo pipefail
+
+CONTAINER_NAME="cockpit-plugin-tailscale"
+IMAGE="${COCKPIT_TAILSCALE_IMAGE:-tailscale/tailscale:stable}"
+HOSTNAME_TS="${COCKPIT_TAILSCALE_HOSTNAME:-cockpit}"
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set}/cockpit"
+INGRESS_DIR="${RUNTIME_DIR}/ingress"
+SOCK_PATH="${INGRESS_DIR}/remote-ingress.sock"
+STATUS_DIR="${RUNTIME_DIR}/plugins"
+STATUS_FILE="${STATUS_DIR}/tailscale.status.json"
+STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/cockpit/plugins/tailscale"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SERVE_CFG="${SCRIPT_DIR}/serve.json"
+
+mkdir -p -m 0700 "${STATUS_DIR}" "${STATE_DIR}"
+
+write_status() {
+  local tmp="${STATUS_FILE}.tmp.$$"
+  umask 077
+  printf '%s\n' "$1" > "${tmp}"
+  mv -f "${tmp}" "${STATUS_FILE}"
+}
+
+CLEAN_STOP=0
+on_signal() {
+  CLEAN_STOP=1
+}
+cleanup() {
+  docker stop -t 5 "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  if [ "${CLEAN_STOP}" -eq 1 ]; then
+    write_status '{"state":"stopped","summary":"Stopped"}'
+  fi
+}
+trap on_signal INT TERM
+trap cleanup EXIT
+
+if [ ! -S "${SOCK_PATH}" ]; then
+  write_status '{"state":"error","summary":"cockpitd remote-ingress.sock not found"}'
+  exit 1
+fi
+
+write_status '{"state":"starting","summary":"Starting Tailscale userspace container..."}'
+docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+
+docker run -d --rm \
+  --name "${CONTAINER_NAME}" \
+  --label "cockpit.role=plugin-tailscale" \
+  --user "$(id -u):$(id -g)" \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  -e TS_USERSPACE=true \
+  -e TS_SOCKET=/tmp/tailscaled.sock \
+  -e TS_HOSTNAME="${HOSTNAME_TS}" \
+  -e TS_STATE_DIR=/var/lib/tailscale \
+  -e TS_SERVE_CONFIG=/config/serve.json \
+  -v "${INGRESS_DIR}:/run/cockpit" \
+  -v "${STATE_DIR}:/var/lib/tailscale" \
+  -v "${SERVE_CFG}:/config/serve.json:ro" \
+  "${IMAGE}" >/dev/null
+
+# Poll Tailscale state inside the container and publish sanitized JSON status.
+while docker ps --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; do
+  RAW_JSON="$(docker exec "${CONTAINER_NAME}" tailscale status --json 2>/dev/null || true)"
+  if [ -n "${RAW_JSON}" ]; then
+    STATUS_OUT="$(python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    print(json.dumps({"state": "starting", "summary": "Initializing Tailscale..."}))
+    sys.exit(0)
+bs = d.get("BackendState", "")
+auth_url = (d.get("AuthURL") or "").strip()
+dns = ((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
+if bs == "Running" and dns:
+    print(json.dumps({
+        "state": "active",
+        "summary": f"Connected via {dns}",
+        "url": f"https://{dns}",
+        "url_label": "Open"
+    }))
+elif bs == "NeedsLogin" and auth_url:
+    print(json.dumps({
+        "state": "needs_action",
+        "summary": "Sign in to authorize Cockpit on your tailnet",
+        "url": auth_url,
+        "url_label": "Sign in"
+    }))
+elif bs in ("Starting", "NoState", "NeedsLogin"):
+    print(json.dumps({"state": "starting", "summary": "Connecting to Tailscale..."}))
+else:
+    label = bs or "unknown"
+    print(json.dumps({"state": "error", "summary": f"Tailscale state: {label}"}))
+' <<< "${RAW_JSON}")"
+    write_status "${STATUS_OUT}"
+  fi
+  sleep 2
+done
+
+write_status '{"state":"error","summary":"Tailscale container exited unexpectedly"}'
+exit 1

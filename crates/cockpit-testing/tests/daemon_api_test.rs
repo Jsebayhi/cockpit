@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use cockpit_core::CockpitState;
+use cockpit_core::{CockpitState, PluginId, PluginSlot, PluginState};
 use cockpit_session::AtomicStateStore;
 use cockpit_testing::MockSessionRuntime;
 use cockpitd::api::{check_channel_auth, check_same_origin, check_tailscale_auth};
@@ -14,6 +14,7 @@ use cockpitd::files::{
     rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
 use cockpitd::lan::{ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac};
+use cockpitd::plugins::{discover_plugins_in_dir, parse_unit_metadata, read_status_file};
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use uuid::Uuid;
 
@@ -342,14 +343,150 @@ IP address       HW type     Flags       HW address            Mask     Device
     );
     assert!(check_channel_auth(&lan_with_cookie, IngressChannel::HomeLan, &app).is_ok());
 
-    // Loopback/VPN channel with Tailscale MagicDNS Host + Tailscale header -> Ok (no LAN cookie needed)
+    // RemoteProxy channel with Tailscale-User-Login + Unix-socket Host: localhost + X-Forwarded-Host -> Ok
     let mut vpn_headers = HeaderMap::new();
-    vpn_headers.insert("Host", HeaderValue::from_static("mybox.tailnet.ts.net"));
+    vpn_headers.insert("Host", HeaderValue::from_static("localhost"));
+    vpn_headers.insert(
+        "X-Forwarded-Host",
+        HeaderValue::from_static("mybox.tailnet.ts.net"),
+    );
+    vpn_headers.insert(
+        "Origin",
+        HeaderValue::from_static("https://mybox.tailnet.ts.net"),
+    );
     vpn_headers.insert(
         "Tailscale-User-Login",
         HeaderValue::from_static("owner@example.com"),
     );
-    assert!(check_channel_auth(&vpn_headers, IngressChannel::Loopback, &app).is_ok());
+    assert!(check_channel_auth(&vpn_headers, IngressChannel::RemoteProxy, &app).is_ok());
+
+    // CRITICAL regression: unstripped Remote-User header MUST NOT bypass Tailscale-User-Login
+    let mut remote_user_headers = HeaderMap::new();
+    remote_user_headers.insert("Remote-User", HeaderValue::from_static("owner@example.com"));
+    let err = check_channel_auth(&remote_user_headers, IngressChannel::RemoteProxy, &app)
+        .err()
+        .ok_or("expected 403 rejecting Remote-User fallback on RemoteProxy")?;
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    // HIGH regression: DNS rebinding Host on Loopback channel MUST be rejected 403
+    let mut rebind_headers = HeaderMap::new();
+    rebind_headers.insert(
+        "Host",
+        HeaderValue::from_static("rebind.attacker.test:7000"),
+    );
+    rebind_headers.insert(
+        "Origin",
+        HeaderValue::from_static("http://rebind.attacker.test:7000"),
+    );
+    let err = check_channel_auth(&rebind_headers, IngressChannel::Loopback, &app)
+        .err()
+        .ok_or("expected 403 for DNS rebinding Host on Loopback")?;
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    // RemoteProxy channel with wrong user or missing header -> 403 FORBIDDEN
+    let mut wrong_user = HeaderMap::new();
+    wrong_user.insert(
+        "Tailscale-User-Login",
+        HeaderValue::from_static("intruder@example.com"),
+    );
+    let err = check_channel_auth(&wrong_user, IngressChannel::RemoteProxy, &app)
+        .err()
+        .ok_or("expected 403 for wrong RemoteProxy user")?;
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    let err = check_channel_auth(&HeaderMap::new(), IngressChannel::RemoteProxy, &app)
+        .err()
+        .ok_or("expected 403 for missing RemoteProxy identity header")?;
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    // RemoteProxy channel MUST fail closed when allowed_tailscale_user is None
+    let unconfigured_app = AppState::new(
+        CockpitState::new(),
+        Box::new(MockSessionRuntime::new()),
+        AtomicStateStore::new(dir.0.join("state2.json")),
+        AuthConfig::default(),
+    );
+    let err = check_channel_auth(&vpn_headers, IngressChannel::RemoteProxy, &unconfigured_app)
+        .err()
+        .ok_or("expected 403 fail-closed when RemoteProxy allowed user is unset")?;
+    assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+    // Local host browser on Loopback stays open even when RemoteProxy user is configured
+    assert!(check_channel_auth(&HeaderMap::new(), IngressChannel::Loopback, &app).is_ok());
+
+    Ok(())
+}
+
+#[test]
+fn plugin_discovery_and_status_file_sanitization_work() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+
+    // Unit metadata parsing inside [Unit] section only
+    let unit_text = "\
+[Unit]
+Description=Expose Cockpit over a private Tailscale tailnet
+X-Cockpit-Label=Tailscale VPN
+X-Cockpit-Slot=ingress
+
+[Service]
+X-Cockpit-Label=IgnoredOutsideUnit
+ExecStart=/bin/true
+";
+    let parsed = parse_unit_metadata(PluginId::new("tailscale")?, unit_text);
+    assert_eq!(parsed.label, "Tailscale VPN");
+    assert_eq!(parsed.slot, PluginSlot::Ingress);
+    assert_eq!(
+        parsed.description.as_deref(),
+        Some("Expose Cockpit over a private Tailscale tailnet")
+    );
+
+    let tool_unit = "[Unit]\nX-Cockpit-Slot=tool\n";
+    let parsed_tool = parse_unit_metadata(PluginId::new("metrics")?, tool_unit);
+    assert_eq!(parsed_tool.label, "Metrics");
+    assert_eq!(parsed_tool.slot, PluginSlot::Tool);
+    assert_eq!(parsed_tool.description, None);
+
+    // Discovery ignores non-matching filenames and invalid plugin IDs, sorts by ID
+    fs::write(
+        dir.0.join("cockpit-plugin-zeta.service"),
+        "[Unit]\nDescription=Z\n",
+    )?;
+    fs::write(dir.0.join("cockpit-plugin-alpha.service"), unit_text)?;
+    fs::write(dir.0.join("cockpit-plugin-BAD.service"), "[Unit]\n")?;
+    fs::write(dir.0.join("cockpit-plugin-a@b.service"), "[Unit]\n")?;
+    fs::write(dir.0.join("other.service"), "[Unit]\n")?;
+    let discovered = discover_plugins_in_dir(&dir.0);
+    let ids: Vec<&str> = discovered.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, vec!["alpha", "zeta"]);
+
+    // Status file reading: valid JSON, XSS URL stripped, >4KiB rejected, invalid JSON rejected
+    let ok_status = dir.0.join("ok.json");
+    fs::write(
+        &ok_status,
+        r#"{"state":"needs_action","summary":"Sign in","url":"javascript:alert(1)","url_label":"Login"}"#,
+    )?;
+    let parsed_status = read_status_file(&ok_status).ok_or("expected valid status file")?;
+    assert_eq!(parsed_status.state, PluginState::NeedsAction);
+    assert_eq!(parsed_status.summary.as_deref(), Some("Sign in"));
+    assert_eq!(parsed_status.url, None);
+    assert_eq!(parsed_status.url_label.as_deref(), Some("Login"));
+
+    let valid_url_status = dir.0.join("https.json");
+    fs::write(
+        &valid_url_status,
+        r#"{"state":"active","summary":"Online","url":"https://box.ts.net"}"#,
+    )?;
+    let parsed_https = read_status_file(&valid_url_status).ok_or("expected https status")?;
+    assert_eq!(parsed_https.url.as_deref(), Some("https://box.ts.net"));
+
+    let big_status = dir.0.join("big.json");
+    fs::write(&big_status, "x".repeat(5000))?;
+    assert!(read_status_file(&big_status).is_none());
+
+    let bad_json = dir.0.join("bad.json");
+    fs::write(&bad_json, "{not-json")?;
+    assert!(read_status_file(&bad_json).is_none());
+    assert!(read_status_file(&dir.0.join("missing.json")).is_none());
 
     Ok(())
 }

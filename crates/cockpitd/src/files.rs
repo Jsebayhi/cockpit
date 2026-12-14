@@ -167,6 +167,40 @@ pub fn read_file_view(
     })
 }
 
+/// Checks whether `target` falls inside (or is an ancestor of) protected host config directories
+/// (`$XDG_CONFIG_HOME/systemd`, `$XDG_CONFIG_HOME/containers`, `$XDG_CONFIG_HOME/cockpit`)
+/// to prevent workspace file edits from mutating `systemd --user` plugin units.
+fn reject_protected_config_write(target: &Path, display_path: &str) -> Result<(), FileApiError> {
+    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        });
+    let Some(base) = config_root else {
+        return Ok(());
+    };
+    let canonical_base = fs::canonicalize(&base).unwrap_or(base);
+    for sub in ["systemd", "containers", "cockpit"] {
+        let raw_dir = canonical_base.join(sub);
+        if target.starts_with(&raw_dir) || raw_dir.starts_with(target) {
+            return Err(FileApiError::PathTraversal(format!(
+                "write to protected config path '{display_path}' is forbidden"
+            )));
+        }
+        if let Ok(canonical_dir) = fs::canonicalize(&raw_dir) {
+            if target.starts_with(&canonical_dir) || canonical_dir.starts_with(target) {
+                return Err(FileApiError::PathTraversal(format!(
+                    "write to protected config path '{display_path}' is forbidden"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Atomically writes `content` to `workspace_root/rel_path` strictly if `expected_etag` matches.
 pub fn write_file_atomic(
     workspace_root: &Path,
@@ -175,6 +209,7 @@ pub fn write_file_atomic(
     content: &str,
 ) -> Result<FileViewResponse, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
+    reject_protected_config_write(&target, rel_path)?;
     let existing_meta = fs::metadata(&target)?;
     if !existing_meta.is_file() {
         return Err(FileApiError::NotFound(rel_path.to_owned()));
@@ -254,29 +289,33 @@ fn resolve_new_contained_path(
     }
 
     let candidate = canonical_root.join(rel);
-    // Verify deepest existing ancestor (including dangling symlinks) cannot escape workspace_root.
+    // Verify deepest existing ancestor (including dangling symlinks) cannot escape workspace_root,
+    // and rebuild `resolved_candidate` through the canonical ancestor so in-workspace symlinks
+    // cannot bypass `reject_protected_config_write`.
+    let mut resolved_candidate = candidate.clone();
     let mut ancestor = candidate.parent();
     while let Some(dir) = ancestor {
         if let Ok(meta) = fs::symlink_metadata(dir) {
-            if meta.file_type().is_symlink() {
-                let Ok(canonical_ancestor) = fs::canonicalize(dir) else {
+            let canonical_ancestor = if meta.file_type().is_symlink() {
+                let Ok(c) = fs::canonicalize(dir) else {
                     return Err(FileApiError::PathTraversal(rel_path.to_owned()));
                 };
-                if !canonical_ancestor.starts_with(&canonical_root) {
-                    return Err(FileApiError::PathTraversal(rel_path.to_owned()));
-                }
+                c
             } else {
-                let canonical_ancestor = fs::canonicalize(dir)?;
-                if !canonical_ancestor.starts_with(&canonical_root) {
-                    return Err(FileApiError::PathTraversal(rel_path.to_owned()));
-                }
+                fs::canonicalize(dir)?
+            };
+            if !canonical_ancestor.starts_with(&canonical_root) {
+                return Err(FileApiError::PathTraversal(rel_path.to_owned()));
+            }
+            if let Ok(suffix) = candidate.strip_prefix(dir) {
+                resolved_candidate = canonical_ancestor.join(suffix);
             }
             break;
         }
         ancestor = dir.parent();
     }
 
-    Ok((canonical_root, candidate, trimmed.to_owned()))
+    Ok((canonical_root, resolved_candidate, trimmed.to_owned()))
 }
 
 /// Creates a new file strictly inside `workspace_root`, rejecting overwrites and escapes.
@@ -286,6 +325,7 @@ pub fn create_file(
     content: &str,
 ) -> Result<FileViewResponse, FileApiError> {
     let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
+    reject_protected_config_write(&target, &normalized)?;
     if fs::symlink_metadata(&target).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized));
     }
@@ -316,6 +356,7 @@ pub fn create_file(
 /// Creates a new directory strictly inside `workspace_root`, rejecting existing paths and escapes.
 pub fn create_directory(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry, FileApiError> {
     let (_root, target, normalized) = resolve_new_contained_path(workspace_root, rel_path)?;
+    reject_protected_config_write(&target, &normalized)?;
     if fs::symlink_metadata(&target).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized));
     }
@@ -344,6 +385,8 @@ pub fn rename_path(
         return Err(FileApiError::InvalidPath(from_rel.to_owned()));
     }
     let (_root, dst, normalized_dst) = resolve_new_contained_path(&canonical_root, to_rel)?;
+    reject_protected_config_write(&src, from_rel)?;
+    reject_protected_config_write(&dst, &normalized_dst)?;
     if fs::symlink_metadata(&dst).is_ok() {
         return Err(FileApiError::AlreadyExists(normalized_dst));
     }
@@ -401,6 +444,7 @@ pub fn delete_path(workspace_root: &Path, rel_path: &str) -> Result<(), FileApiE
         return Err(FileApiError::InvalidPath(rel_path.to_owned()));
     };
     let safe_target = canonical_parent.join(file_name);
+    reject_protected_config_write(&safe_target, rel_path)?;
     if safe_target == canonical_root {
         return Err(FileApiError::InvalidPath(rel_path.to_owned()));
     }
@@ -586,6 +630,8 @@ pub fn rename_path_multi(
         return Err(FileApiError::InvalidPath(from_rel.to_owned()));
     }
     let (_dst_root, dst, normalized_dst) = resolve_new_contained_path(to_root, &to_inner)?;
+    reject_protected_config_write(&src, from_rel)?;
+    reject_protected_config_write(&dst, &normalized_dst)?;
     if fs::symlink_metadata(&dst).is_ok() {
         return Err(FileApiError::AlreadyExists(format!(
             "{to_slug}/{normalized_dst}"

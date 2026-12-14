@@ -1,0 +1,14 @@
+[Unit]
+Description=Tailscale userspace sidecar (Cockpit-only VPN)
+X-Cockpit-Label=VPN
+X-Cockpit-Slot=ingress
+After=cockpitd.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/libexec/cockpit/plugins/tailscale/run.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -3,6 +3,7 @@
 pub mod api;
 pub mod files;
 pub mod lan;
+pub mod plugins;
 pub mod state;
 pub mod ui;
 
@@ -21,7 +22,9 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/pair", post(api::pair_lan_client))
         .route("/api/v1/ingress", get(api::get_ingress_status))
         .route("/api/v1/ingress/lan", post(api::toggle_lan_ingress))
-        .route("/api/v1/ingress/vpn", post(api::toggle_vpn_ingress))
+        .route("/api/v1/plugins", get(api::list_plugins))
+        .route("/api/v1/plugins/{id}/start", post(api::start_plugin))
+        .route("/api/v1/plugins/{id}/stop", post(api::stop_plugin))
         .route("/api/v1/state", get(api::get_state))
         .route("/api/v1/fs/browse", get(api::browse_host_dirs))
         .route("/api/v1/workspaces", post(api::create_workspace))

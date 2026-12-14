@@ -12,8 +12,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cockpit_core::{
-    ClientId, NavigationContext, NavigationContextId, ProfileId, SessionId, SessionMetadata,
-    SessionProfile, Tab, TabId, TabKind, ViewportGeometry, ViewportLease, Workspace, WorkspaceId,
+    ClientId, NavigationContext, NavigationContextId, PluginId, PluginSnapshot, ProfileId,
+    SessionId, SessionMetadata, SessionProfile, Tab, TabId, TabKind, ViewportGeometry,
+    ViewportLease, Workspace, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -92,6 +93,25 @@ fn extract_origin_authority(origin: &str) -> Option<&str> {
 
 /// Rejects cross-origin browser requests and WebSocket upgrades (CSWSH / CSRF protection).
 pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    check_same_origin_for_channel(headers, IngressChannel::Loopback)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().map(|v| format!("[{v}]"))
+    } else {
+        host.split(':').next().map(str::to_owned)
+    };
+    matches!(
+        bare.as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
+    )
+}
+
+fn check_same_origin_for_channel(
+    headers: &HeaderMap,
+    channel: IngressChannel,
+) -> Result<(), ApiError> {
     let Some(origin_val) = headers.get(axum::http::header::ORIGIN) else {
         return Ok(());
     };
@@ -102,11 +122,22 @@ pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
             "Invalid Origin header",
         ));
     };
-    let host = headers
+    let raw_host = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if host.is_empty() || !origin_authority.eq_ignore_ascii_case(host) {
+    // Tailscale Serve over a Unix socket sets `Host: localhost` and forwards the tailnet
+    // authority in `X-Forwarded-Host`. Only trust `X-Forwarded-Host` on `RemoteProxy`.
+    let effective_host = if channel == IngressChannel::RemoteProxy && is_loopback_host(raw_host) {
+        headers
+            .get("X-Forwarded-Host")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(raw_host)
+    } else {
+        raw_host
+    };
+    if effective_host.is_empty() || !origin_authority.eq_ignore_ascii_case(effective_host) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Cross-origin request rejected",
@@ -156,7 +187,7 @@ pub fn check_channel_auth(
     channel: IngressChannel,
     state: &AppState,
 ) -> Result<(), ApiError> {
-    check_same_origin(headers)?;
+    check_same_origin_for_channel(headers, channel)?;
     let auth = state.auth_snapshot();
 
     match channel {
@@ -181,31 +212,57 @@ pub fn check_channel_auth(
             }
             Ok(())
         }
-        IngressChannel::Loopback => {
-            let Some(expected_user) = &auth.allowed_tailscale_user else {
-                return Ok(());
+        IngressChannel::RemoteProxy => {
+            let Some(expected_user) = auth
+                .allowed_tailscale_user
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "Remote proxy access requires COCKPIT_REMOTE_ALLOWED_USER to be configured",
+                ));
             };
+            // Trust ONLY `Tailscale-User-Login` (no `Remote-User` fallback) so tagged tailnet
+            // nodes cannot spoof an unstripped secondary header.
             let Some(header_val) = headers.get("Tailscale-User-Login") else {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
-                    "Missing required Tailscale identity header",
+                    "Missing required Tailscale-User-Login header",
                 ));
             };
-            let actual = header_val.to_str().unwrap_or_default();
-            if actual != expected_user {
+            let actual = header_val.to_str().unwrap_or_default().trim();
+            if !constant_time_eq(actual.as_bytes(), expected_user.as_bytes()) {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
-                    "Tailscale identity is not authorized for this Cockpit instance",
+                    "Remote proxy identity is not authorized for this Cockpit instance",
                 ));
+            }
+            Ok(())
+        }
+        IngressChannel::Loopback => {
+            // Defend against DNS rebinding: if Host header is present on loopback,
+            // it MUST target localhost / 127.0.0.1 / [::1].
+            if let Some(host) = headers
+                .get(axum::http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+            {
+                if !is_loopback_host(host) {
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "Host header not allowed on loopback channel",
+                    ));
+                }
             }
             Ok(())
         }
     }
 }
 
-/// Loopback/Tailscale auth helper (for unit tests).
+/// Remote proxy identity auth helper (for unit tests).
 pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
-    check_channel_auth(headers, IngressChannel::Loopback, state)
+    check_channel_auth(headers, IngressChannel::RemoteProxy, state)
 }
 
 /// Router-level middleware enforcing unspoofable listener-tagged `IngressChannel` auth on all
@@ -218,11 +275,13 @@ pub async fn enforce_channel_auth(
     let path = req.uri().path();
     let is_public = path == "/" || path == "/healthz" || path == "/api/v1/auth/pair";
     if !is_public {
-        let channel = req
-            .extensions()
-            .get::<IngressChannel>()
-            .copied()
-            .unwrap_or(IngressChannel::Loopback);
+        let Some(channel) = req.extensions().get::<IngressChannel>().copied() else {
+            return ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Missing ingress channel classification",
+            )
+            .into_response();
+        };
         if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
             return err.into_response();
         }
@@ -277,9 +336,6 @@ pub struct IngressStatusResponse {
     pub lan_url: Option<String>,
     pub lan_pairing_url: Option<String>,
     pub gateway_mac: Option<String>,
-    pub vpn_enabled: bool,
-    pub tailscale_user: Option<String>,
-    pub tailscale_installed: bool,
 }
 
 fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatusResponse {
@@ -301,9 +357,6 @@ fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatu
         lan_url,
         lan_pairing_url,
         gateway_mac: if lan_enabled { auth.gateway_mac } else { None },
-        vpn_enabled: auth.allowed_tailscale_user.is_some(),
-        tailscale_user: auth.allowed_tailscale_user,
-        tailscale_installed: crate::lan::is_tailscale_installed(),
     }
 }
 
@@ -425,78 +478,56 @@ pub async fn toggle_lan_ingress(
     Ok(Json(build_ingress_status(&app, ch)))
 }
 
-#[derive(Deserialize)]
-pub struct ToggleVpnRequest {
-    pub enabled: bool,
-    pub tailscale_user: Option<String>,
+pub async fn list_plugins(channel: Option<Extension<IngressChannel>>) -> Json<Vec<PluginSnapshot>> {
+    let ch = channel
+        .map(|Extension(c)| c)
+        .unwrap_or(IngressChannel::Loopback);
+    let can_manage = ch == IngressChannel::Loopback;
+    Json(crate::plugins::list_plugin_snapshots(can_manage).await)
 }
 
-pub async fn toggle_vpn_ingress(
+pub async fn start_plugin(
     channel: Option<Extension<IngressChannel>>,
     State(app): State<Arc<AppState>>,
-    Json(req): Json<ToggleVpnRequest>,
-) -> Result<Json<IngressStatusResponse>, ApiError> {
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<PluginSnapshot>, ApiError> {
     let ch = channel
         .map(|Extension(c)| c)
         .unwrap_or(IngressChannel::Loopback);
     if ch != IngressChannel::Loopback {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Network ingress settings can only be changed from the host/loopback UI",
+            "Plugins can only be started from the host/loopback UI",
         ));
     }
+    let id =
+        PluginId::new(raw_id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let snap = crate::plugins::run_plugin_action(&app.plugin_locks, &id, "start", true)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(snap))
+}
 
-    if !req.enabled {
-        if crate::lan::is_tailscale_installed() {
-            let _ = std::process::Command::new("tailscale")
-                .args(["serve", "reset"])
-                .status();
-        }
-        crate::lan::remove_vpn_env();
-        if let Ok(mut auth) = app.auth.write() {
-            auth.allowed_tailscale_user = None;
-        }
-        return Ok(Json(build_ingress_status(&app, ch)));
-    }
-
-    if !crate::lan::is_tailscale_installed() {
+pub async fn stop_plugin(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<PluginSnapshot>, ApiError> {
+    let ch = channel
+        .map(|Extension(c)| c)
+        .unwrap_or(IngressChannel::Loopback);
+    if ch != IngressChannel::Loopback {
         return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Tailscale CLI is not installed on this host. Install Tailscale first, then enable VPN here.",
+            StatusCode::FORBIDDEN,
+            "Plugins can only be stopped from the host/loopback UI",
         ));
     }
-    let user = req.tailscale_user.unwrap_or_default().trim().to_owned();
-    let valid_user = !user.is_empty()
-        && user.contains('@')
-        && user
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '+'));
-    if !valid_user {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Provide a valid Tailscale user email (e.g. you@example.com)",
-        ));
-    }
-
-    let target = format!("http://127.0.0.1:{}", app.loopback_port);
-    let status = std::process::Command::new("tailscale")
-        .args(["serve", "--bg", &target])
-        .status()
-        .map_err(|e| ApiError::internal(format!("failed to invoke tailscale serve: {e}")))?;
-    if !status.success() {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "tailscale serve exited with an error — check 'tailscale status'",
-        ));
-    }
-
-    crate::lan::write_vpn_env(&user)
-        .map_err(|e| ApiError::internal(format!("failed to persist vpn.env: {e}")))?;
-    if let Ok(mut auth) = app.auth.write() {
-        auth.allowed_tailscale_user = Some(user);
-    }
-
-    Ok(Json(build_ingress_status(&app, ch)))
+    let id =
+        PluginId::new(raw_id).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let snap = crate::plugins::run_plugin_action(&app.plugin_locks, &id, "stop", true)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(snap))
 }
 
 #[derive(Serialize)]
@@ -529,7 +560,6 @@ pub struct StateSnapshotResponse {
     pub git_sha: &'static str,
     pub lan_enabled: bool,
     pub lan_url: Option<String>,
-    pub vpn_enabled: bool,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
@@ -615,7 +645,6 @@ pub async fn get_state(
         git_sha: env!("COCKPIT_GIT_SHA"),
         lan_enabled,
         lan_url: if lan_enabled { auth.lan_url } else { None },
-        vpn_enabled: auth.allowed_tailscale_user.is_some(),
         workspaces,
         sessions,
         active_session,

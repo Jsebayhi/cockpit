@@ -57,8 +57,20 @@ def live_daemon() -> Generator[str, None, None]:
     env = os.environ.copy()
     env["XDG_STATE_HOME"] = str(tmp / "state")
     env["XDG_RUNTIME_DIR"] = str(tmp / "run")
+    env["XDG_CONFIG_HOME"] = str(tmp / "config")
     (tmp / "state").mkdir(parents=True)
     (tmp / "run").mkdir(parents=True)
+    systemd_dir = tmp / "config" / "systemd" / "user"
+    systemd_dir.mkdir(parents=True)
+    (systemd_dir / "cockpit-plugin-demo.service").write_text(
+        "[Unit]\n"
+        "Description=Demo remote ingress plugin\n"
+        "X-Cockpit-Label=Demo VPN\n"
+        "X-Cockpit-Slot=ingress\n\n"
+        "[Service]\n"
+        "ExecStart=/bin/true\n",
+        encoding="utf-8",
+    )
 
     proc = subprocess.Popen(
         [str(BINARY), "--port", str(TEST_PORT)],
@@ -628,23 +640,26 @@ def test_multi_client_independent_sessions_not_screen_mirroring(browser: Browser
     kitchen_ctx.close()
 
 
-def test_network_modal_independent_lan_and_vpn_controls(page: Page) -> None:
-    """Verify dedicated LAN and VPN header buttons with red/green status dots and independent popovers."""
+def test_network_modal_independent_lan_and_plugin_controls(page: Page) -> None:
+    """Verify dedicated LAN button + dynamically discovered ingress plugin pill and popovers."""
     expect(page.locator("#btn-lan-menu")).to_be_visible()
-    expect(page.locator("#btn-vpn-menu")).to_be_visible()
-    expect(page.locator("#lan-dot")).to_have_class(re.compile(r"\berr\b"))
-    expect(page.locator("#vpn-dot")).to_have_class(re.compile(r"\berr\b"))
+    expect(page.locator("#lan-dot")).to_have_class(re.compile(r"\boff\b"))
+
+    demo_btn = page.locator('#plugin-pills [data-plugin-btn="demo"]')
+    expect(demo_btn).to_be_visible()
+    expect(demo_btn).to_contain_text("Demo VPN")
 
     # Clicking LAN button opens LAN popover
     page.locator("#btn-lan-menu").click()
     expect(page.locator("#lan-popover")).to_be_visible()
-    expect(page.locator("#vpn-popover")).not_to_be_visible()
+    demo_pop = page.locator('[data-plugin-popover="demo"]')
+    expect(demo_pop).not_to_be_visible()
     expect(page.locator("#btn-toggle-lan")).to_be_visible()
     expect(page.locator("#net-lan-status")).to_have_text("Disabled")
 
-    # Clicking VPN button switches to VPN popover
-    page.locator("#btn-vpn-menu").click()
-    expect(page.locator("#vpn-popover")).to_be_visible()
+    # Clicking dynamic plugin pill switches to generic plugin popover
+    demo_btn.click()
+    expect(demo_pop).to_be_visible()
     expect(page.locator("#lan-popover")).not_to_be_visible()
-    expect(page.locator("#btn-toggle-vpn")).to_be_visible()
-    expect(page.locator("#net-vpn-status")).to_have_text("Disabled")
+    expect(demo_pop).to_contain_text("Demo VPN")
+    expect(demo_pop.locator("[data-plugin-action]")).to_be_visible()

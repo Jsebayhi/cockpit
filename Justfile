@@ -117,15 +117,12 @@ lan-disable:
 lan-info:
     ./scripts/lan-toggle.sh info
 
-# Independently enable/disable/inspect Tailscale VPN access (fail-closed Tailscale-User-Login)
-vpn-enable user:
-    ./scripts/vpn-toggle.sh enable {{user}}
+# Install or uninstall a first-party Cockpit plugin from ./plugins/<name>/
+plugin-install name:
+    ./plugins/{{name}}/install.sh
 
-vpn-disable:
-    ./scripts/vpn-toggle.sh disable
-
-vpn-info:
-    ./scripts/vpn-toggle.sh info
+plugin-uninstall name:
+    ./plugins/{{name}}/uninstall.sh
 
 # Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
 explore python="python3": release

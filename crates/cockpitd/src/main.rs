@@ -37,8 +37,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.save(&initial_state)?;
     }
 
-    let allowed_tailscale_user = std::env::var("COCKPIT_TAILSCALE_USER")
+    let allowed_tailscale_user = std::env::var("COCKPIT_REMOTE_ALLOWED_USER")
         .ok()
+        .or_else(|| std::env::var("COCKPIT_TAILSCALE_USER").ok())
         .filter(|s| !s.trim().is_empty());
 
     let lan_cfg = match LanConfig::from_env() {
@@ -91,7 +92,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let loopback_router =
         build_router(Arc::clone(&app_state)).layer(axum::Extension(IngressChannel::Loopback));
-    let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    #[cfg(unix)]
+    let remote_unix_handle = {
+        let remote_router = build_router(Arc::clone(&app_state))
+            .layer(axum::Extension(IngressChannel::RemoteProxy));
+        let unix_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            cockpitd::plugins::serve_remote_ingress_unix_socket(remote_router, unix_shutdown).await;
+        })
+    };
 
     let lan_handle = match (lan_cfg, lan_acceptor) {
         (Some(cfg), Some(acceptor)) => {
@@ -128,6 +139,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(handle) = lan_handle {
         let _ = handle.await;
+    }
+    #[cfg(unix)]
+    {
+        let _ = remote_unix_handle.await;
     }
 
     tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");

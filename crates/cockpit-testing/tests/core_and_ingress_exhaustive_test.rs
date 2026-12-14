@@ -5,8 +5,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use cockpit_core::{
-    ClientId, CockpitState, DomainError, NavigationContext, NavigationContextId, ProfileId,
-    SessionId, SessionProfile, SessionRegistry, Tab, TabId, TabKind, Workspace, WorkspaceId,
+    ClientId, CockpitState, DomainError, NavigationContext, NavigationContextId, PluginId,
+    PluginSlot, PluginSnapshot, PluginState, PluginStatusFile, ProfileId, SessionId,
+    SessionProfile, SessionRegistry, Tab, TabId, TabKind, Workspace, WorkspaceId,
     STATE_SCHEMA_VERSION,
 };
 use cockpit_ingress::{IngressError, IngressMode, MacAddress, PrivateLanIp, UnprivilegedPort};
@@ -665,6 +666,126 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     })
     .to_string();
     assert!(serde_json::from_str::<CockpitState>(&dangling_link_json).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::error::Error>> {
+    // Valid PluginId values
+    let ts = PluginId::new("tailscale")?;
+    assert_eq!(ts.as_str(), "tailscale");
+    assert_eq!(String::from(ts.clone()), "tailscale");
+    assert_eq!(ts.systemd_unit_name(), "cockpit-plugin-tailscale.service");
+
+    let max_len = "a".repeat(32);
+    assert_eq!(PluginId::new(&max_len)?.as_str(), max_len);
+    assert_eq!(PluginId::new("my-plugin-1")?.as_str(), "my-plugin-1");
+
+    // Invalid PluginId values are strictly rejected
+    for bad in [
+        "",
+        "-leading",
+        "UpperCase",
+        "bad.dot",
+        "bad/slash",
+        "..",
+        "foo@bar",
+        "has space",
+        &"a".repeat(33),
+    ] {
+        assert_eq!(
+            PluginId::new(bad),
+            Err(DomainError::InvalidPluginId(bad.to_owned())),
+            "expected InvalidPluginId for {bad:?}"
+        );
+    }
+
+    // PluginId serde roundtrip and deserialization validation
+    let json = serde_json::to_string(&ts)?;
+    assert_eq!(json, "\"tailscale\"");
+    assert_eq!(serde_json::from_str::<PluginId>(&json)?, ts);
+    assert!(serde_json::from_str::<PluginId>("\"../evil\"").is_err());
+
+    // PluginSlot & PluginState serde
+    assert_eq!(PluginSlot::default(), PluginSlot::Ingress);
+    assert_eq!(PluginState::default(), PluginState::Stopped);
+    for slot in [PluginSlot::Ingress, PluginSlot::Tool] {
+        let s = serde_json::to_string(&slot)?;
+        assert_eq!(serde_json::from_str::<PluginSlot>(&s)?, slot);
+    }
+    for st in [
+        PluginState::Stopped,
+        PluginState::Starting,
+        PluginState::NeedsAction,
+        PluginState::Active,
+        PluginState::Error,
+    ] {
+        let s = serde_json::to_string(&st)?;
+        assert_eq!(serde_json::from_str::<PluginState>(&s)?, st);
+    }
+
+    // PluginStatusFile::sanitized strips dangerous schemes and caps string lengths
+    let raw_xss = PluginStatusFile {
+        state: PluginState::NeedsAction,
+        summary: Some("x".repeat(200)),
+        url: Some("javascript:alert(1)".to_owned()),
+        url_label: Some("   ".to_owned()),
+    };
+    let clean_xss = raw_xss.sanitized();
+    assert_eq!(clean_xss.state, PluginState::NeedsAction);
+    assert_eq!(clean_xss.summary.as_deref().map(str::len), Some(160));
+    assert_eq!(clean_xss.url, None);
+    assert_eq!(clean_xss.url_label, None);
+
+    let raw_ok = PluginStatusFile {
+        state: PluginState::Active,
+        summary: Some("   ".to_owned()),
+        url: Some("https://example.ts.net/app".to_owned()),
+        url_label: Some("Open ".to_owned() + &"b".repeat(50)),
+    };
+    let clean_ok = raw_ok.sanitized();
+    assert_eq!(clean_ok.summary, None);
+    assert_eq!(clean_ok.url.as_deref(), Some("https://example.ts.net/app"));
+    assert_eq!(clean_ok.url_label.as_deref().map(str::len), Some(32));
+
+    let raw_http = PluginStatusFile {
+        state: PluginState::Active,
+        summary: Some("Local".to_owned()),
+        url: Some("http://100.64.0.1:8080".to_owned()),
+        url_label: Some("Open".to_owned()),
+    };
+    assert_eq!(
+        raw_http.sanitized().url.as_deref(),
+        Some("http://100.64.0.1:8080")
+    );
+    for bad_url in [
+        format!("https://example.ts.net/{}", "a".repeat(520)),
+        "https://example.ts.net/bad space".to_owned(),
+        "https://".to_owned(),
+    ] {
+        let bad_sf = PluginStatusFile {
+            state: PluginState::Active,
+            summary: None,
+            url: Some(bad_url),
+            url_label: None,
+        };
+        assert_eq!(bad_sf.sanitized().url, None);
+    }
+
+    // PluginSnapshot serde roundtrip
+    let snap = PluginSnapshot {
+        id: ts,
+        label: "Tailscale".to_owned(),
+        slot: PluginSlot::Ingress,
+        state: PluginState::Active,
+        summary: Some("Connected".to_owned()),
+        url: Some("https://box.ts.net".to_owned()),
+        url_label: Some("Open".to_owned()),
+        can_manage: true,
+    };
+    let snap_json = serde_json::to_string(&snap)?;
+    assert_eq!(serde_json::from_str::<PluginSnapshot>(&snap_json)?, snap);
 
     Ok(())
 }

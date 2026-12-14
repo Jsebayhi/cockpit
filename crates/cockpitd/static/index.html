@@ -103,6 +103,11 @@
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); display: inline-block; flex-shrink: 0; }
     .dot.ok { background: var(--green); }
     .dot.err { background: var(--red); }
+    .dot.off { background: var(--muted); }
+    .dot.warn { background: var(--amber); animation: pulse-dot 1.2s ease-in-out infinite; }
+    @keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .dot.ok { background: var(--green); }
+    .dot.err { background: var(--red); }
 
     /* Main 3-Panel Studio */
     main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
@@ -439,26 +444,7 @@
           </div>
         </div>
 
-        <div class="net-wrap">
-          <button id="btn-vpn-menu" class="net-btn" onclick="toggleIngressPopover('vpn')" title="Tailscale VPN Access">
-            <span id="vpn-dot" class="dot err"></span><span>VPN</span>
-          </button>
-          <div id="vpn-popover" class="net-popover">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong style="font-size:13px">🛡️ Tailscale VPN</strong>
-              <span id="net-vpn-status" class="ctx-badge">Disabled</span>
-            </div>
-            <div style="font-size:11.5px;color:var(--muted)">Connect from your phone or anywhere over Tailscale Serve.</div>
-            <div id="vpn-pop-error" style="color:var(--red);font-size:11.5px;display:none"></div>
-            <div class="field">
-              <label>Allowed Tailscale User Email</label>
-              <input id="net-vpn-user" placeholder="e.g. you@example.com" />
-              <div id="net-vpn-hint" style="font-size:11px;color:var(--muted)"></div>
-            </div>
-            <div id="vpn-readonly-note" style="display:none;font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>
-            <button id="btn-toggle-vpn" class="primary" onclick="toggleVpnFromUi()">Enable VPN</button>
-          </div>
-        </div>
+        <div id="plugin-pills" style="display:inline-flex;align-items:center;gap:6px"></div>
 
         <button id="btn-profiles-modal" onclick="openProfilesModal()" title="Manage Session Profiles">⚙️ Profiles</button>
         <button id="btn-new-session" class="primary" onclick="openSessionWizard()">+ New Session</button>
@@ -1104,9 +1090,8 @@
           vEl.title = appState.git_sha ? `Cockpit v${appState.version} (${appState.git_sha})` : `Cockpit v${appState.version}`;
         }
         const lanDot = document.getElementById("lan-dot");
-        if (lanDot) lanDot.className = "dot " + (appState.lan_enabled ? "ok" : "err");
-        const vpnDot = document.getElementById("vpn-dot");
-        if (vpnDot) vpnDot.className = "dot " + (appState.vpn_enabled ? "ok" : "err");
+        if (lanDot) lanDot.className = "dot " + (appState.lan_enabled ? "ok" : "off");
+        refreshPlugins().catch(() => {});
         const activeSess = getActiveSession();
         const sessionChanged = lastRenderedSessionId !== (activeSess ? activeSess.id : null);
         lastRenderedSessionId = activeSess ? activeSess.id : null;
@@ -1336,7 +1321,7 @@
       }
       if (!ev.target.closest(".net-wrap")) {
         document.getElementById("lan-popover").classList.remove("open");
-        document.getElementById("vpn-popover").classList.remove("open");
+        closeAllPluginPopovers();
       }
     });
 
@@ -2281,39 +2266,40 @@
       return env;
     }
 
-    // --- Independent LAN & VPN Header Buttons + Popovers ---
+    // --- Home LAN Popover + Generic Plugin Slot Pills ---
     let lastIngressStatus = null;
+    let discoveredPlugins = [];
+    let openPluginPopoverId = null;
+    let pluginPollTimer = null;
+
+    function closeAllPluginPopovers() {
+      openPluginPopoverId = null;
+      if (pluginPollTimer) { clearInterval(pluginPollTimer); pluginPollTimer = null; }
+      document.querySelectorAll(".plugin-popover").forEach((el) => el.classList.remove("open"));
+    }
 
     async function toggleIngressPopover(kind) {
-      const targetId = kind === "lan" ? "lan-popover" : "vpn-popover";
-      const otherId = kind === "lan" ? "vpn-popover" : "lan-popover";
-      document.getElementById(otherId).classList.remove("open");
-      const pop = document.getElementById(targetId);
+      if (kind !== "lan") return;
+      closeAllPluginPopovers();
+      const pop = document.getElementById("lan-popover");
       if (pop.classList.contains("open")) {
         pop.classList.remove("open");
         return;
       }
       document.getElementById("lan-pop-error").style.display = "none";
-      document.getElementById("vpn-pop-error").style.display = "none";
       pop.classList.add("open");
       try {
         lastIngressStatus = await api("/api/v1/ingress");
-        renderIngressPopovers(lastIngressStatus);
+        renderLanPopover(lastIngressStatus);
       } catch (e) {
-        showPopError(kind, e.message);
+        const el = document.getElementById("lan-pop-error");
+        el.textContent = e.message;
+        el.style.display = "block";
       }
     }
 
-    function showPopError(kind, msg) {
-      const el = document.getElementById(kind === "lan" ? "lan-pop-error" : "vpn-pop-error");
-      el.textContent = msg;
-      el.style.display = "block";
-    }
-
-    function renderIngressPopovers(st) {
-      document.getElementById("lan-dot").className = "dot " + (st.lan_enabled ? "ok" : "err");
-      document.getElementById("vpn-dot").className = "dot " + (st.vpn_enabled ? "ok" : "err");
-
+    function renderLanPopover(st) {
+      document.getElementById("lan-dot").className = "dot " + (st.lan_enabled ? "ok" : "off");
       const lanStatus = document.getElementById("net-lan-status");
       const lanBtn = document.getElementById("btn-toggle-lan");
       const lanDetails = document.getElementById("net-lan-details");
@@ -2337,25 +2323,7 @@
       } else {
         lanDetails.style.display = "none";
       }
-
-      const vpnStatus = document.getElementById("net-vpn-status");
-      const vpnBtn = document.getElementById("btn-toggle-vpn");
-      const vpnInput = document.getElementById("net-vpn-user");
-      const vpnHint = document.getElementById("net-vpn-hint");
-      vpnStatus.textContent = st.vpn_enabled ? "Active" : "Disabled";
-      vpnStatus.style.color = st.vpn_enabled ? "var(--green)" : "var(--muted)";
-      vpnBtn.textContent = st.vpn_enabled ? "Disable VPN" : "Enable VPN";
-      vpnBtn.className = st.vpn_enabled ? "danger" : "primary";
-      vpnBtn.disabled = !st.can_manage || (!st.vpn_enabled && !st.tailscale_installed);
-      if (st.tailscale_user) vpnInput.value = st.tailscale_user;
-      vpnInput.disabled = !st.can_manage || st.vpn_enabled;
-      vpnHint.textContent = st.tailscale_installed
-        ? "Tailscale CLI detected on this host."
-        : "⚠️ Tailscale is not installed on this host yet. Install Tailscale and run 'tailscale up' first.";
-      vpnHint.style.color = st.tailscale_installed ? "var(--muted)" : "var(--amber)";
-
       document.getElementById("lan-readonly-note").style.display = st.can_manage ? "none" : "block";
-      document.getElementById("vpn-readonly-note").style.display = st.can_manage ? "none" : "block";
     }
 
     async function toggleLanFromUi() {
@@ -2367,31 +2335,12 @@
           method: "POST",
           body: JSON.stringify({ enabled: next }),
         });
-        renderIngressPopovers(lastIngressStatus);
+        renderLanPopover(lastIngressStatus);
         await refreshState();
       } catch (e) {
-        showPopError("lan", e.message);
-      }
-    }
-
-    async function toggleVpnFromUi() {
-      if (!lastIngressStatus) return;
-      document.getElementById("vpn-pop-error").style.display = "none";
-      const next = !lastIngressStatus.vpn_enabled;
-      const tailscale_user = document.getElementById("net-vpn-user").value.trim();
-      if (next && !tailscale_user) {
-        showPopError("vpn", "Enter your Tailscale user email first.");
-        return;
-      }
-      try {
-        lastIngressStatus = await api("/api/v1/ingress/vpn", {
-          method: "POST",
-          body: JSON.stringify({ enabled: next, tailscale_user: next ? tailscale_user : null }),
-        });
-        renderIngressPopovers(lastIngressStatus);
-        await refreshState();
-      } catch (e) {
-        showPopError("vpn", e.message);
+        const el = document.getElementById("lan-pop-error");
+        el.textContent = e.message;
+        el.style.display = "block";
       }
     }
 
@@ -2402,6 +2351,126 @@
       const btn = document.getElementById("btn-copy-lan-pair");
       btn.textContent = "✅ Copied";
       setTimeout(() => { btn.textContent = "📋 Copy"; }, 1500);
+    }
+
+    function pluginDotClass(state) {
+      if (state === "active") return "ok";
+      if (state === "starting" || state === "needs_action") return "warn";
+      if (state === "error") return "err";
+      return "off";
+    }
+
+    function pluginStateLabel(state) {
+      const map = { active: "Active", starting: "Starting…", needs_action: "Action Required", error: "Error", stopped: "Stopped" };
+      return map[state] || "Stopped";
+    }
+
+    async function refreshPlugins() {
+      discoveredPlugins = await api("/api/v1/plugins");
+      renderPluginPills();
+    }
+
+    function renderPluginPills() {
+      const container = document.getElementById("plugin-pills");
+      if (!container) return;
+      container.innerHTML = "";
+      for (const p of discoveredPlugins) {
+        if (p.slot !== "ingress") continue;
+        const wrap = document.createElement("div");
+        wrap.className = "net-wrap";
+        const isOpen = openPluginPopoverId === p.id;
+        const isRunning = p.state === "active" || p.state === "starting" || p.state === "needs_action";
+
+        const btn = document.createElement("button");
+        btn.className = "net-btn";
+        btn.dataset.pluginBtn = p.id;
+        btn.innerHTML = `<span class="dot ${pluginDotClass(p.state)}"></span><span>${escapeHtml(p.label)}</span>`;
+        btn.onclick = async () => {
+          document.getElementById("lan-popover").classList.remove("open");
+          if (openPluginPopoverId === p.id) {
+            closeAllPluginPopovers();
+            return;
+          }
+          openPluginPopoverId = p.id;
+          await refreshPlugins();
+          if (openPluginPopoverId !== p.id) return;
+          if (pluginPollTimer) clearInterval(pluginPollTimer);
+          pluginPollTimer = setInterval(() => {
+            if (!openPluginPopoverId) {
+              clearInterval(pluginPollTimer);
+              pluginPollTimer = null;
+              return;
+            }
+            const cur = discoveredPlugins.find((x) => x.id === openPluginPopoverId);
+            if (cur && (cur.state === "starting" || cur.state === "needs_action")) {
+              refreshPlugins().catch(() => {});
+            }
+          }, 2000);
+        };
+        wrap.appendChild(btn);
+
+        const pop = document.createElement("div");
+        pop.className = "net-popover plugin-popover" + (isOpen ? " open" : "");
+        pop.dataset.pluginPopover = p.id;
+
+        let safeUrl = null;
+        if (p.url) {
+          try {
+            const parsed = new URL(p.url);
+            if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+              safeUrl = parsed.href;
+            }
+          } catch (_) {}
+        }
+        const urlSection = safeUrl
+          ? `<div style="display:flex;gap:6px;align-items:center;padding-top:6px;border-top:1px solid var(--border)">
+               <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-size:12px">${escapeHtml(p.url_label || safeUrl)} ↗</a>
+               <button type="button" class="xs-btn" data-copy-url="${escapeHtml(safeUrl)}">📋 Copy</button>
+             </div>`
+          : "";
+        const roNote = p.can_manage
+          ? ""
+          : `<div style="font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>`;
+
+        pop.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="font-size:13px">${escapeHtml(p.label)}</strong>
+            <span class="ctx-badge">${escapeHtml(pluginStateLabel(p.state))}</span>
+          </div>
+          ${p.summary ? `<div style="font-size:11.5px;color:var(--muted)">${escapeHtml(p.summary)}</div>` : ""}
+          ${urlSection}
+          <div class="plugin-err" style="color:var(--red);font-size:11.5px;display:none"></div>
+          ${roNote}
+          <button type="button" class="${isRunning ? "danger" : "primary"}" data-plugin-action="${isRunning ? "stop" : "start"}" ${p.can_manage ? "" : "disabled"}>
+            ${isRunning ? `Stop ${escapeHtml(p.label)}` : `Start ${escapeHtml(p.label)}`}
+          </button>`;
+
+        const copyBtn = pop.querySelector("[data-copy-url]");
+        if (copyBtn) {
+          copyBtn.onclick = async () => {
+            await navigator.clipboard.writeText(copyBtn.dataset.copyUrl).catch(() => {});
+            copyBtn.textContent = "✅ Copied";
+            setTimeout(() => { copyBtn.textContent = "📋 Copy"; }, 1500);
+          };
+        }
+        const actBtn = pop.querySelector("[data-plugin-action]");
+        actBtn.onclick = async () => {
+          const action = actBtn.dataset.pluginAction;
+          const errEl = pop.querySelector(".plugin-err");
+          errEl.style.display = "none";
+          actBtn.disabled = true;
+          try {
+            await api(`/api/v1/plugins/${encodeURIComponent(p.id)}/${action}`, { method: "POST" });
+            await refreshPlugins();
+          } catch (e) {
+            errEl.textContent = e.message;
+            errEl.style.display = "block";
+            actBtn.disabled = false;
+          }
+        };
+        wrap.appendChild(pop);
+        container.appendChild(wrap);
+      }
     }
 
     // --- Manage Profiles Modal (Full CRUD) ---

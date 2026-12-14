@@ -8,13 +8,17 @@ use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
 use cockpit_session::{AtomicStateStore, SessionRuntime};
 use tokio::sync::watch;
 
-/// Unspoofable listener-level ingress channel attached via Axum `Extension` per TCP/TLS listener.
+use crate::plugins::PluginLocks;
+
+/// Unspoofable listener-level ingress channel attached via Axum `Extension` per listener.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IngressChannel {
-    /// Arrived on the loopback `127.0.0.1` listener (local browser or `tailscale serve`).
+    /// Arrived on the loopback `127.0.0.1` listener (local host browser).
     Loopback,
     /// Arrived on the Home LAN HTTPS listener (`<private-lan-ip>:<lan-port>`).
     HomeLan,
+    /// Arrived on the dedicated `remote-ingress.sock` Unix socket (external tunnel/proxy).
+    RemoteProxy,
 }
 
 /// Independent authentication & ingress configuration for VPN (Tailscale) and Home LAN HTTPS.
@@ -41,7 +45,9 @@ pub struct AppState {
     pub lan_active: Arc<AtomicBool>,
     /// Cancellation sender for the currently running Home LAN HTTPS listener (if any).
     pub lan_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
-    /// Loopback port (used when configuring `tailscale serve`).
+    /// Per-plugin single-flight lock registry.
+    pub plugin_locks: PluginLocks,
+    /// Loopback port.
     pub loopback_port: u16,
 }
 
@@ -60,6 +66,7 @@ impl AppState {
             auth: RwLock::new(auth),
             lan_active: Arc::new(AtomicBool::new(false)),
             lan_shutdown_tx: Mutex::new(None),
+            plugin_locks: PluginLocks::default(),
             loopback_port: 7000,
         }
     }
