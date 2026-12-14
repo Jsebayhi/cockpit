@@ -7,7 +7,10 @@ publish.workspace = true
 
 [dependencies]
 cockpit-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

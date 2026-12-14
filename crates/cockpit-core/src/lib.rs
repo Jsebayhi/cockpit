@@ -51,6 +51,12 @@ impl SessionId {
     pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
+
+    /// Deterministic tmux session name safe for private-socket targeting.
+    #[must_use]
+    pub fn tmux_name(self) -> String {
+        format!("cockpit-{}", self.0.simple())
+    }
 }
 
 impl Default for SessionId {
@@ -121,6 +127,93 @@ pub enum DomainError {
 
     #[error("session {session:?} already exists in registry")]
     DuplicateSessionId { session: SessionId },
+
+    #[error("active session {session:?} does not exist in registry")]
+    DanglingActiveSession { session: SessionId },
+
+    #[error("workspace name must not be empty")]
+    EmptyWorkspaceName,
+
+    #[error("workspace root path '{0}' must be non-empty and absolute")]
+    InvalidWorkspacePath(String),
+
+    #[error("workspace {workspace:?} was not found")]
+    WorkspaceNotFound { workspace: WorkspaceId },
+
+    #[error("workspace {workspace:?} already exists")]
+    DuplicateWorkspaceId { workspace: WorkspaceId },
+
+    #[error("session name must not be empty")]
+    EmptySessionName,
+
+    #[error("unsupported state schema version {0}")]
+    UnsupportedSchemaVersion(u32),
+}
+
+#[derive(Deserialize)]
+struct RawWorkspace {
+    id: WorkspaceId,
+    name: String,
+    root_path: String,
+}
+
+/// Registered workspace folder containing projects and agent sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawWorkspace")]
+pub struct Workspace {
+    id: WorkspaceId,
+    name: String,
+    root_path: String,
+}
+
+impl TryFrom<RawWorkspace> for Workspace {
+    type Error = DomainError;
+
+    fn try_from(raw: RawWorkspace) -> Result<Self, Self::Error> {
+        Self::with_id(raw.id, raw.name, raw.root_path)
+    }
+}
+
+impl Workspace {
+    pub fn new(name: impl Into<String>, root_path: impl Into<String>) -> Result<Self, DomainError> {
+        Self::with_id(WorkspaceId::new(), name, root_path)
+    }
+
+    pub fn with_id(
+        id: WorkspaceId,
+        name: impl Into<String>,
+        root_path: impl Into<String>,
+    ) -> Result<Self, DomainError> {
+        let name = name.into();
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(DomainError::EmptyWorkspaceName);
+        }
+        let root_path = root_path.into();
+        if root_path.is_empty() || !root_path.starts_with('/') {
+            return Err(DomainError::InvalidWorkspacePath(root_path));
+        }
+        Ok(Self {
+            id,
+            name: trimmed_name.to_owned(),
+            root_path,
+        })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> WorkspaceId {
+        self.id
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn root_path(&self) -> &str {
+        &self.root_path
+    }
 }
 
 /// Head-Chef supervision state for an Execution Session.
@@ -132,6 +225,17 @@ pub enum AttentionState {
     ReadyForReview,
     Idle,
     Errored,
+}
+
+/// Persisted metadata for an Execution Session (decoupled from daemon PID).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMetadata {
+    pub id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub name: String,
+    pub command: String,
+    pub tmux_target: String,
+    pub attention: AttentionState,
 }
 
 /// Unified tab kinds hosted inside a session-bound Navigation Context.
@@ -275,11 +379,34 @@ impl NavigationContext {
     }
 }
 
+#[derive(Deserialize)]
+struct RawSessionRegistry {
+    contexts: HashMap<SessionId, NavigationContext>,
+    active_session: Option<SessionId>,
+}
+
 /// Pure binding of Execution Sessions to their dedicated Navigation Contexts.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawSessionRegistry")]
 pub struct SessionRegistry {
     contexts: HashMap<SessionId, NavigationContext>,
     active_session: Option<SessionId>,
+}
+
+impl TryFrom<RawSessionRegistry> for SessionRegistry {
+    type Error = DomainError;
+
+    fn try_from(raw: RawSessionRegistry) -> Result<Self, Self::Error> {
+        if let Some(active) = raw.active_session {
+            if !raw.contexts.contains_key(&active) {
+                return Err(DomainError::DanglingActiveSession { session: active });
+            }
+        }
+        Ok(Self {
+            contexts: raw.contexts,
+            active_session: raw.active_session,
+        })
+    }
 }
 
 impl SessionRegistry {
@@ -304,6 +431,19 @@ impl SessionRegistry {
         self.contexts.insert(session_id, context);
         self.active_session = Some(session_id);
         Ok(context_id)
+    }
+
+    /// Removes a session's Navigation Context and updates `active_session` safely.
+    pub fn unbind_session(&mut self, session_id: SessionId) -> Result<(), DomainError> {
+        if self.contexts.remove(&session_id).is_none() {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        }
+        if self.active_session == Some(session_id) {
+            self.active_session = self.contexts.keys().next().copied();
+        }
+        Ok(())
     }
 
     /// Switches focus to `session_id`, returning its preserved Navigation Context.
@@ -334,6 +474,11 @@ impl SessionRegistry {
         self.active_session.and_then(|id| self.contexts.get(&id))
     }
 
+    #[must_use]
+    pub fn context(&self, session_id: SessionId) -> Option<&NavigationContext> {
+        self.contexts.get(&session_id)
+    }
+
     pub fn context_mut(
         &mut self,
         session_id: SessionId,
@@ -343,6 +488,182 @@ impl SessionRegistry {
             .ok_or(DomainError::SessionNotFound {
                 session: session_id,
             })
+    }
+}
+
+/// Current schema version for persisted `CockpitState`.
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+struct RawCockpitState {
+    version: u32,
+    workspaces: Vec<Workspace>,
+    sessions: Vec<SessionMetadata>,
+    registry: SessionRegistry,
+}
+
+/// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawCockpitState")]
+pub struct CockpitState {
+    version: u32,
+    workspaces: Vec<Workspace>,
+    sessions: Vec<SessionMetadata>,
+    registry: SessionRegistry,
+}
+
+impl Default for CockpitState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TryFrom<RawCockpitState> for CockpitState {
+    type Error = DomainError;
+
+    fn try_from(raw: RawCockpitState) -> Result<Self, Self::Error> {
+        if raw.version != STATE_SCHEMA_VERSION {
+            return Err(DomainError::UnsupportedSchemaVersion(raw.version));
+        }
+        let mut seen_ws = HashSet::with_capacity(raw.workspaces.len());
+        for ws in &raw.workspaces {
+            if !seen_ws.insert(ws.id()) {
+                return Err(DomainError::DuplicateWorkspaceId { workspace: ws.id() });
+            }
+        }
+        let mut seen_sessions = HashSet::with_capacity(raw.sessions.len());
+        for session in &raw.sessions {
+            if !seen_sessions.insert(session.id) {
+                return Err(DomainError::DuplicateSessionId {
+                    session: session.id,
+                });
+            }
+            if !seen_ws.contains(&session.workspace_id) {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: session.workspace_id,
+                });
+            }
+        }
+        Ok(Self {
+            version: raw.version,
+            workspaces: raw.workspaces,
+            sessions: raw.sessions,
+            registry: raw.registry,
+        })
+    }
+}
+
+impl CockpitState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            version: STATE_SCHEMA_VERSION,
+            workspaces: Vec::new(),
+            sessions: Vec::new(),
+            registry: SessionRegistry::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn version(&self) -> u32 {
+        self.version
+    }
+
+    #[must_use]
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
+    #[must_use]
+    pub fn sessions(&self) -> &[SessionMetadata] {
+        &self.sessions
+    }
+
+    #[must_use]
+    pub const fn registry(&self) -> &SessionRegistry {
+        &self.registry
+    }
+
+    pub fn registry_mut(&mut self) -> &mut SessionRegistry {
+        &mut self.registry
+    }
+
+    pub fn add_workspace(&mut self, workspace: Workspace) -> Result<(), DomainError> {
+        if self.workspaces.iter().any(|w| w.id() == workspace.id()) {
+            return Err(DomainError::DuplicateWorkspaceId {
+                workspace: workspace.id(),
+            });
+        }
+        self.workspaces.push(workspace);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn find_workspace(&self, workspace_id: WorkspaceId) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| w.id() == workspace_id)
+    }
+
+    pub fn register_session(
+        &mut self,
+        session_id: SessionId,
+        workspace_id: WorkspaceId,
+        name: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Result<NavigationContextId, DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        if self.sessions.iter().any(|s| s.id == session_id) {
+            return Err(DomainError::DuplicateSessionId {
+                session: session_id,
+            });
+        }
+        let nav_id = self.registry.bind_session(session_id, workspace_id)?;
+        self.sessions.push(SessionMetadata {
+            id: session_id,
+            workspace_id,
+            name: trimmed.to_owned(),
+            command: command.into(),
+            tmux_target: session_id.tmux_name(),
+            attention: AttentionState::Idle,
+        });
+        Ok(nav_id)
+    }
+
+    pub fn rename_session(
+        &mut self,
+        session_id: SessionId,
+        new_name: impl Into<String>,
+    ) -> Result<(), DomainError> {
+        let new_name = new_name.into();
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.name = trimmed.to_owned();
+        Ok(())
+    }
+
+    pub fn remove_session(&mut self, session_id: SessionId) -> Result<(), DomainError> {
+        let Some(pos) = self.sessions.iter().position(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        self.sessions.remove(pos);
+        self.registry.unbind_session(session_id)
     }
 }
 

@@ -1,0 +1,346 @@
+//! Private-socket `tmux` session runtime (`$XDG_RUNTIME_DIR/cockpit/tmux.sock`).
+//!
+//! Decouples user shell and AI CLI agent (`agy`, `gemini`) lifecycles from `cockpitd`
+//! so daemon restarts and hot-redeploys never send `SIGHUP` to running sessions.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use cockpit_core::{SessionId, ViewportGeometry};
+
+use crate::{LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError};
+
+const MIN_TMUX_MAJOR: u32 = 3;
+const MIN_TMUX_MINOR: u32 = 2;
+
+/// Production `SessionRuntime` backed by Cockpit's isolated private `tmux` server.
+#[derive(Debug, Clone)]
+pub struct TmuxSessionRuntime {
+    socket_path: PathBuf,
+}
+
+impl TmuxSessionRuntime {
+    /// Creates a runtime bound strictly to `socket_path` after asserting `tmux >= 3.2`.
+    pub fn new(socket_path: PathBuf) -> Result<Self, SessionRuntimeError> {
+        verify_tmux_version()?;
+        if let Some(parent) = socket_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                SessionRuntimeError::Backend(format!(
+                    "failed to create tmux socket directory '{}': {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+        Ok(Self { socket_path })
+    }
+
+    /// Resolves `$XDG_RUNTIME_DIR/cockpit/tmux.sock` per pure XDG compliance.
+    pub fn from_xdg_runtime_dir() -> Result<Self, SessionRuntimeError> {
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .ok_or(SessionRuntimeError::MissingXdgEnv("XDG_RUNTIME_DIR"))?;
+        let socket_path = PathBuf::from(runtime_dir).join("cockpit").join("tmux.sock");
+        Self::new(socket_path)
+    }
+
+    #[must_use]
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Terminates the isolated private `tmux` server (intended for hermetic test cleanup).
+    pub fn kill_server(&self) -> Result<(), SessionRuntimeError> {
+        let output = self.base_cmd().arg("kill-server").output().map_err(|err| {
+            SessionRuntimeError::Backend(format!("failed to execute tmux kill-server: {err}"))
+        })?;
+        if output.status.success() || is_no_server_running(&output.stderr) {
+            return Ok(());
+        }
+        Err(SessionRuntimeError::Backend(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ))
+    }
+
+    fn base_cmd(&self) -> Command {
+        let mut cmd = Command::new("tmux");
+        cmd.arg("-S")
+            .arg(&self.socket_path)
+            .arg("-f")
+            .arg("/dev/null");
+        // Scrub any COCKPIT_* secrets from daemon environment before invoking tmux.
+        for (key, _) in std::env::vars_os() {
+            if let Some(k) = key.to_str() {
+                if k.starts_with("COCKPIT_") {
+                    cmd.env_remove(&key);
+                }
+            }
+        }
+        cmd
+    }
+
+    fn apply_server_options(&self) -> Result<(), SessionRuntimeError> {
+        let options: &[(&str, &str)] = &[
+            ("prefix", "None"),
+            ("status", "off"),
+            ("mouse", "on"),
+            ("extended-keys", "on"),
+            ("allow-passthrough", "on"),
+            ("default-terminal", "tmux-256color"),
+            ("history-limit", "50000"),
+        ];
+        for &(opt, val) in options {
+            let output = self
+                .base_cmd()
+                .args(["set-option", "-g", opt, val])
+                .output()
+                .map_err(|err| {
+                    SessionRuntimeError::Backend(format!("tmux set-option {opt} failed: {err}"))
+                })?;
+            if !output.status.success() {
+                return Err(SessionRuntimeError::Backend(format!(
+                    "tmux set-option {opt} {val} failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SessionRuntime for TmuxSessionRuntime {
+    fn launch_session(&mut self, config: SessionLaunchConfig) -> Result<(), SessionRuntimeError> {
+        if !config.workspace_dir.is_dir() {
+            return Err(SessionRuntimeError::InvalidWorkspaceDir(
+                config.workspace_dir.display().to_string(),
+            ));
+        }
+
+        let target = config.session_id.tmux_name();
+        let cols = config.geometry.cols().to_string();
+        let rows = config.geometry.rows().to_string();
+
+        let mut cmd = self.base_cmd();
+        cmd.args(["new-session", "-d", "-s", &target, "-x", &cols, "-y", &rows])
+            .arg("-c")
+            .arg(&config.workspace_dir)
+            .arg("-e")
+            .arg(format!("COCKPIT_SESSION_ID={}", config.session_id.0))
+            .arg("-e")
+            .arg("TERM=xterm-256color");
+
+        for arg in &config.command {
+            cmd.arg(arg);
+        }
+
+        let output = cmd.output().map_err(|err| {
+            SessionRuntimeError::Backend(format!("failed to execute tmux new-session: {err}"))
+        })?;
+        if !output.status.success() {
+            return Err(SessionRuntimeError::Backend(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+
+        self.apply_server_options()
+    }
+
+    fn resize_session(
+        &mut self,
+        session_id: SessionId,
+        geometry: ViewportGeometry,
+    ) -> Result<(), SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let cols = geometry.cols().to_string();
+        let rows = geometry.rows().to_string();
+
+        let output = self
+            .base_cmd()
+            .args(["resize-window", "-t", &target, "-x", &cols, "-y", &rows])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux resize-window: {err}"))
+            })?;
+
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_session_missing(&stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+
+    fn send_literal(
+        &mut self,
+        session_id: SessionId,
+        text: &str,
+    ) -> Result<(), SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let output = self
+            .base_cmd()
+            .args(["send-keys", "-t", &target, "-l", "--", text])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux send-keys: {err}"))
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_session_missing(&stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+
+    fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let output = self
+            .base_cmd()
+            .args(["send-keys", "-t", &target, key])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux send-keys: {err}"))
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_session_missing(&stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+
+    fn capture_pane(
+        &self,
+        session_id: SessionId,
+        scrollback_lines: u32,
+    ) -> Result<String, SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let start = format!("-{scrollback_lines}");
+        let output = self
+            .base_cmd()
+            .args(["capture-pane", "-t", &target, "-p", "-e", "-S", &start])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux capture-pane: {err}"))
+            })?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_session_missing(&stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+
+    fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError> {
+        let output = self
+            .base_cmd()
+            .args([
+                "list-sessions",
+                "-F",
+                "#{session_name}|#{pane_pid}|#{session_attached}",
+            ])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux list-sessions: {err}"))
+            })?;
+
+        if !output.status.success() {
+            if is_no_server_running(&output.stderr) {
+                return Ok(Vec::new());
+            }
+            return Err(SessionRuntimeError::Backend(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut sessions = Vec::new();
+        for line in stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut parts = trimmed.split('|');
+            let Some(name) = parts.next() else {
+                continue;
+            };
+            let pane_pid = parts.next().and_then(|raw| raw.parse::<u32>().ok());
+            let attached_clients = parts
+                .next()
+                .and_then(|raw| raw.parse::<u32>().ok())
+                .unwrap_or(0);
+            sessions.push(LiveSessionInfo {
+                tmux_name: name.to_owned(),
+                pane_pid,
+                attached_clients,
+            });
+        }
+        Ok(sessions)
+    }
+
+    fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let output = self
+            .base_cmd()
+            .args(["kill-session", "-t", &target])
+            .output()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux kill-session: {err}"))
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_session_missing(&stderr) || is_no_server_running(&output.stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+}
+
+fn verify_tmux_version() -> Result<(), SessionRuntimeError> {
+    let output = Command::new("tmux").arg("-V").output().map_err(|err| {
+        SessionRuntimeError::Backend(format!("tmux binary not found or not executable: {err}"))
+    })?;
+    if !output.status.success() {
+        return Err(SessionRuntimeError::Backend(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let Some((major, minor)) = parse_tmux_version(&raw) else {
+        return Err(SessionRuntimeError::UnsupportedTmuxVersion { found: raw });
+    };
+    if major < MIN_TMUX_MAJOR || (major == MIN_TMUX_MAJOR && minor < MIN_TMUX_MINOR) {
+        return Err(SessionRuntimeError::UnsupportedTmuxVersion { found: raw });
+    }
+    Ok(())
+}
+
+fn parse_tmux_version(raw: &str) -> Option<(u32, u32)> {
+    let version_part = raw.strip_prefix("tmux ")?.trim();
+    let mut segments = version_part.split('.');
+    let major_str = segments.next()?;
+    let minor_raw = segments.next()?;
+    let minor_digits: String = minor_raw.chars().take_while(char::is_ascii_digit).collect();
+    let major = major_str.parse::<u32>().ok()?;
+    let minor = minor_digits.parse::<u32>().ok()?;
+    Some((major, minor))
+}
+
+fn is_no_server_running(stderr: &[u8]) -> bool {
+    let msg = String::from_utf8_lossy(stderr);
+    msg.contains("no server running") || msg.contains("No such file or directory")
+}
+
+fn is_session_missing(stderr: &str) -> bool {
+    stderr.contains("can't find session")
+        || stderr.contains("session not found")
+        || stderr.contains("no server running")
+}

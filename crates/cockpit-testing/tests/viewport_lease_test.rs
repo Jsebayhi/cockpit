@@ -1,12 +1,14 @@
 //! Behavioral and boundary verification tests for ViewportLease, NavigationContext,
 //! SessionRegistry, IngressMode security invariants, and MockSessionRuntime.
 
+use std::path::PathBuf;
+
 use cockpit_core::{
     BrowsingContextId, ClientId, DomainError, NavigationContext, SessionId, SessionRegistry, Tab,
     TabId, TabKind, ViewportGeometry, ViewportLease, WorkspaceId,
 };
 use cockpit_ingress::{IngressError, IngressMode};
-use cockpit_session::SessionRuntime;
+use cockpit_session::{SessionLaunchConfig, SessionRuntime};
 use cockpit_testing::MockSessionRuntime;
 
 #[test]
@@ -45,7 +47,13 @@ fn viewport_lease_enforces_single_writer_and_coordinates_with_runtime(
     let mobile_geom = ViewportGeometry::new(42, 28)?;
 
     let mut runtime = MockSessionRuntime::new();
-    let session_id = runtime.create_session(WorkspaceId::new(), desktop_geom)?;
+    let session_id = SessionId::new();
+    runtime.launch_session(SessionLaunchConfig {
+        session_id,
+        workspace_dir: PathBuf::from("/tmp"),
+        command: vec!["agy".to_owned()],
+        geometry: desktop_geom,
+    })?;
     let mut lease = ViewportLease::new(desktop_geom);
 
     // Resize denied when nobody holds the lease.

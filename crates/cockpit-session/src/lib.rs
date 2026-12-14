@@ -1,13 +1,47 @@
-//! Private-socket tmux session runtime abstraction for Cockpit.
+//! Restart-proof session runtime (`tmux` private socket) and atomic XDG state persistence.
 
-use cockpit_core::{SessionId, ViewportGeometry, WorkspaceId};
+pub mod state_store;
+pub mod tmux;
+
+use std::path::PathBuf;
+
+use cockpit_core::{SessionId, ViewportGeometry};
 use thiserror::Error;
+
+pub use state_store::{AtomicStateStore, StateStoreError};
+pub use tmux::TmuxSessionRuntime;
+
+/// Parameters for launching a detached execution session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLaunchConfig {
+    pub session_id: SessionId,
+    pub workspace_dir: PathBuf,
+    pub command: Vec<String>,
+    pub geometry: ViewportGeometry,
+}
+
+/// Live session telemetry reported by the backing runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSessionInfo {
+    pub tmux_name: String,
+    pub pane_pid: Option<u32>,
+    pub attached_clients: u32,
+}
 
 /// Errors returned by a session runtime implementation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SessionRuntimeError {
     #[error("session {0:?} not found")]
     NotFound(SessionId),
+
+    #[error("unsupported tmux version '{found}' (requires tmux >= 3.2)")]
+    UnsupportedTmuxVersion { found: String },
+
+    #[error("missing required XDG environment variable: {0}")]
+    MissingXdgEnv(&'static str),
+
+    #[error("invalid workspace directory '{0}'")]
+    InvalidWorkspaceDir(String),
 
     #[error("session runtime backend error: {0}")]
     Backend(String),
@@ -17,19 +51,31 @@ pub enum SessionRuntimeError {
 ///
 /// Production implementations bridge Cockpit's private tmux server
 /// (`$XDG_RUNTIME_DIR/cockpit/tmux.sock`). Unit tests inject `MockSessionRuntime`
-/// so zero host shells are ever spawned during local test runs.
+/// so zero host shells are ever spawned during fast local test runs.
 pub trait SessionRuntime {
-    fn create_session(
-        &mut self,
-        workspace_id: WorkspaceId,
-        geometry: ViewportGeometry,
-    ) -> Result<SessionId, SessionRuntimeError>;
+    fn launch_session(&mut self, config: SessionLaunchConfig) -> Result<(), SessionRuntimeError>;
 
     fn resize_session(
         &mut self,
         session_id: SessionId,
         geometry: ViewportGeometry,
     ) -> Result<(), SessionRuntimeError>;
+
+    fn send_literal(
+        &mut self,
+        session_id: SessionId,
+        text: &str,
+    ) -> Result<(), SessionRuntimeError>;
+
+    fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError>;
+
+    fn capture_pane(
+        &self,
+        session_id: SessionId,
+        scrollback_lines: u32,
+    ) -> Result<String, SessionRuntimeError>;
+
+    fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError>;
 
     fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError>;
 }

@@ -68,7 +68,10 @@ name = "cockpit-session"
 version = "0.1.0"
 dependencies = [
  "cockpit-core",
+ "serde",
+ "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -80,6 +83,7 @@ dependencies = [
  "cockpit-ingress",
  "cockpit-session",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
