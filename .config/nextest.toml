@@ -1,0 +1,5 @@
+[profile.default]
+fail-fast = true
+failure-output = "immediate"
+status-level = "pass"
+final-status-level = "flaky"

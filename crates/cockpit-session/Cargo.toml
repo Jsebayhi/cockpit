@@ -1,0 +1,13 @@
+[package]
+name = "cockpit-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cockpit-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
