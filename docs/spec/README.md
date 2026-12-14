@@ -42,6 +42,11 @@ This directory contains the canonical functional and behavioral specifications f
 *   **[Desktop Shell](06-client-experience/desktop-shell.md):** Thin Electron shell (`persist:cockpit-ui`, never `defaultSession`) hosting the single `cockpitd` Web UI, native `WebContentsView` (`persist:ctx-<id>`) for isolated `BrowsingContext` tabs, Google SSO UA normalization, and Occlusion Freeze Protocol.
 *   **[Mobile Satellite UI](06-client-experience/mobile-satellite-ui.md):** Triage-First **Mobile Pulse** (`< 768px`) with Attention Queue, diffs, Markdown, drawings, `visualViewport`-aware native multiline/voice composer, quick-action chips, and raw terminal drill-down.
 
+### Plugin & Extension Specifications (`07-plugins/`)
+*   **[Plugin Contract](07-plugins/plugin-contract.md):** `systemd --user` service-slot discovery (`cockpit-plugin-<id>.service`), atomic `.status.json` schema, dedicated `remote-ingress.sock` trust boundary, and hard security invariants.
+*   **[Authoring Guide](07-plugins/authoring-guide.md):** Step-by-step guide to creating, testing, installing, and securing a Cockpit plugin (including remote-ingress tunnels and `needs_action` first-run OAuth flows).
+*   **[Repository Organization](07-plugins/repo-organization.md):** Top-level `plugins/<name>/` monorepo layout for lockstep-versioned first-party plugins (`plugins/tailscale/`) with strict ADR 001 isolation from `crates/`.
+
 ---
 
 ## 3. Drawing & Visual Brainstorming Canvas
