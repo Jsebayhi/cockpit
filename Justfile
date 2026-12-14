@@ -103,6 +103,10 @@ dev-clean: dev-down
 deploy:
     ./scripts/deploy.sh
 
+# Cut a versioned release (default: minor bump), tag, push to origin, and hot-redeploy
+ship bump="minor":
+    ./scripts/ship.sh {{bump}}
+
 # Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
 explore python="python3": release
     {{python}} scripts/explore.py

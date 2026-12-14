@@ -139,12 +139,14 @@ pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(),
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+    pub git_sha: &'static str,
 }
 
 pub async fn healthz() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
+        git_sha: env!("COCKPIT_GIT_SHA"),
     })
 }
 
@@ -160,6 +162,7 @@ pub struct SessionStatusView {
 #[derive(Serialize)]
 pub struct StateSnapshotResponse {
     pub version: &'static str,
+    pub git_sha: &'static str,
     pub workspaces: Vec<Workspace>,
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
@@ -240,6 +243,7 @@ pub async fn get_state(
 
     Ok(Json(StateSnapshotResponse {
         version: env!("CARGO_PKG_VERSION"),
+        git_sha: env!("COCKPIT_GIT_SHA"),
         workspaces,
         sessions,
         active_session,

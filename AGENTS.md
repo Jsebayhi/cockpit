@@ -7,7 +7,7 @@ Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed
 ## 0. Operating Discipline (Non-Negotiable)
 
 * **Corrections as Code (Zero Chat-Only Promises):** NEVER respond to a user correction or operational rule with a conversational promise alone. ALWAYS immediately encode it into a mechanical check (test, Clippy/deny gate, script assertion) and/or `AGENTS.md` before replying.
-* **Agent-Owned Deployment & Hot-Redeploy:** The human often directs work from a phone. Never ask the user to manually run build, launch, or deploy commands on the host. Once a stable slice passes `just verify`, the agent MUST execute `just deploy` (atomic swap, `systemd --user` `KillMode=process`, `/healthz` probe with automatic rollback) and report the live URL/status.
+* **Agent-Owned Versioned Releases & Hot-Redeploy:** The human often directs work from a phone. Never ask the user to manually run build, launch, or deploy commands on the host. Once a stable slice passes `just verify` and `just test-ui`, the agent MUST ship a versioned release via `just ship` (defaults to **minor** version bump `0.X.0`, updates `Cargo.toml`/`Cargo.lock`, tags `vX.Y.Z`, pushes `main` + tag, and runs `just deploy` atomic swap with `/healthz` rollback) and report the live version & URL. Use `just ship patch` only for tiny hotfixes.
 * **Mandatory UI Test Suite & Visual Exploration Before Deploy:** NEVER deploy or declare a UI change done without first running BOTH the automated Playwright UI E2E suite (`just test-ui`) AND hermetic Playwright visual exploration (`just explore`) and **visually inspecting desktop and mobile screenshots** yourself. Every UI bug fix or UX feature MUST add a regression test in `tests/ui/test_cockpit_ui.py`.
 
 ---
@@ -23,6 +23,7 @@ All development tasks must be executed via standard `just` verbs (configured in 
 * `just mutants` — Mutation test quality gate (`cargo-mutants`, proves zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
 * `just test-ui` — Hermetic Playwright E2E UI test suite against compiled `cockpitd` + private `tmux`.
 * `just verify` — Complete fast-gate verification pipeline: `check`, `lint`, `deny`, `test` (including `cockpit-core` boundary & Docker hygiene assertions).
+* `just ship [minor|patch|major]` — Bump version (default: `minor`), run `just verify`, commit `release: vX.Y.Z`, tag & push `main` + tag, and hot-redeploy via `just deploy`.
 
 ---
 

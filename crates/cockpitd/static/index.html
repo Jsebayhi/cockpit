@@ -977,7 +977,9 @@
       try {
         appState = await api("/api/v1/state");
         if (appState.version) {
-          document.getElementById("cockpit-version").textContent = `v${appState.version}`;
+          const vEl = document.getElementById("cockpit-version");
+          vEl.textContent = `v${appState.version}`;
+          vEl.title = appState.git_sha ? `Cockpit v${appState.version} (${appState.git_sha})` : `Cockpit v${appState.version}`;
         }
         const activeSess = getActiveSession();
         const sessionChanged = lastRenderedSessionId !== (activeSess ? activeSess.id : null);
