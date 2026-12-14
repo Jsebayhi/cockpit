@@ -94,6 +94,7 @@
       border-radius: 6px; padding: 5px 10px; font-size: 12.5px; cursor: pointer;
     }
     button:hover { background: #262c36; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; }
     button.primary { background: var(--accent-bg); border-color: var(--accent); color: #fff; font-weight: 600; }
     button.primary:hover { background: #388bfd; }
     button.danger { color: var(--red); }
@@ -2350,7 +2351,8 @@
       vpnInput.disabled = !st.can_manage || st.vpn_enabled;
       vpnHint.textContent = st.tailscale_installed
         ? "Tailscale CLI detected on this host."
-        : "Tailscale CLI is not installed on this host yet.";
+        : "⚠️ Tailscale is not installed on this host yet. Install Tailscale and run 'tailscale up' first.";
+      vpnHint.style.color = st.tailscale_installed ? "var(--muted)" : "var(--amber)";
 
       document.getElementById("lan-readonly-note").style.display = st.can_manage ? "none" : "block";
       document.getElementById("vpn-readonly-note").style.display = st.can_manage ? "none" : "block";
@@ -2377,6 +2379,10 @@
       document.getElementById("vpn-pop-error").style.display = "none";
       const next = !lastIngressStatus.vpn_enabled;
       const tailscale_user = document.getElementById("net-vpn-user").value.trim();
+      if (next && !tailscale_user) {
+        showPopError("vpn", "Enter your Tailscale user email first.");
+        return;
+      }
       try {
         lastIngressStatus = await api("/api/v1/ingress/vpn", {
           method: "POST",
