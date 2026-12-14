@@ -41,3 +41,4 @@ dist/
 .docker-cache/
 .docker-cache/
 mutants.out*/
+.agy-cmd-logs/

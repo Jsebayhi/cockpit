@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""AGY PreToolUse hook: offload verbose run_command output (>30 lines) to a log file.
+"""AGY PreToolUse hook: offload verbose run_command output (>30 lines) to an untracked workspace log.
 
 - Leaves `IsDaemon: true` commands untouched.
 - If output is <= 30 lines, prints it verbatim with zero extra noise.
-- If output is > 30 lines, saves the full output to `/tmp/agy-cmd-logs/<ts>-<pid>.log`,
+- If output is > 30 lines, saves the full output to `<workspace>/.agy-cmd-logs/<ts>-<pid>.log`,
   prints the log path + last 30 lines, and preserves the exact exit code.
 """
 
 import json
+import shlex
 import sys
+from pathlib import Path
+
+
+def resolve_log_dir(payload: dict) -> Path:
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths and isinstance(ws_paths[0], str):
+        return Path(ws_paths[0]) / ".agy-cmd-logs"
+    return Path(__file__).resolve().parent.parent.parent / ".agy-cmd-logs"
 
 
 def main() -> int:
@@ -30,9 +39,10 @@ def main() -> int:
         print("{}")
         return 0
 
+    log_dir = shlex.quote(str(resolve_log_dir(payload)))
     wrapped = (
-        'mkdir -p /tmp/agy-cmd-logs; '
-        'AGY_CMD_LOG="/tmp/agy-cmd-logs/$(date +%Y%m%d-%H%M%S)-$$.log"; '
+        f'mkdir -p {log_dir}; '
+        f'AGY_CMD_LOG={log_dir}/"$(date +%Y%m%d-%H%M%S)-$$.log"; '
         '(\n'
         f'{cmd}\n'
         ') >"$AGY_CMD_LOG" 2>&1; '
