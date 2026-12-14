@@ -1,57 +1,48 @@
 # AGENTS.md: Operational Contract for Cockpit vNext
 
-Welcome to **Cockpit vNext**. This repository is an **Agent-Native Codebase** governed by the Inverse Pyramid of Trust.
-Refer to `docs/standards/agent_native_engineering_standard.md` for complete architectural doctrine.
+Welcome to **Cockpit vNext**. This repository is an **Agent-Native Codebase** governed by [docs/NORTH_STAR.md](docs/NORTH_STAR.md) and the Inverse Pyramid of Trust ([docs/standards/agent_native_engineering_standard.md](docs/standards/agent_native_engineering_standard.md)).
 
 ---
 
 ## 1. Core Operating Commands (Sub-Second Feedback)
 
 All development tasks must be executed via standard `just` verbs (configured in `Justfile`):
-* `just check` — Fast compile check across all crates (< 400ms target).
+* `just check` — Fast compile check across all crates (< 400ms incremental target).
 * `just test` — Fast process-isolated unit test runner via `cargo nextest` (< 1.5s target).
-* `just lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`).
+* `just lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`) + `cargo fmt --check`.
 * `just fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
-* `just verify` — Complete verification pipeline: unit tests, architecture boundaries, and PTY fuzzing.
+* `just verify` — Complete fast-gate verification pipeline: `check`, `lint`, `test` (including `cockpit-core` boundary assertions and Rust→TS contract drift checks once web packages are added).
 
 ---
 
 ## 2. Architectural Invariants (Non-Negotiable)
 
-* **Zero-I/O Domain Core:** `crates/cockpit-core` must remain 100% pure algebraic state. Never import network (`tokio`, `hyper`, `axum`) or OS PTY crates into `cockpit-core`.
-* **Make Illegal States Unrepresentable:** Primitive obsession is forbidden. Use strongly-typed Newtypes (`SessionId`, `NavigationContextId`, `BrowsingContextId`).
-* **Orthogonal Separation:**
-  - `SessionId`: Compute/PTY process lifecycle on host. Zero UI awareness.
-  - `NavigationContextId`: Workspace UI layout state (tabs, splits, cursor). Independent lifecycle.
-  - `BrowsingContextId`: Global web identities and cookie partitions. Workspace-independent.
-* **Network Ingress Agnosticism (ADR 001):** Zero VPN code compiled in-app. Uses POSIX multi-socket IP binding (Loopback, Tailscale CGNAT, Home LAN) with live runtime toggles.
+* **Zero-I/O Domain Core:** `crates/cockpit-core` must remain 100% pure algebraic state. Never import network (`tokio`, `hyper`, `axum`), filesystem watchers, or OS PTY/process crates into `cockpit-core`.
+* **Make Illegal States Unrepresentable:** Primitive obsession is forbidden. Use strongly-typed Newtypes (`SessionId`, `NavigationContextId`, `BrowsingContextId`, `WorkspaceId`).
+* **Three Orthogonal Planes:**
+  * `SessionId`: Restart-proof compute lifecycle hosted in Cockpit's private `tmux` server (`$XDG_RUNTIME_DIR/cockpit/tmux.sock`) with a single-writer `ViewportLease`. Zero UI awareness.
+  * `NavigationContextId`: Session-bound workspace UI layout (`file | diff | markdown | web | canvas` tabs, splits, viewport state).
+  * `BrowsingContextId`: Isolated persistent web login partitions native to the Electron Desktop App (`WebContentsView` + `session.fromPartition("persist:ctx-<id>")`), never reusing host browser cookies.
+* **Stateless Filesystem-Authoritative Files:** Never hold mutable file buffers in daemon RAM. Use `blake3` `ETag` + `If-Match` (`428`/`409`) + same-directory atomic temp-file `rename(2)` + `notify` watching.
+* **Security Floors (Zero Exceptions):**
+  * **Zero VPN Code In-App (ADR 001):** Default loopback/Unix socket; Phone/VPN via external `tailscale serve`; Home LAN via Local-CA HTTPS with Gateway-MAC pinned auto-teardown. Never transmit session cookies over plain HTTP.
+  * **Physical Preview Origin Separation:** Untrusted HTML/Markdown/dev-server previews must run on a physically separate origin (distinct port/listener) with zero Cockpit API routes and zero shared cookies.
+  * **Rust→TS Contract Sync:** `cockpit-core` is the single source of truth for wire schemas; generated TypeScript types must never drift from Rust definitions.
 
 ---
 
-## 3. Strict Linter Deny-Rules (Fail-Fast)
+## 3. Strict Compiler & Linter Deny-Rules (Fail-Fast)
 
+* `#![forbid(unsafe_code)]` across workspace crates.
 * `clippy::unwrap_used` & `clippy::expect_used` are hard compile errors. Bubble errors via `Result<T, E>`.
 * `clippy::indexing_slicing` is a hard compile error. Use `.get()` or pattern matching.
-* `clippy::panic`, `clippy::todo`, and `clippy::unimplemented` are forbidden in production paths.
-* Arithmetic operations on buffer indices must use checked arithmetic (`checked_add`, `checked_sub`). Bare `saturating_*` is forbidden unless accompanied by invariant assertions.
+* `clippy::panic`, `clippy::todo`, `clippy::unimplemented`, `clippy::dbg_macro`, and `clippy::print_stdout` are forbidden in production paths.
+* Arithmetic on indices/sizes must use checked arithmetic (`checked_add`, `checked_sub`). Bare `saturating_*` is forbidden without explicit invariant justification.
 
 ---
 
-## 4. Verification Proof Receipts
+## 4. Behavioral Verification & Host Safety (Mandatory)
 
-Before completing a task, the agent must generate verification receipts in `.cockpit/proofs/<task-name>/`:
-* `01_VERIFICATION_REPORT.md` (Assertions and benchmark metrics)
-* `02_terminal_session.cast` (Asciinema v2 playback stream)
-* `03_websocket_trace.jsonl` (Protocol message audit)
-
----
-
-## 5. Host Safety & Sandbox Resource Caps (Mandatory)
-
-* **Zero Host Shell Execution:** Never spawn unconstrained `/bin/bash` or `/bin/sh` on the host. Local tests use `VirtualPtyHarness` (in-memory duplex streams) or `--pty-backend=mock`.
-* **Air-Gapped Container Exploration (`just verify-e2e`):** Full browser and PTY exploration runs inside a container with the host repository mounted `:ro`.
-* **Anti-Starvation Resource Quotas:** The exploration sandbox MUST enforce strict cgroups limits:
-  * `--memory=2048m --memory-swap=2048m` (Prevents host RAM exhaustion and OOM thrashing).
-  * `--cpus=2.0` (Capped at 2 cores or max 50% CPU allocation so the host remains completely smooth).
-  * `--pids-limit=256` (Eliminates fork bombs and dangling subshells).
-* **Pure XDG Compliance:** Zero proprietary directory variables (`COCKPIT_*_DIR` is strictly forbidden). Sandbox isolation strictly overrides standard `$XDG_*` variables (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`).
+* **Zero Host Shell Execution in Unit Tests:** Never spawn unconstrained `/bin/bash`, `/bin/sh`, or live `tmux` processes in unit tests. Inject `MockSessionRuntime` (in-memory duplex streams).
+* **Pure XDG Compliance:** Zero proprietary directory variables (`COCKPIT_*_DIR` is strictly forbidden). All state and test isolation overrides standard `$XDG_*` variables (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `XDG_RUNTIME_DIR`).
+* **Real Behavioral Proofs Over Artifact Theater:** Every feature/fix must land with an automated regression test proving the real contract (**Corrections as Code**). Heavy containerized E2E runs (`just verify-e2e`) enforce anti-starvation cgroup caps (`--memory=2048m --memory-swap=2048m --cpus=2.0 --pids-limit=256`, host repo mounted `:ro`).
