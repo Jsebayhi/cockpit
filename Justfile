@@ -9,9 +9,10 @@ container := "cockpit-dev-" + ws_hash
 default:
     @just --list
 
-# Build the standardized Docker dev/CI/release image
+# Build the standardized Docker dev/CI/release image and prune replaced untagged cockpit images
 dev-build:
     docker build -t {{image}} -f docker/Dockerfile.dev .
+    docker image prune -f --filter "label=cockpit.role=dev-factory" >/dev/null 2>&1 || true
 
 # Start the warm, worktree-scoped, resource-capped Docker dev container
 dev-up:
@@ -84,8 +85,9 @@ release: dev-up
     mkdir -p dist
     cp target/release/cockpitd dist/cockpitd
 
-# Stop container and remove local target/ build artifacts to reclaim disk space
+# Stop container, prune dangling cockpit images, and remove local target/ build artifacts
 dev-clean: dev-down
+    docker image prune -f --filter "label=cockpit.role=dev-factory" >/dev/null 2>&1 || true
     rm -rf target dist
 
 # Atomic hot-redeploy via systemd --user with KillMode=process and automatic healthz rollback

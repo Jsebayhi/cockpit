@@ -2,6 +2,7 @@
 # Single image shared by local warm dev container, air-gapped E2E, and CI.
 
 FROM rust:1.90.0-slim-bookworm
+LABEL cockpit.role="dev-factory"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_HOME=/usr/local/cargo \
