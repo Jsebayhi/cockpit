@@ -40,16 +40,16 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ---
 
-## 3. Central Live Terminal Stage Architecture
+## 3. Right Live Terminal Stage Architecture
 
-Cockpit is an agent-native CLI command center; the interactive live terminal serves as the central hero canvas (`FR-COCKPIT-002`).
+The interactive live terminal serves as the active execution and command canvas, docking along the right edge of the desktop studio viewport (`index.html` line 144: `Monaco Editor (Middle) + Live Terminal (Right)`).
 
-### 3.1 Spatial Center Stage Docking
-*   The terminal stage SHALL dock in the center of the desktop studio viewport.
-*   The terminal stage sits between the left File Explorer drawer and the right Editor stage.
-*   When the right editor is collapsed, the central terminal MUST expand to fill 100 percent of remaining stage width.
-*   When the right editor is open, the center terminal and right editor share the stage side-by-side.
-*   A resizable vertical splitter (`#resizer-terminal`) SHALL allow adjusting the width ratio between center and right panels.
+### 3.1 Spatial Right Stage Docking
+*   The terminal stage SHALL dock along the right edge of the desktop studio viewport (`Panel 4`).
+*   The terminal stage sits to the right of the Center Monaco Editor stage (`Panel 3`).
+*   When the center editor panel is collapsed, the right terminal stage MUST expand to fill 100 percent of remaining stage width.
+*   When the center editor is open, the center editor and right terminal share the stage side-by-side.
+*   A resizable vertical splitter (`#resizer-editor`) SHALL allow adjusting the width ratio between the center editor and right terminal.
 
 ### 3.2 Terminal Stage Header
 *   A dedicated stage header bar SHALL dock immediately above the `xterm.js` canvas.

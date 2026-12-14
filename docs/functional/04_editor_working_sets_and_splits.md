@@ -111,19 +111,19 @@ Cockpit vNext binds an independent editor working set to each execution session.
 
 ## 5. Split Stage Orientations and Layout Tree
 
-The stage layout engine organizes visual components between the central terminal and the right editor.
+The stage layout engine organizes visual components between the center editor and the right terminal (`index.html` line 144: `Monaco Editor (Middle) + Live Terminal (Right)`).
 
 ### 5.1 Spatial Stage Docking
-*   The Editor Stage SHALL dock along the right edge of the desktop studio viewport.
-*   The Center Terminal Stage occupies the hero canvas to the left of the Editor Stage (`FR-COCKPIT-002`).
-*   A resizable vertical splitter (`#resizer-terminal`) separates the center terminal and right editor.
+*   The Center Editor Stage SHALL dock in the center/middle of the desktop studio viewport (`Panel 3`).
+*   The Right Live Terminal Stage SHALL dock along the right edge of the studio viewport (`Panel 4`).
+*   A resizable vertical splitter (`#resizer-editor`) separates the center editor and right terminal.
 *   The client SHALL support three primary studio viewing modes:
-    *   **Solo Terminal Mode:** The editor panel collapses; the center terminal expands to 100% width.
-    *   **Split Studio Mode:** The center terminal and right editor share the stage side-by-side.
-    *   **Solo Editor Mode:** The terminal panel collapses; the editor expands to 100% width.
+    *   **Solo Terminal Mode:** The editor panel collapses; the right terminal expands to 100% width.
+    *   **Split Studio Mode:** The center editor and right terminal share the stage side-by-side.
+    *   **Solo Editor Mode:** The terminal panel collapses; the center editor expands to 100% width.
 
 ### 5.2 Supported Internal Editor Split Orientations
-Within the Right Editor Stage, developers can configure internal binary splits:
+Within the Center Editor Stage, developers can configure internal binary splits:
 *   **Single:** One editor pane fills 100% of the editor stage width and height.
 *   **Vertical Split (50/50):** Two editor panes (Pane 1 and Pane 2) sit side by side.
 *   **Horizontal Split (50/50):** Two editor panes stack vertically along a horizontal divider.
@@ -140,8 +140,8 @@ Within the Right Editor Stage, developers can configure internal binary splits:
 *   Closing the last tab in any split pane MUST destroy that pane immediately.
 *   The parent split node MUST collapse automatically.
 *   The surviving sibling pane MUST expand to occupy the released screen area.
-*   When all tabs across all panes close, the right editor stage SHALL collapse automatically.
-*   Upon editor collapse, the center terminal SHALL smoothly expand to occupy the full stage.
+*   When all tabs across all panes close, the center editor stage SHALL collapse automatically.
+*   Upon editor collapse, the right terminal SHALL smoothly expand to occupy the full stage width.
 
 ---
 

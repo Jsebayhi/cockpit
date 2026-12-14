@@ -57,8 +57,8 @@ Cockpit vNext requires formal consensus on drawing canvas architecture before la
 The drawing canvas functions as a first-class citizen alongside code editors and terminals.
 
 ### 4.1 Desktop Split Stage Integration
-*   The drawing canvas MUST mount as a standard tab or split pane within the right content stage.
-*   Developers MUST be able to open drawing boards alongside the central terminal and Monaco editor.
+*   The drawing canvas MUST mount as a standard tab or split pane within the center editor stage.
+*   Developers MUST be able to open drawing boards alongside Monaco editor panes, with the live terminal on the right.
 *   The drawing canvas tab MUST support drag-and-drop tab reordering and cross-pane transfer.
 *   Each drawing pane tab MUST display a distinct stylus or whiteboard icon.
 

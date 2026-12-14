@@ -10,7 +10,7 @@ These specifications ground the product in real-world usage patterns, incorporat
 ## 🧭 Functional Specifications Index
 
 *   **`01_studio_shell_and_command_bar.md` (`COCKPIT-VNEXT-FUNC-001`)**
-    *   Four-panel studio layout anatomy (Top Command Bar, Left File Tree, Center Live Terminal Stage, Right Editor/Content Stage, Bottom Session Bar).
+    *   Four-panel studio layout anatomy (Top Command Bar, Left File Tree, Center Monaco Editor/Content Stage, Right Live Terminal Stage, Bottom Session Bar).
     *   Consolidated 3-zone Header Command Bar (Workspace picker, segmented view toggles, `+ New Session`, ingress badge).
     *   Non-conflicting modal Leader Hotkey system (`Alt+Space` / `Ctrl+B` HUD).
     *   Calibrated GitHub Dark color palette.
