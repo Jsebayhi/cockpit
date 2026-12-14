@@ -1,4 +1,4 @@
-//! Autonomous testing utilities and in-memory mocks for Cockpit vNext.
+//! Autonomous testing utilities and in-memory mocks for Cockpit.
 //!
 //! Zero host shell processes are ever spawned by this crate.
 

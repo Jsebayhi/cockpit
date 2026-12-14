@@ -1,6 +1,6 @@
-# Cockpit vNext — Product & Engineering North Star
+# Cockpit — Product & Engineering North Star
 
-This document is the canonical reference for **what** Cockpit vNext exists to achieve and **how** it is built. Implementation details are disposable and subordinate to these goals.
+This document is the canonical reference for **what** Cockpit exists to achieve and **how** it is built. Implementation details are disposable and subordinate to these goals.
 
 ---
 

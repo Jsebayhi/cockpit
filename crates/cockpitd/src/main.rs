@@ -1,4 +1,4 @@
-//! Cockpit vNext host compute daemon (`cockpitd`).
+//! Cockpit host compute daemon (`cockpitd`).
 
 use cockpit_ingress::{IngressError, IngressMode};
 

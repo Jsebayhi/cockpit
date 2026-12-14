@@ -1,10 +1,10 @@
-# Cockpit vNext: System Architecture Overview
+# Cockpit: System Architecture Overview
 
 > **Canonical Reference:** All design decisions are subordinate to [NORTH_STAR.md](../NORTH_STAR.md).
 
 ## 1. System Topology & Core Architecture
 
-Cockpit vNext is an agent-native developer studio built on a decoupled, client-agnostic architecture optimized for AI-agent verifiability and zero-attachment boring internals:
+Cockpit is an agent-native developer studio built on a decoupled, client-agnostic architecture optimized for AI-agent verifiability and zero-attachment boring internals:
 
 *   **Host Compute Daemon (`cockpitd`, Rust):** A lean, asynchronous Rust service (Tokio + Axum) enforcing compile-time safety (`#![forbid(unsafe_code)]`, strict Clippy deny-list). Manages workspace registries, private-socket `tmux` sessions with single-writer `ViewportLease`, stateless filesystem-authoritative `blake3` `ETag` file I/O + `notify` watching, physically separated preview origins, and default-deny multi-socket HTTPS ingress.
 *   **Thin Native Desktop Shell (`apps/desktop`, Electron ~300–500 LOC):** Runs on the main Linux workstation with **zero duplicated UI**. Loads the exact same responsive Web UI served by `cockpitd` inside `persist:cockpit-ui` (never `defaultSession`), and overlays native Chromium `WebContentsView`s bound to `session.fromPartition("persist:ctx-<id>")` for isolated `BrowsingContext` tabs (Google Slides/Workspace SSO) using an Occlusion Freeze Protocol.

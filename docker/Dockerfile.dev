@@ -1,4 +1,4 @@
-# Cockpit vNext — Standardized Pure Docker Dev, CI & Release Factory
+# Cockpit — Standardized Pure Docker Dev, CI & Release Factory
 # Single image shared by local warm dev container, air-gapped E2E, and CI.
 
 FROM rust:1.90.0-slim-bookworm

@@ -1,4 +1,4 @@
-# Cockpit vNext — GitHub Actions CI/CD Pipeline
+# Cockpit — GitHub Actions CI/CD Pipeline
 # Strategy: Trunk-Based Development (push directly to `main`, release on `v*` tags).
 
 name: CI & Release

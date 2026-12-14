@@ -1,4 +1,4 @@
-//! Private-socket tmux session runtime abstraction for Cockpit vNext.
+//! Private-socket tmux session runtime abstraction for Cockpit.
 
 use cockpit_core::{SessionId, ViewportGeometry, WorkspaceId};
 use thiserror::Error;

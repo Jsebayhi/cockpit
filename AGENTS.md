@@ -1,6 +1,6 @@
-# AGENTS.md: Operational Contract for Cockpit vNext
+# AGENTS.md: Operational Contract for Cockpit
 
-Welcome to **Cockpit vNext**. This repository is an **Agent-Native Codebase** governed by [docs/NORTH_STAR.md](docs/NORTH_STAR.md) and the Inverse Pyramid of Trust ([docs/standards/agent_native_engineering_standard.md](docs/standards/agent_native_engineering_standard.md)).
+Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed by [docs/NORTH_STAR.md](docs/NORTH_STAR.md) and the Inverse Pyramid of Trust ([docs/standards/agent_native_engineering_standard.md](docs/standards/agent_native_engineering_standard.md)).
 
 ---
 

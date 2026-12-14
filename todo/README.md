@@ -1,7 +1,7 @@
 # Mission Master Task List: Phase 0 (Lean Agent-Native Walking Skeleton)
 
 ## High-Level Strategy & Goal
-Set up **Cockpit vNext** (`repos/cockpit`) to win with AI agents per [docs/NORTH_STAR.md](../docs/NORTH_STAR.md) and Lauren @poteto's Inverse Pyramid of Trust. Keep Phase 0 razor-lean (< 1 day): weaponized Clippy & `#![forbid(unsafe_code)]`, sub-second compile/test loops (`mold` + `cargo nextest`), compile-time `cockpit-core` zero-I/O boundary assertion, and in-memory `MockSessionRuntime` / `ViewportLease` tests — deferring heavy containerized E2E/Asciinema pipelines until the `:8766` canary is serving real sessions.
+Set up **Cockpit** (`repos/cockpit`) to win with AI agents per [docs/NORTH_STAR.md](../docs/NORTH_STAR.md) and Lauren @poteto's Inverse Pyramid of Trust. Keep Phase 0 razor-lean (< 1 day): weaponized Clippy & `#![forbid(unsafe_code)]`, sub-second compile/test loops (`mold` + `cargo nextest`), compile-time `cockpit-core` zero-I/O boundary assertion, and in-memory `MockSessionRuntime` / `ViewportLease` tests — deferring heavy containerized E2E/Asciinema pipelines until the `:8766` canary is serving real sessions.
 
 ## Task Status Summary
 * **Current Active Task:** Phase 0 Complete — Ready for Phase 1 (Vertical Slice 1 on `:8766`)

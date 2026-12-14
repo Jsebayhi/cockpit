@@ -1,4 +1,4 @@
-//! Pure algebraic domain model for Cockpit vNext.
+//! Pure algebraic domain model for Cockpit.
 //!
 //! Architectural Invariant: This crate MUST remain 100% zero-I/O.
 //! Never import network, filesystem, or OS process/PTY crates here.

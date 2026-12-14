@@ -1,4 +1,4 @@
-# Cockpit vNext - Pure Docker Dev Factory Command Runner
+# Cockpit - Pure Docker Dev Factory Command Runner
 # Governed by docs/NORTH_STAR.md and docs/standards/agent_native_engineering_standard.md
 
 image := "cockpit-dev:latest"
