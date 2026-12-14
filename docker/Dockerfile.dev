@@ -20,14 +20,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Rust components pinned to image toolchain
-RUN rustup component add clippy rustfmt
+RUN rustup component add clippy rustfmt llvm-tools-preview
 
-# Install prebuilt static binaries for sub-second agent feedback loops (cargo-nextest, cargo-deny, just)
+# Install prebuilt static binaries for sub-second agent feedback loops (cargo-nextest, cargo-deny, cargo-llvm-cov, just)
 ARG CARGO_DENY_VERSION=0.22.3
+ARG CARGO_LLVM_COV_VERSION=0.9.4
+ARG CARGO_MUTANTS_VERSION=27.1.0
 RUN curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin \
     && curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
         | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" \
-    && curl -LsSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
+    && curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
+        | tar zxf - -C /usr/local/bin \
+    && curl -LsSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin \
+    && cargo install --locked --version "${CARGO_MUTANTS_VERSION}" cargo-mutants \
+    && mv /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants \
+    && rm -rf /usr/local/cargo/registry/cache /usr/local/cargo/registry/src
 
 # Ensure non-root UID:GID dev runs can write to cargo cache and target volumes
 RUN mkdir -p /usr/local/cargo/registry /usr/local/cargo/git /cargo /target /workspace \

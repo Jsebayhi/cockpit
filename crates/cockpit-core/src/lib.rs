@@ -615,11 +615,6 @@ impl CockpitState {
     }
 
     #[must_use]
-    pub const fn version(&self) -> u32 {
-        self.version
-    }
-
-    #[must_use]
     pub fn workspaces(&self) -> &[Workspace] {
         &self.workspaces
     }

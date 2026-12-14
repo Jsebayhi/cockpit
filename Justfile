@@ -30,6 +30,7 @@ dev-up:
             -e HOME=/tmp \
             -e CARGO_HOME=/cargo \
             -e CARGO_TARGET_DIR=/target \
+            -e CARGO_BUILD_JOBS=2 \
             -e XDG_CONFIG_HOME=/tmp/xdg/config \
             -e XDG_DATA_HOME=/tmp/xdg/data \
             -e XDG_STATE_HOME=/tmp/xdg/state \
@@ -78,6 +79,14 @@ verify-boundary: dev-up
 
 # Complete fast-gate verification pipeline (compile check, linter, cargo-deny, unit & boundary tests)
 verify: check lint deny test
+
+# Line coverage gate via cargo-llvm-cov (enforces >= 95% line coverage on pure domain & ingress crates)
+coverage: dev-up
+    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+
+# Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
+mutants: dev-up
+    docker exec "{{container}}" cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
 # Build a stripped single-binary release executable (cockpitd) into ./dist/
 release: dev-up

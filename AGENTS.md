@@ -19,7 +19,9 @@ All development tasks must be executed via standard `just` verbs (configured in 
 * `just test` — Fast process-isolated unit test runner via `cargo nextest` (< 1.5s target).
 * `just lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`) + `cargo fmt --check`.
 * `just fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
-* `just verify` — Complete fast-gate verification pipeline: `check`, `lint`, `test` (including `cockpit-core` boundary assertions and Rust→TS contract drift checks once web packages are added).
+* `just coverage` — Line coverage gate (`cargo-llvm-cov`, enforces `>= 85%` on `cockpit-core` & `cockpit-ingress`).
+* `just mutants` — Mutation test quality gate (`cargo-mutants`, proves zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
+* `just verify` — Complete fast-gate verification pipeline: `check`, `lint`, `deny`, `test` (including `cockpit-core` boundary & Docker hygiene assertions).
 
 ---
 

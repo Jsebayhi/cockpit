@@ -23,10 +23,13 @@ jobs:
         run: |
           apt-get update && apt-get install -y --no-install-recommends \
             ca-certificates clang curl mold pkg-config libssl-dev tmux
-          rustup component add clippy rustfmt
+          rustup component add clippy rustfmt llvm-tools-preview
           curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin
           curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
             | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
+          curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar zxf - -C /usr/local/bin
+          cargo install --locked --version 27.1.0 cargo-mutants
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4
@@ -37,13 +40,15 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
-      - name: Verify workspace (check, clippy, fmt, deny, nextest)
+      - name: Verify workspace (check, clippy, fmt, deny, nextest, coverage, mutants)
         run: |
           cargo check --workspace
           cargo clippy --workspace --all-targets -- -D warnings
           cargo fmt --check
           cargo deny check
           cargo nextest run --workspace
+          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+          cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
   release:
     needs: verify

@@ -40,3 +40,4 @@ dist/
 # Workspace-local Docker Cargo cache
 .docker-cache/
 .docker-cache/
+mutants.out*/
