@@ -26,7 +26,7 @@ dev-up:
             --user "$(id -u):$(id -g)" \
             --memory=2048m --memory-swap=2048m \
             --cpus=2.0 \
-            --pids-limit=512 \
+            --pids-limit=2048 \
             -e HOME=/tmp \
             -e CARGO_HOME=/cargo \
             -e CARGO_TARGET_DIR=/target \
