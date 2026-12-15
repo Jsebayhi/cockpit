@@ -1122,55 +1122,116 @@
       updateTerminalLivePill();
     }
 
-    // Smooth vertical touch-scrolling on mobile for BOTH tmux mouse mode (SGR wheel) and normal scrollback
+    // Smooth kinetic touch-scrolling on mobile for BOTH tmux mouse mode (SGR wheel) and normal scrollback
     (function setupMobileTerminalTouchScroll() {
       const el = document.getElementById("xterm-container");
       if (!el) return;
       let lastY = null;
+      let lastTs = 0;
+      let velocity = 0; // px per ms (EMA smoothed)
       let accumY = 0;
       let didScroll = false;
-      const LINE_PX = 18;
+      let inertiaRaf = null;
+      const TMUX_STEP_PX = 34;   // tmux scrolls 3-5 lines per wheel tick -> ~1:1 finger tracking
+      const NORMAL_STEP_PX = 14; // 1 line per step in standard xterm buffer
+
+      function isTmuxMouseMode() {
+        return (
+          term.buffer.active.type === "alternate" ||
+          (term.modes && term.modes.mouseTrackingMode && term.modes.mouseTrackingMode !== "none")
+        );
+      }
+
+      function cancelInertia() {
+        if (inertiaRaf !== null) {
+          cancelAnimationFrame(inertiaRaf);
+          inertiaRaf = null;
+        }
+      }
+
+      function emitScrollSteps(steps, useMouseWheel) {
+        if (steps === 0) return;
+        if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
+          // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
+          // Finger drags UP (steps < 0) -> scroll DOWN toward live bottom (SGR button 65).
+          const seq = steps > 0 ? "\x1b[<64;1;1M" : "\x1b[<65;1;1M";
+          const count = Math.min(Math.abs(steps), 6);
+          for (let i = 0; i < count; i++) ws.send(seq);
+        } else {
+          term.scrollLines(-steps);
+        }
+      }
 
       el.addEventListener("touchstart", (ev) => {
+        cancelInertia();
         if (ev.touches.length !== 1) { lastY = null; return; }
         lastY = ev.touches[0].clientY;
+        lastTs = performance.now();
+        velocity = 0;
         accumY = 0;
         didScroll = false;
       }, { passive: true });
 
       el.addEventListener("touchmove", (ev) => {
         if (ev.touches.length !== 1 || lastY === null) return;
+        const now = performance.now();
         const curY = ev.touches[0].clientY;
         const dy = curY - lastY;
+        const dt = Math.max(now - lastTs, 1);
         lastY = curY;
+        lastTs = now;
+
+        // Smooth instantaneous velocity for natural flick inertia
+        const instV = dy / dt;
+        velocity = velocity * 0.65 + instV * 0.35;
         accumY += dy;
-        const lines = Math.trunc(accumY / LINE_PX);
-        if (lines === 0) return;
-        accumY -= lines * LINE_PX;
+
+        const useMouseWheel = isTmuxMouseMode();
+        const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
+        const steps = Math.trunc(accumY / stepPx);
+        if (steps === 0) return;
+        accumY -= steps * stepPx;
         didScroll = true;
         ev.preventDefault();
-
-        const useMouseWheel =
-          term.buffer.active.type === "alternate" ||
-          (term.modes && term.modes.mouseTrackingMode && term.modes.mouseTrackingMode !== "none");
-
-        if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
-          // Finger drags DOWN (lines > 0) -> scroll UP into history (SGR button 64).
-          // Finger drags UP (lines < 0) -> scroll DOWN toward live bottom (SGR button 65).
-          const seq = lines > 0 ? "\x1b[<64;1;1M" : "\x1b[<65;1;1M";
-          const count = Math.min(Math.abs(lines), 8);
-          for (let i = 0; i < count; i++) ws.send(seq);
-        } else {
-          // Normal xterm scrollback: finger down -> negative delta (scroll up)
-          term.scrollLines(-lines);
-        }
+        emitScrollSteps(steps, useMouseWheel);
       }, { passive: false });
 
-      el.addEventListener("touchend", () => {
+      el.addEventListener("touchend", (ev) => {
+        const wasScroll = didScroll;
         lastY = null;
-        accumY = 0;
-        if (didScroll) didScroll = false;
-      }, { passive: true });
+        didScroll = false;
+        if (wasScroll) {
+          // Prevent xterm from interpreting the end of a scroll drag as a tap-to-focus
+          ev.preventDefault();
+          const staleMs = performance.now() - lastTs;
+          if (staleMs < 90 && Math.abs(velocity) > 0.25) {
+            let v = Math.max(-3.5, Math.min(3.5, velocity));
+            let prev = performance.now();
+            const stepInertia = (now) => {
+              const dt = Math.min(now - prev, 40);
+              prev = now;
+              accumY += v * dt;
+              const useMouseWheel = isTmuxMouseMode();
+              const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
+              const steps = Math.trunc(accumY / stepPx);
+              if (steps !== 0) {
+                accumY -= steps * stepPx;
+                emitScrollSteps(steps, useMouseWheel);
+              }
+              v *= Math.pow(0.92, dt / 16);
+              if (Math.abs(v) > 0.06) {
+                inertiaRaf = requestAnimationFrame(stepInertia);
+              } else {
+                inertiaRaf = null;
+                accumY = 0;
+              }
+            };
+            inertiaRaf = requestAnimationFrame(stepInertia);
+          } else {
+            accumY = 0;
+          }
+        }
+      }, { passive: false });
     })();
 
     function fitAndResize(claim = false) {
