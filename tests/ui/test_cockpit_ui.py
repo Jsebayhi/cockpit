@@ -357,9 +357,16 @@ def test_mobile_responsive_layout(browser: Browser, live_daemon: str) -> None:
     expect(pg.locator(".term-hdr")).not_to_be_visible()
     # Terminal pane is edge-to-edge with zero top bar; raw tmux keybar is default
     expect(pg.locator("#mobile-top-bar")).not_to_be_visible()
+    expect(pg.locator("#mob-term-float-read")).to_be_visible()
     expect(pg.locator("#mob-term-float-more")).to_be_visible()
     expect(pg.locator(".mobile-nav")).to_be_visible()
     expect(pg.locator("#touch-bar")).to_be_visible()
+
+    # 1-Tap 60fps Scrollback Reader overlay opens and closes cleanly
+    pg.locator("#mob-term-float-read").click()
+    expect(pg.locator("#mob-reader-overlay")).to_be_visible()
+    pg.locator("#mob-reader-overlay button", has_text="Live").click()
+    expect(pg.locator("#mob-reader-overlay")).not_to_be_visible()
 
     # Optional toggle from Raw Accessory Bar to Composer and back
     pg.locator("#btn-mob-composer-mode").click()

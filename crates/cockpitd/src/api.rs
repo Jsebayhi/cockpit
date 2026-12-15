@@ -1972,6 +1972,34 @@ pub async fn delete_profile(
 }
 
 #[derive(Deserialize)]
+pub struct ScrollbackQuery {
+    pub lines: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct ScrollbackResponse {
+    pub content: String,
+}
+
+/// Captures up to 2,000 lines of plain-text tmux scrollback for 60fps native mobile reading & copy.
+pub async fn get_session_scrollback(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Query(query): Query<ScrollbackQuery>,
+) -> Result<Json<ScrollbackResponse>, ApiError> {
+    let session_id = SessionId(raw_id);
+    let lines = query.lines.unwrap_or(1000).clamp(1, 2000);
+    let rt = app
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime lock poisoned"))?;
+    let content = rt
+        .capture_pane(session_id, lines)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+    Ok(Json(ScrollbackResponse { content }))
+}
+
+#[derive(Deserialize)]
 pub struct WsQuery {
     pub cols: Option<u16>,
     pub rows: Option<u16>,

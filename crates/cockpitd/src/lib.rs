@@ -117,6 +117,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             post(api::focus_ambient_tab),
         )
         .route("/api/v1/sessions/{id}/input", post(api::send_session_input))
+        .route(
+            "/api/v1/sessions/{id}/scrollback",
+            get(api::get_session_scrollback),
+        )
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&app_state),

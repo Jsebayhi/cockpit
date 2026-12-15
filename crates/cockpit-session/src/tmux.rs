@@ -106,6 +106,31 @@ impl TmuxSessionRuntime {
                 )));
             }
         }
+        // Smooth 2-line scroll granularity (tmux defaults to 5-line lurches).
+        let wheel_bindings: &[(&str, &str, &str)] = &[
+            ("copy-mode", "WheelUpPane", "scroll-up"),
+            ("copy-mode", "WheelDownPane", "scroll-down"),
+            ("copy-mode-vi", "WheelUpPane", "scroll-up"),
+            ("copy-mode-vi", "WheelDownPane", "scroll-down"),
+        ];
+        for &(table, key, cmd) in wheel_bindings {
+            let _ = self
+                .base_cmd()
+                .args([
+                    "bind-key",
+                    "-T",
+                    table,
+                    key,
+                    "select-pane",
+                    ";",
+                    "send-keys",
+                    "-X",
+                    "-N",
+                    "2",
+                    cmd,
+                ])
+                .output();
+        }
         Ok(())
     }
 }
@@ -314,6 +339,7 @@ impl SessionRuntime for TmuxSessionRuntime {
         session_id: SessionId,
         geometry: ViewportGeometry,
     ) -> Result<AttachedPty, SessionRuntimeError> {
+        let _ = self.apply_server_options();
         AttachedPty::spawn_tmux_attach(&self.socket_path, session_id, geometry)
     }
 
