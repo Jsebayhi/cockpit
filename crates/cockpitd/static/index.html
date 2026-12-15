@@ -1203,15 +1203,15 @@
       if (!el) return;
       let lastY = null;
       let startY = null;
+      let lastTouch = null;
       let accumY = 0;
       let totalMoved = 0;
-      let lastWheelSentAt = 0;
+      let scrollRaf = null;
       let pinchStartDist = null;
       let pinchStartFont = 11;
       let zoomToastTimer = null;
       const TMUX_STEP_PX = 14;
       const NORMAL_STEP_PX = 13;
-      const WHEEL_MIN_INTERVAL_MS = 16;
 
       function touchDist(t1, t2) {
         return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -1244,6 +1244,36 @@
         return { col, row };
       }
 
+      function flushTouchScroll() {
+        scrollRaf = null;
+        const useMouseWheel = isTmuxMouseMode();
+        const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
+        const steps = Math.trunc(accumY / stepPx);
+        if (steps === 0) return;
+
+        if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
+          const count = Math.min(Math.abs(steps), 8);
+          const applied = steps > 0 ? count : -count;
+          accumY -= applied * stepPx;
+          const { col, row } = lastTouch ? touchToCell(lastTouch) : { col: 1, row: 1 };
+          // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
+          // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (SGR button 65).
+          const btn = steps > 0 ? 64 : 65;
+          if (steps > 0) {
+            inTmuxHistoryScroll = true;
+            updateTerminalLivePill();
+          }
+          // Send all steps for this frame in ONE single WebSocket packet (zero dropped pixels).
+          ws.send(`\x1b[<${btn};${col};${row}M`.repeat(count));
+          if (Math.abs(accumY) >= stepPx) {
+            scrollRaf = requestAnimationFrame(flushTouchScroll);
+          }
+        } else {
+          accumY -= steps * stepPx;
+          term.scrollLines(-steps);
+        }
+      }
+
       el.addEventListener("touchstart", (ev) => {
         if (ev.touches.length === 2) {
           lastY = null;
@@ -1253,7 +1283,8 @@
         }
         pinchStartDist = null;
         if (ev.touches.length !== 1) { lastY = null; return; }
-        startY = ev.touches[0].clientY;
+        lastTouch = ev.touches[0];
+        startY = lastTouch.clientY;
         lastY = startY;
         accumY = 0;
         totalMoved = 0;
@@ -1273,6 +1304,7 @@
         }
         if (ev.touches.length !== 1 || lastY === null) return;
         const touch = ev.touches[0];
+        lastTouch = touch;
         const dy = touch.clientY - lastY;
         lastY = touch.clientY;
         accumY += dy;
@@ -1281,30 +1313,8 @@
           // Claim gesture immediately so xterm never processes stray touch selection mid-drag
           ev.preventDefault();
         }
-
-        const useMouseWheel = isTmuxMouseMode();
-        const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
-        const steps = Math.trunc(accumY / stepPx);
-        if (steps === 0) return;
-        accumY -= steps * stepPx;
-
-        if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
-          const now = performance.now();
-          if (now - lastWheelSentAt < WHEEL_MIN_INTERVAL_MS) return;
-          lastWheelSentAt = now;
-          const { col, row } = touchToCell(touch);
-          // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
-          // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (SGR button 65).
-          const btn = steps > 0 ? 64 : 65;
-          if (steps > 0) {
-            inTmuxHistoryScroll = true;
-            updateTerminalLivePill();
-          }
-          const count = Math.min(Math.abs(steps), 3);
-          const seq = `\x1b[<${btn};${col};${row}M`;
-          for (let i = 0; i < count; i++) ws.send(seq);
-        } else {
-          term.scrollLines(-steps);
+        if (scrollRaf === null && Math.abs(accumY) >= NORMAL_STEP_PX) {
+          scrollRaf = requestAnimationFrame(flushTouchScroll);
         }
       }, { passive: false });
 
@@ -1317,11 +1327,16 @@
           showZoomToast(saved);
           return;
         }
+        if (scrollRaf !== null) {
+          cancelAnimationFrame(scrollRaf);
+          flushTouchScroll();
+        }
         if (totalMoved > 12) {
           ev.preventDefault();
         }
         lastY = null;
         startY = null;
+        lastTouch = null;
         accumY = 0;
         totalMoved = 0;
       }, { passive: false });
