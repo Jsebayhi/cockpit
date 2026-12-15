@@ -106,7 +106,7 @@ impl TmuxSessionRuntime {
                 )));
             }
         }
-        // Smooth 2-line scroll granularity (tmux defaults to 5-line lurches).
+        // Smooth 1-line scroll granularity so mobile reading never jumps past paragraphs.
         let wheel_bindings: &[(&str, &str, &str)] = &[
             ("copy-mode", "WheelUpPane", "scroll-up"),
             ("copy-mode", "WheelDownPane", "scroll-down"),
@@ -124,7 +124,7 @@ impl TmuxSessionRuntime {
                     "send-keys",
                     "-X",
                     "-N",
-                    "2",
+                    "1",
                     cmd,
                 ])
                 .output();

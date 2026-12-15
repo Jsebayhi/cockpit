@@ -1173,20 +1173,24 @@
       ws.send(data);
     });
 
+    let inTmuxHistoryScroll = false;
+
     function updateTerminalLivePill() {
       const pill = document.getElementById("btn-term-live");
       if (!pill) return;
       const buf = term.buffer.active;
-      const scrolledUp = buf.viewportY < buf.baseY - 1;
+      const scrolledUp = inTmuxHistoryScroll || (buf.viewportY < buf.baseY - 1);
       pill.classList.toggle("visible", scrolledUp);
     }
     term.onScroll(updateTerminalLivePill);
     term.onWriteParsed(updateTerminalLivePill);
 
     function jumpTerminalToLive() {
-      if (term.buffer.active.type === "alternate" && ws && ws.readyState === WebSocket.OPEN) {
+      if (inTmuxHistoryScroll && ws && ws.readyState === WebSocket.OPEN) {
+        // Exit tmux copy-mode cleanly and snap immediately back to live bottom
         ws.send("q");
       }
+      inTmuxHistoryScroll = false;
       term.scrollToBottom();
       updateTerminalLivePill();
     }
@@ -1205,9 +1209,9 @@
       let pinchStartDist = null;
       let pinchStartFont = 11;
       let zoomToastTimer = null;
-      const TMUX_STEP_PX = 24;
+      const TMUX_STEP_PX = 28;
       const NORMAL_STEP_PX = 14;
-      const WHEEL_MIN_INTERVAL_MS = 35;
+      const WHEEL_MIN_INTERVAL_MS = 28;
 
       function touchDist(t1, t2) {
         return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -1273,13 +1277,16 @@
         lastY = touch.clientY;
         accumY += dy;
         totalMoved += Math.abs(dy);
+        if (totalMoved > 4) {
+          // Claim gesture immediately so xterm never processes stray touch selection mid-drag
+          ev.preventDefault();
+        }
 
         const useMouseWheel = isTmuxMouseMode();
         const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
         const steps = Math.trunc(accumY / stepPx);
         if (steps === 0) return;
         accumY -= steps * stepPx;
-        ev.preventDefault();
 
         if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
@@ -1289,6 +1296,10 @@
           // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
           // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (SGR button 65).
           const btn = steps > 0 ? 64 : 65;
+          if (steps > 0) {
+            inTmuxHistoryScroll = true;
+            updateTerminalLivePill();
+          }
           ws.send(`\x1b[<${btn};${col};${row}M`);
         } else {
           term.scrollLines(-steps);
