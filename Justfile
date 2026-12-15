@@ -80,9 +80,12 @@ verify-boundary: dev-up
 # Complete fast-gate verification pipeline (compile check, linter, cargo-deny, unit & boundary tests)
 verify: check lint deny test
 
-# Line coverage gate via cargo-llvm-cov (enforces >= 95% line coverage on pure domain & ingress crates)
+# Line coverage gates via cargo-llvm-cov:
+# 1. >= 95% on pure domain & ingress crates (cockpit-core, cockpit-ingress)
+# 2. >= 65% across ALL production crates (zero excluded production crates; only test helpers & main.rs excluded)
 coverage: dev-up
     docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 65
 
 # Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
 mutants: dev-up
@@ -129,5 +132,15 @@ explore python="python3": release
     {{python}} scripts/explore.py
 
 # Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
-test-ui python="python3": release
-    {{python}} -m pytest -v tests/ui/test_cockpit_ui.py
+test-ui python="": release
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PY="{{python}}"
+    if [ -z "$PY" ]; then
+      if [ -x "../cockpit-poc/.venv/bin/python" ]; then
+        PY="../cockpit-poc/.venv/bin/python"
+      else
+        PY="python3"
+      fi
+    fi
+    "$PY" -m pytest -v tests/ui/test_cockpit_ui.py

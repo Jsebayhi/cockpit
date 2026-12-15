@@ -43,8 +43,10 @@ TAG="v${NEXT}"
 echo "==> Bumping Cockpit version: ${CURRENT} -> ${NEXT} (${BUMP})"
 sed -i "0,/^version = \"${CURRENT}\"/s//version = \"${NEXT}\"/" Cargo.toml
 
-echo "==> Updating Cargo.lock and running verification gate..."
+echo "==> Updating Cargo.lock and running full release gates (verify + coverage + UI E2E)..."
 just verify
+just coverage
+just test-ui
 
 git add Cargo.toml Cargo.lock
 git commit -m "release: ${TAG}"
