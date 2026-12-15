@@ -384,9 +384,24 @@ def test_mobile_responsive_layout(browser: Browser, live_daemon: str) -> None:
     pg.locator("#mnav-files").click()
     expect(pg.locator("#pane-files")).to_be_visible()
     expect(pg.locator("#mobile-top-bar")).to_be_visible()
-    pg.locator("#mnav-editor").click()
+
+    # Regression: opening a .md file in a new mobile session must render that .md file,
+    # never stale Monaco content from a previous session.
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(pg.locator("#pane-editor")).to_be_visible()
-    expect(pg.locator("#mobile-top-bar")).to_be_visible()
+    expect(pg.locator("#mob-ctx-label")).to_contain_text("file_a.txt")
+
+    pg.locator("#mnav-sessions").click()
+    pg.locator('#mob-sheet-hdr-action button', has_text="New Session").click()
+    pg.fill("#sess-name", "mob-md-check")
+    pg.fill("#sess-cmd", "bash --norc")
+    pg.locator("#btn-submit-session").click()
+    pg.locator("#mnav-files").click()
+    pg.locator('#file-tree .tree-node[data-path="notes.md"]').click()
+    expect(pg.locator("#pane-editor")).to_be_visible()
+    expect(pg.locator("#md-preview")).to_be_visible()
+    expect(pg.frame_locator("#md-preview").locator("h1")).to_have_text("Session Notes")
+    expect(pg.frame_locator("#md-preview").locator("body")).not_to_contain_text("ALPHA_CONTENT_111")
 
     # PWA manifest and icon endpoints serve cleanly
     assert pg.request.get(f"{live_daemon}/manifest.webmanifest").status == 200

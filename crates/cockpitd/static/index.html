@@ -1051,6 +1051,7 @@
     let fileLoadSeq = 0;
     let monacoEditor = null;
     let monacoReady = false;
+    let monacoLoadedFileKey = null;
     let ws = null;
     let reconnectTimer = null;
     let reconnectDelay = 500;
@@ -2280,11 +2281,18 @@
 
     function clearEditor() {
       openFileState = null;
+      monacoLoadedFileKey = null;
+      if (monacoReady && monacoEditor) {
+        monacoEditor.setValue("");
+      }
       document.getElementById("editor-empty").style.display = "flex";
       document.getElementById("monaco-host").style.display = "none";
-      document.getElementById("md-preview").style.display = "none";
+      const md = document.getElementById("md-preview");
+      md.style.display = "none";
+      md.srcdoc = "";
       document.getElementById("btn-md-preview").style.display = "none";
       document.getElementById("btn-save-file").style.display = "none";
+      updateMobileChrome();
     }
 
     async function openFileInSession(wsId, filePath, title) {
@@ -2393,27 +2401,34 @@
       document.getElementById("btn-md-preview").style.display = openFileState.isMarkdown ? "inline-block" : "none";
       document.getElementById("btn-save-file").style.display = openFileState.isBinary ? "none" : "inline-block";
 
+      // Always sync Monaco when switching to a different file (even if opening directly in mobile Markdown Preview)
+      // so stale content from a previous session can never bleed into the preview.
+      const fileKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
+      if (monacoReady && monacoEditor && monacoLoadedFileKey !== fileKey) {
+        const model = monacoEditor.getModel();
+        window.monaco.editor.setModelLanguage(model, langFromPath(openFileState.path));
+        monacoEditor.setValue(openFileState.isBinary ? `[Binary file: ${openFileState.path}]` : openFileState.originalContent);
+        monacoEditor.updateOptions({ readOnly: openFileState.isBinary });
+        monacoLoadedFileKey = fileKey;
+      }
+
       if (openFileState.previewMode && openFileState.isMarkdown) {
         document.getElementById("monaco-host").style.display = "none";
         const md = document.getElementById("md-preview");
         md.style.display = "block";
-        const src = monacoEditor ? monacoEditor.getValue() : openFileState.originalContent;
+        const src = (monacoReady && monacoEditor && monacoLoadedFileKey === fileKey)
+          ? monacoEditor.getValue()
+          : openFileState.originalContent;
         const rendered = window.marked ? window.marked.parse(src) : escapeHtml(src);
         md.srcdoc = buildSandboxedMarkdownDoc(rendered);
         document.getElementById("btn-md-preview").textContent = "Source";
+        updateDirtyIndicator();
         return;
       }
 
       document.getElementById("md-preview").style.display = "none";
       document.getElementById("monaco-host").style.display = "block";
       document.getElementById("btn-md-preview").textContent = "Preview";
-
-      if (monacoReady && monacoEditor) {
-        const model = monacoEditor.getModel();
-        window.monaco.editor.setModelLanguage(model, langFromPath(openFileState.path));
-        monacoEditor.setValue(openFileState.isBinary ? `[Binary file: ${openFileState.path}]` : openFileState.originalContent);
-        monacoEditor.updateOptions({ readOnly: openFileState.isBinary });
-      }
       updateDirtyIndicator();
     }
 
