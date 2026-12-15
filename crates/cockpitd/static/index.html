@@ -1209,9 +1209,9 @@
       let pinchStartDist = null;
       let pinchStartFont = 11;
       let zoomToastTimer = null;
-      const TMUX_STEP_PX = 28;
-      const NORMAL_STEP_PX = 14;
-      const WHEEL_MIN_INTERVAL_MS = 28;
+      const TMUX_STEP_PX = 14;
+      const NORMAL_STEP_PX = 13;
+      const WHEEL_MIN_INTERVAL_MS = 16;
 
       function touchDist(t1, t2) {
         return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -1300,7 +1300,9 @@
             inTmuxHistoryScroll = true;
             updateTerminalLivePill();
           }
-          ws.send(`\x1b[<${btn};${col};${row}M`);
+          const count = Math.min(Math.abs(steps), 3);
+          const seq = `\x1b[<${btn};${col};${row}M`;
+          for (let i = 0; i < count; i++) ws.send(seq);
         } else {
           term.scrollLines(-steps);
         }
