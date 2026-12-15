@@ -121,8 +121,6 @@ impl TmuxSessionRuntime {
                     "-T",
                     table,
                     key,
-                    "select-pane",
-                    ";",
                     "send-keys",
                     "-X",
                     "-N",
