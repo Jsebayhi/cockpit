@@ -106,7 +106,7 @@ impl TmuxSessionRuntime {
                 )));
             }
         }
-        // Smooth 1-line scroll granularity so mobile reading never jumps past paragraphs.
+        // Standard 3-line scroll granularity (fast on desktop mouse wheel, calibrated on mobile).
         let wheel_bindings: &[(&str, &str, &str)] = &[
             ("copy-mode", "WheelUpPane", "scroll-up"),
             ("copy-mode", "WheelDownPane", "scroll-down"),
@@ -124,7 +124,7 @@ impl TmuxSessionRuntime {
                     "send-keys",
                     "-X",
                     "-N",
-                    "1",
+                    "3",
                     cmd,
                 ])
                 .output();
