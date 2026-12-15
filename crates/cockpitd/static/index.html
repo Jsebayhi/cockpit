@@ -398,6 +398,7 @@
       backdrop-filter: blur(6px);
     }
     .term-live-pill.visible { display: inline-flex; }
+    .mob-term-float-more { display: none; }
 
     /* Native slide-up Bottom Sheet (mobile) */
     .mob-sheet-backdrop {
@@ -458,12 +459,21 @@
       header, .term-hdr, .sidebar-hdr, .ws-current-bar, .editor-bar, footer.session-bar {
         display: none !important;
       }
-      /* Unified 40px Content-First Mobile Top Bar */
+      /* Unified 40px Mobile Top Bar (hidden on Terminal for maximum edge-to-edge content) */
       .mobile-top-bar {
         display: flex; align-items: center; gap: 6px; flex-shrink: 0;
-        height: calc(40px + env(safe-area-inset-top));
+        height: calc(38px + env(safe-area-inset-top));
         padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
         background: var(--surface); border-bottom: 1px solid var(--border);
+      }
+      body.mob-pane-terminal .mobile-top-bar { display: none !important; }
+      body.mob-pane-terminal #pane-terminal { padding-top: env(safe-area-inset-top); }
+      .mob-term-float-more {
+        display: inline-flex; align-items: center; justify-content: center;
+        position: absolute; top: 6px; right: 6px; z-index: 6;
+        width: 30px; height: 30px; border-radius: 99px;
+        background: #161b22aa; border: 1px solid #30363d99; color: var(--muted);
+        font-size: 15px; backdrop-filter: blur(4px);
       }
       .mob-ctx-pill {
         flex: 1; min-width: 0; height: 30px; padding: 0 10px;
@@ -494,7 +504,7 @@
       }
 
       /* Terminal mobile ergonomics */
-      #xterm-container { padding: 2px 3px; overscroll-behavior: contain; touch-action: pan-y; }
+      #xterm-container { padding: 2px 3px; overscroll-behavior: contain; touch-action: none; }
       #xterm-container .xterm-viewport::-webkit-scrollbar { display: none; }
 
       /* Dual-Mode Mobile Keyboard Dock (Composer + 8-Key Raw Accessory Bar) */
@@ -568,7 +578,7 @@
     }
   </style>
 </head>
-<body>
+<body class="mob-pane-terminal">
   <div class="app">
     <header>
       <div class="hdr-left">
@@ -727,6 +737,7 @@
         </div>
         <div id="xterm-wrap">
           <div id="xterm-container"></div>
+          <button type="button" id="mob-term-float-more" class="mob-term-float-more" onclick="openMobileOverflowSheet()" title="Terminal actions">⋯</button>
           <button type="button" id="btn-term-live" class="term-live-pill" onclick="jumpTerminalToLive()">↓ Live</button>
           <div id="term-empty" class="term-empty">
             <div class="empty-card">
@@ -736,7 +747,7 @@
             </div>
           </div>
         </div>
-        <div id="mob-kb-dock" class="mob-kb-dock">
+        <div id="mob-kb-dock" class="mob-kb-dock raw-mode">
           <div id="mob-composer-row" class="mob-composer-row">
             <button type="button" id="btn-mob-raw-mode" class="mob-composer-btn" onclick="toggleMobileRawKeys(true)" title="Switch to raw terminal keys">&gt;_</button>
             <textarea id="mob-composer-input" class="mob-composer-input" rows="1" placeholder="Message agent…" autocorrect="on" spellcheck="true" enterkeyhint="send"></textarea>
@@ -1104,9 +1115,63 @@
     term.onWriteParsed(updateTerminalLivePill);
 
     function jumpTerminalToLive() {
+      if (term.buffer.active.type === "alternate" && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send("q");
+      }
       term.scrollToBottom();
       updateTerminalLivePill();
     }
+
+    // Smooth vertical touch-scrolling on mobile for BOTH tmux mouse mode (SGR wheel) and normal scrollback
+    (function setupMobileTerminalTouchScroll() {
+      const el = document.getElementById("xterm-container");
+      if (!el) return;
+      let lastY = null;
+      let accumY = 0;
+      let didScroll = false;
+      const LINE_PX = 18;
+
+      el.addEventListener("touchstart", (ev) => {
+        if (ev.touches.length !== 1) { lastY = null; return; }
+        lastY = ev.touches[0].clientY;
+        accumY = 0;
+        didScroll = false;
+      }, { passive: true });
+
+      el.addEventListener("touchmove", (ev) => {
+        if (ev.touches.length !== 1 || lastY === null) return;
+        const curY = ev.touches[0].clientY;
+        const dy = curY - lastY;
+        lastY = curY;
+        accumY += dy;
+        const lines = Math.trunc(accumY / LINE_PX);
+        if (lines === 0) return;
+        accumY -= lines * LINE_PX;
+        didScroll = true;
+        ev.preventDefault();
+
+        const useMouseWheel =
+          term.buffer.active.type === "alternate" ||
+          (term.modes && term.modes.mouseTrackingMode && term.modes.mouseTrackingMode !== "none");
+
+        if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
+          // Finger drags DOWN (lines > 0) -> scroll UP into history (SGR button 64).
+          // Finger drags UP (lines < 0) -> scroll DOWN toward live bottom (SGR button 65).
+          const seq = lines > 0 ? "\x1b[<64;1;1M" : "\x1b[<65;1;1M";
+          const count = Math.min(Math.abs(lines), 8);
+          for (let i = 0; i < count; i++) ws.send(seq);
+        } else {
+          // Normal xterm scrollback: finger down -> negative delta (scroll up)
+          term.scrollLines(-lines);
+        }
+      }, { passive: false });
+
+      el.addEventListener("touchend", () => {
+        lastY = null;
+        accumY = 0;
+        if (didScroll) didScroll = false;
+      }, { passive: true });
+    })();
 
     function fitAndResize(claim = false) {
       try {
@@ -2123,7 +2188,7 @@
         pre code { background: transparent; padding: 0; }
         blockquote { border-left: 3px solid #30363d; margin: 0; padding-left: 12px; color: #8b949e; }
         table { display: block; overflow-x: auto; border-collapse: collapse; }
-      </style></head><body>${bodyHtml}</body></html>`;
+      </style></head><body class="mob-pane-terminal">${bodyHtml}</body></html>`;
     }
 
     function applyOpenFileToEditor() {
@@ -2320,6 +2385,7 @@
 
     function setMobilePane(name) {
       currentMobilePane = name;
+      document.body.classList.toggle("mob-pane-terminal", name === "terminal");
       ["terminal", "files", "editor"].forEach((p) => {
         document.getElementById("pane-" + p).classList.toggle("mobile-active", p === name);
         const nav = document.getElementById("mnav-" + p);
