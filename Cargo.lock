@@ -229,8 +229,10 @@ dependencies = [
  "cockpit-ingress",
  "cockpit-session",
  "cockpitd",
+ "futures-util",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "uuid",
 ]

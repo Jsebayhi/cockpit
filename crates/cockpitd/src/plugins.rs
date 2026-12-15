@@ -441,24 +441,31 @@ pub async fn read_plugin_logs(id: &PluginId) -> Result<String, String> {
     Ok(text)
 }
 
-/// Serves HTTP/1.1 + WebSocket traffic on `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock` (`0600`)
+/// Serves HTTP/1.1 + WebSocket traffic on `$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock` (`0600`)
 /// for external reverse proxies and containerized tunnels (physically separate from loopback trust).
 #[cfg(unix)]
-pub async fn serve_remote_ingress_unix_socket(
+pub async fn serve_remote_ingress_unix_socket(router: Router, shutdown_rx: watch::Receiver<bool>) {
+    let Some(dir) = runtime_cockpit_dir() else {
+        tracing::warn!("XDG_RUNTIME_DIR not set; skipping remote-ingress.sock listener");
+        return;
+    };
+    serve_remote_ingress_unix_socket_at(&dir, router, shutdown_rx).await;
+}
+
+/// Path-injectable implementation of `serve_remote_ingress_unix_socket` for hermetic testing.
+#[cfg(unix)]
+pub async fn serve_remote_ingress_unix_socket_at(
+    dir: &Path,
     router: Router,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(dir) = runtime_cockpit_dir() else {
-        tracing::warn!("XDG_RUNTIME_DIR not set; skipping remote-ingress.sock listener");
-        return;
-    };
-    if let Err(err) = fs::create_dir_all(&dir) {
+    if let Err(err) = fs::create_dir_all(dir) {
         tracing::error!("Failed to create runtime dir {}: {err}", dir.display());
         return;
     }
-    if let Err(err) = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)) {
+    if let Err(err) = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)) {
         tracing::error!("Failed to chmod 0700 {}: {err}", dir.display());
         return;
     }

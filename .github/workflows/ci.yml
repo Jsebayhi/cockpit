@@ -48,7 +48,7 @@ jobs:
           cargo deny check
           cargo nextest run --workspace
           cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
-          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 65
+          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
           cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
   ui-e2e:

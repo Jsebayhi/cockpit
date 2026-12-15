@@ -19,7 +19,7 @@ All development tasks must be executed via standard `just` verbs (configured in 
 * `just test` — Fast process-isolated unit test runner via `cargo nextest` (< 1.5s target).
 * `just lint` — Strict Clippy verification enforcing zero warnings (`-D warnings`) + `cargo fmt --check`.
 * `just fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
-* `just coverage` — Dual line coverage gates (`cargo-llvm-cov`): enforces `>= 95%` on pure `cockpit-core` & `cockpit-ingress` AND `>= 65%` across ALL production crates (`cockpit-core`, `cockpit-ingress`, `cockpit-session`, `cockpitd`; zero excluded production crates).
+* `just coverage` — Dual line coverage gates (`cargo-llvm-cov`): enforces `>= 95%` on pure `cockpit-core` & `cockpit-ingress` AND `>= 80%` across ALL production crates (`cockpit-core`, `cockpit-ingress`, `cockpit-session`, `cockpitd`; zero excluded production crates).
 * `just mutants` — Mutation test quality gate (`cargo-mutants`, proves zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
 * `just test-ui` — Hermetic Playwright E2E UI test suite against compiled `cockpitd` + private `tmux` (auto-detects local venv, also enforced as a blocking `ui-e2e` job in `.github/workflows/ci.yml`).
 * `just verify` — Complete fast-gate verification pipeline: `check`, `lint`, `deny`, `test` (including `cockpit-core` boundary, in-process Axum router integration tests, & Docker hygiene assertions).

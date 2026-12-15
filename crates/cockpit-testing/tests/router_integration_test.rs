@@ -12,11 +12,13 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Extension;
 use cockpit_core::CockpitState;
-use cockpit_session::AtomicStateStore;
+use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpit_testing::MockSessionRuntime;
 use cockpitd::build_router;
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -578,6 +580,697 @@ async fn router_full_workspace_file_profile_session_and_sync_lifecycle(
     )
     .await?;
     assert_eq!(st, StatusCode::NO_CONTENT);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let ws_root = dir.0.join("ws-edge");
+    fs::create_dir_all(&ws_root)?;
+    fs::write(ws_root.join("doc.txt"), "initial\n")?;
+    fs::write(ws_root.join("bin.dat"), b"\x00\x01\x02\x03")?;
+
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            lan_token: Some("b".repeat(64)),
+            ..AuthConfig::default()
+        },
+    );
+    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    let missing_id = Uuid::new_v4();
+
+    // Workspace error branches
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "name": " ", "root_path": ws_root.to_string_lossy() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/workspaces/{missing_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, ws) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "name": "Edge", "root_path": ws_root.to_string_lossy() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ws_id = ws
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ws id")?
+        .to_owned();
+
+    // File error & binary branches: missing path (400), traversal (403), missing file (404), binary read, stale ETag (409), duplicate create (409)
+    let (st, _) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/file"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/file?path=../etc/passwd"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/file?path=does-not-exist.txt"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, bin_view) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/file?path=bin.dat"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        bin_view.get("is_binary").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let (st, _) = json_req(
+        &router,
+        Method::PUT,
+        &format!("/api/v1/workspaces/{ws_id}/file"),
+        Some(json!({ "path": "doc.txt", "etag": "wrong-etag", "content": "x" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws_id}/fs/file"),
+        Some(json!({ "path": "doc.txt", "content": "dup" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, _) = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/workspaces/{ws_id}/fs?path=missing.txt"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Session & profile 404s + PATCH /sessions/{id}/navigation + NavigationContext tabs + PATCH /ambient
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(json!({ "workspace_id": missing_id, "name": "bad", "command": "bash" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/sessions/{missing_id}/scrollback"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/profiles/{missing_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let (st, sess) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(json!({ "workspace_id": ws_id, "name": "edge-sess", "command": "bash" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let sess_id = sess
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or("missing sess id")?
+        .to_owned();
+
+    let (st, _) = json_req(
+        &router,
+        Method::PATCH,
+        &format!("/api/v1/sessions/{sess_id}/navigation"),
+        Some(json!({ "expanded_dirs": ["src"] })),
+    )
+    .await?;
+    assert!(st.is_success());
+
+    let (st, ctx) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/navigation-contexts",
+        Some(json!({ "workspace_id": ws_id, "name": "Ctx Tabs" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ctx_id = ctx
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ctx id")?
+        .to_owned();
+
+    let (st, ctab) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs"),
+        Some(json!({ "title": "doc.txt", "payload": { "kind": "file", "path": "doc.txt" } })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ctab_id = ctab
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ctab id")?
+        .to_owned();
+
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs/{ctab_id}/focus"),
+        None,
+    )
+    .await?;
+    assert!(st.is_success());
+    let (st, _) = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs/{ctab_id}"),
+        None,
+    )
+    .await?;
+    assert!(st.is_success());
+
+    let (st, _) = json_req(
+        &router,
+        Method::PATCH,
+        "/api/v1/ambient",
+        Some(json!({ "workspace_id": ws_id, "expanded_dirs": ["docs"] })),
+    )
+    .await?;
+    assert!(st.is_success());
+
+    // Plugin list + invalid ID (400) + missing plugin start/stop/logs (502) + invalid remote-user (400)
+    let (st, _) = json_req(&router, Method::GET, "/api/v1/plugins", None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = json_req(&router, Method::POST, "/api/v1/plugins/BAD!/start", None).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/plugins/nonexistent-plugin/start",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/plugins/nonexistent-plugin/stop",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let (st, _) = json_req(
+        &router,
+        Method::GET,
+        "/api/v1/plugins/nonexistent-plugin/logs",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+
+    let (st, _) = json_req(
+        &router,
+        Method::PUT,
+        "/api/v1/ingress/remote-user",
+        Some(json!({ "allowed_user": "invalid user with spaces" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Pair LAN with wrong token -> 401; disable LAN when inactive -> 200
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/auth/pair",
+        Some(json!({ "token": "wrong" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/ingress/lan",
+        Some(json!({ "enabled": false })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    Ok(())
+}
+
+struct TmuxSocketCleanup(PathBuf);
+impl Drop for TmuxSocketCleanup {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .args(["-S", &self.0.to_string_lossy(), "kill-server"])
+            .output();
+    }
+}
+
+#[tokio::test]
+async fn live_websocket_pty_tmux_and_sse_stream_work() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let ws_root = dir.0.join("ws-live");
+    fs::create_dir_all(&ws_root)?;
+    fs::write(ws_root.join("sync.txt"), "v1\n")?;
+
+    let sock_path = dir.0.join("tmux.sock");
+    let _tmux_cleanup = TmuxSocketCleanup(sock_path.clone());
+    let runtime = TmuxSessionRuntime::new(sock_path)?;
+    let app = Arc::new(AppState::new(
+        CockpitState::new(),
+        Box::new(runtime),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig::default(),
+    ));
+    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    // Create workspace & real tmux bash session via in-process router
+    let client_router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    let (st, ws) = json_req(
+        &client_router,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "name": "LiveWS", "root_path": ws_root.to_string_lossy() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ws_id = ws
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ws id")?
+        .to_owned();
+
+    let (st, sess) = json_req(
+        &client_router,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(json!({ "workspace_id": ws_id, "name": "live-bash", "command": "bash --norc" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let sess_id = sess
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or("missing session_id")?
+        .to_owned();
+
+    // Connect real WebSocket client to live PTY bridge
+    let ws_url = format!("ws://{addr}/api/v1/sessions/{sess_id}/ws?cols=80&rows=24");
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+
+    // 1. Verify ping -> pong control frame
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            r#"{"type":"ping"}"#.into(),
+        ))
+        .await?;
+    let mut got_pong = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), ws_stream.next()).await
+        {
+            if t.as_str() == r#"{"type":"pong"}"# {
+                got_pong = true;
+                break;
+            }
+        }
+    }
+    assert!(got_pong, "expected pong control frame from WS bridge");
+
+    // 2. Send resize + command and verify echoed output arrives over binary PTY frames
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            r#"{"type":"resize","cols":90,"rows":28,"claim":true}"#.into(),
+        ))
+        .await?;
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            "echo COCKPIT_PTY_BRIDGE_OK\r".into(),
+        ))
+        .await?;
+
+    let mut collected = String::new();
+    let deadline2 = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+    while tokio::time::Instant::now() < deadline2 && !collected.contains("COCKPIT_PTY_BRIDGE_OK") {
+        if let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(b)))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), ws_stream.next()).await
+        {
+            collected.push_str(&String::from_utf8_lossy(&b));
+        }
+    }
+    assert!(
+        collected.contains("COCKPIT_PTY_BRIDGE_OK"),
+        "expected PTY output to contain marker, got: {collected:?}"
+    );
+    let _ = ws_stream.close(None).await;
+
+    // 3. Verify GET /api/v1/events SSE stream delivers live file_changed broadcast
+    let mut sse_stream = tokio::net::TcpStream::connect(addr).await?;
+    sse_stream
+        .write_all(
+            format!(
+                "GET /api/v1/events HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let mut sse_buf = [0_u8; 1024];
+    let n_hdr = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_stream.read(&mut sse_buf),
+    )
+    .await??;
+    assert!(String::from_utf8_lossy(sse_buf.get(..n_hdr).unwrap_or_default()).contains("200 OK"));
+
+    let (_, fview) = json_req(
+        &client_router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/file?path=sync.txt"),
+        None,
+    )
+    .await?;
+    let etag = fview
+        .get("etag")
+        .and_then(Value::as_str)
+        .ok_or("missing etag")?;
+    let (st, _) = json_req(
+        &client_router,
+        Method::PUT,
+        &format!("/api/v1/workspaces/{ws_id}/file"),
+        Some(json!({ "path": "sync.txt", "etag": etag, "content": "v2\n" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let n_ev = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sse_stream.read(&mut sse_buf),
+    )
+    .await??;
+    let ev_txt = String::from_utf8_lossy(sse_buf.get(..n_ev).unwrap_or_default());
+    assert!(
+        ev_txt.contains("file_changed"),
+        "expected SSE event, got: {ev_txt}"
+    );
+
+    server_task.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_ingress_unix_socket_enforces_remote_proxy_auth_and_shuts_down(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            remote_allowed_user: Some("owner@example.com".to_owned()),
+            ..AuthConfig::default()
+        },
+    );
+    let remote_router =
+        build_router(Arc::clone(&app)).layer(Extension(IngressChannel::RemoteProxy));
+    let (tx, rx) = tokio::sync::watch::channel(false);
+
+    let dir_path = dir.0.clone();
+    let handle = tokio::spawn(async move {
+        cockpitd::plugins::serve_remote_ingress_unix_socket_at(&dir_path, remote_router, rx).await;
+    });
+
+    let sock_path = dir.0.join("ingress").join("remote-ingress.sock");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline && !sock_path.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(sock_path.exists(), "expected remote-ingress.sock to bind");
+
+    // Helper for raw HTTP/1.1 request over the Unix socket
+    async fn unix_http(
+        sock: &PathBuf,
+        raw_req: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let mut s = tokio::net::UnixStream::connect(sock).await?;
+        s.write_all(raw_req.as_bytes()).await?;
+        let mut out = Vec::new();
+        let mut buf = [0_u8; 2048];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut buf)).await??;
+        if let Some(sl) = buf.get(..n) {
+            out.extend_from_slice(sl);
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    let health = unix_http(
+        &sock_path,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    assert!(health.starts_with("HTTP/1.1 200 OK"));
+
+    let unauth = unix_http(
+        &sock_path,
+        "GET /api/v1/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    assert!(unauth.starts_with("HTTP/1.1 403 Forbidden"));
+
+    let authed = unix_http(
+        &sock_path,
+        "GET /api/v1/state HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: owner@example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    assert!(authed.starts_with("HTTP/1.1 200 OK"));
+
+    let _ = tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{SessionId, ViewportGeometry};
+    use cockpit_session::{SessionLaunchConfig, SessionRuntime, SessionRuntimeError};
+
+    let dir = TempDir::new()?;
+
+    // 1. Default SessionRuntime::attach_pty returns unsupported error on MockSessionRuntime
+    let mock = MockSessionRuntime::new();
+    let geom = ViewportGeometry::new(80, 24)?;
+    assert!(mock.attach_pty(SessionId::new(), geom).is_err());
+
+    // 2. TmuxSessionRuntime error paths: invalid workspace dir, NotFound on missing session, empty list
+    let sock_path = dir.0.join("edge-tmux.sock");
+    let _cleanup = TmuxSocketCleanup(sock_path.clone());
+    let mut tmux = TmuxSessionRuntime::new(sock_path)?;
+    assert!(tmux.list_live_sessions()?.is_empty());
+
+    let bad_cfg = SessionLaunchConfig {
+        session_id: SessionId::new(),
+        workspace_dir: dir.0.join("does-not-exist"),
+        command: vec!["bash".to_owned()],
+        geometry: geom,
+        env: std::collections::HashMap::new(),
+        mouse_mode: true,
+    };
+    assert!(matches!(
+        tmux.launch_session(bad_cfg),
+        Err(SessionRuntimeError::InvalidWorkspaceDir(_))
+    ));
+
+    let ghost = SessionId::new();
+    assert!(tmux.resize_session(ghost, geom).is_err());
+    assert!(tmux.send_literal(ghost, "hi").is_err());
+    assert!(tmux.send_key(ghost, "Enter").is_err());
+    assert!(tmux.capture_pane(ghost, 50).is_err());
+    assert!(tmux.terminate_session(ghost).is_err());
+
+    // 3. WebSocket attach to a non-existent session cleanly closes with 4000 session_exited
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            lan_token: None,
+            ..AuthConfig::default()
+        },
+    );
+    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let ws_url = format!(
+        "ws://{addr}/api/v1/sessions/{}/ws?cols=80&rows=24",
+        Uuid::new_v4()
+    );
+    let (mut ws_stream, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), ws_stream.next()).await?;
+    assert!(first.is_some());
+    srv.abort();
+
+    // 4. HomeLan channel when lan_token is None -> 403; wrong token -> 401; header token -> 200
+    let lan_disabled = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
+    let (st, _) = json_req(&lan_disabled, Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let app_lan = make_app(
+        &dir,
+        AuthConfig {
+            lan_token: Some("c".repeat(64)),
+            ..AuthConfig::default()
+        },
+    );
+    let lan_router = build_router(Arc::clone(&app_lan)).layer(Extension(IngressChannel::HomeLan));
+    let bad_hdr_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/state")
+        .header("X-Cockpit-Lan-Token", "wrong")
+        .body(Body::empty())?;
+    let (st, _, _) = send_req(&lan_router, bad_hdr_req).await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let ok_hdr_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/state")
+        .header("X-Cockpit-Lan-Token", "c".repeat(64))
+        .body(Body::empty())?;
+    let (st, _, _) = send_req(&lan_router, ok_hdr_req).await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 5. parse_default_gateway_mac malformed/empty edge cases & LanConfig::from_env default
+    assert!(cockpitd::lan::parse_default_gateway_mac("", "").is_none());
+    assert!(cockpitd::lan::parse_default_gateway_mac(
+        "Iface\tDestination\neth0\t01000000\t0101A8C0\t0003\t0\t0\t100\n",
+        ""
+    )
+    .is_none());
+    assert!(cockpitd::lan::LanConfig::from_env()?.is_none());
+
+    // 6. Live serve_lan_https TLS bind, accept, and graceful shutdown (using container's real gateway MAC)
+    if let Some(real_mac) = cockpitd::lan::detect_default_gateway_mac() {
+        let free_port = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
+            probe.local_addr()?.port()
+        };
+        let lan_cfg = cockpitd::lan::LanConfig {
+            lan_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            lan_port: free_port,
+            gateway_mac: real_mac,
+        };
+        assert_eq!(lan_cfg.url(), format!("https://127.0.0.1:{free_port}"));
+        let acceptor = cockpitd::lan::ensure_lan_tls_acceptor(
+            &dir.0.join("lan-tls"),
+            lan_cfg.lan_ip,
+            "cockpit-test",
+        )?;
+        let lan_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (lan_tx, lan_rx) = tokio::sync::watch::channel(false);
+        let lan_srv_router =
+            build_router(Arc::clone(&app_lan)).layer(Extension(IngressChannel::HomeLan));
+        let lan_active_c = Arc::clone(&lan_active);
+        let lan_handle = tokio::spawn(async move {
+            cockpitd::lan::serve_lan_https(lan_cfg, acceptor, lan_srv_router, lan_active_c, lan_rx)
+                .await;
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && !lan_active.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(lan_active.load(std::sync::atomic::Ordering::SeqCst));
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", free_port)).await?;
+        let _ = tcp.write_all(b"not-tls").await;
+        drop(tcp);
+        let _ = lan_tx.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), lan_handle).await;
+        assert!(!lan_active.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    // 7. Deterministic coverage for plugins::inspect_plugin, AtomicStateStore missing load, and files::delete_path recursive dir
+    let dummy_plugin = cockpitd::plugins::parse_unit_metadata(
+        cockpit_core::PluginId::new("nonexistent-unit")?,
+        "[Unit]\nDescription=Test plugin\nX-Cockpit-Label=Test\n",
+    );
+    let snap = cockpitd::plugins::inspect_plugin(&dummy_plugin, true).await;
+    assert_eq!(snap.label, "Test");
+    assert!(snap.can_manage);
+
+    let fresh_store = AtomicStateStore::new(dir.0.join("nested/new-state.json"));
+    let loaded_empty = fresh_store.load()?;
+    assert!(loaded_empty.workspaces().is_empty());
+    fresh_store.save(&loaded_empty)?;
+    assert!(dir.0.join("nested/new-state.json").is_file());
+
+    let fs_dir = dir.0.join("fs-edges");
+    fs::create_dir_all(fs_dir.join("sub/deep"))?;
+    fs::write(fs_dir.join("sub/deep/f.txt"), "hello")?;
+    let listed = cockpitd::files::list_directory(&fs_dir, "sub")?;
+    assert_eq!(listed.len(), 1);
+    assert!(
+        cockpitd::files::write_file_atomic(&fs_dir, "sub/deep/f.txt", "bad-etag", "x").is_err()
+    );
+    assert!(cockpitd::files::rename_path(&fs_dir, "sub/deep/f.txt", "sub/deep/f.txt").is_err());
+    cockpitd::files::delete_path(&fs_dir, "sub")?;
+    assert!(!fs_dir.join("sub").exists());
 
     Ok(())
 }

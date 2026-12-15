@@ -82,10 +82,10 @@ verify: check lint deny test
 
 # Line coverage gates via cargo-llvm-cov:
 # 1. >= 95% on pure domain & ingress crates (cockpit-core, cockpit-ingress)
-# 2. >= 65% across ALL production crates (zero excluded production crates; only test helpers & main.rs excluded)
+# 2. >= 80% across ALL production crates (zero excluded production crates; only test helpers & main.rs excluded)
 coverage: dev-up
     docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
-    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 65
+    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
 # Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
 mutants: dev-up
