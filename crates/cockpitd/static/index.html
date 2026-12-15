@@ -1214,6 +1214,8 @@
       if (!el) return;
       let lastY = null;
       let startY = null;
+      let lastTs = 0;
+      let velocity = 0; // EMA px/ms
       let lastTouch = null;
       let accumY = 0;
       let totalMoved = 0;
@@ -1223,6 +1225,13 @@
       let zoomToastTimer = null;
       const TMUX_STEP_PX = 14;
       const NORMAL_STEP_PX = 13;
+
+      function speedMultiplier(absVelPxPerMs) {
+        // 1x for slow careful reading (<0.35 px/ms), ramping smoothly up to 5.5x on fast swipes.
+        if (absVelPxPerMs <= 0.35) return 1;
+        const extra = (absVelPxPerMs - 0.35) * 3.2;
+        return Math.min(5.5, 1 + extra);
+      }
 
       function touchDist(t1, t2) {
         return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -1263,7 +1272,7 @@
         if (steps === 0) return;
 
         if (useMouseWheel && ws && ws.readyState === WebSocket.OPEN) {
-          const count = Math.min(Math.abs(steps), 8);
+          const count = Math.min(Math.abs(steps), 36);
           const applied = steps > 0 ? count : -count;
           accumY -= applied * stepPx;
           const { col, row } = lastTouch ? touchToCell(lastTouch) : { col: 1, row: 1 };
@@ -1297,6 +1306,8 @@
         lastTouch = ev.touches[0];
         startY = lastTouch.clientY;
         lastY = startY;
+        lastTs = performance.now();
+        velocity = 0;
         accumY = 0;
         totalMoved = 0;
       }, { passive: true });
@@ -1316,9 +1327,14 @@
         if (ev.touches.length !== 1 || lastY === null) return;
         const touch = ev.touches[0];
         lastTouch = touch;
+        const now = performance.now();
         const dy = touch.clientY - lastY;
+        const dt = Math.max(now - lastTs, 1);
         lastY = touch.clientY;
-        accumY += dy;
+        lastTs = now;
+        const instVel = Math.abs(dy) / dt;
+        velocity = velocity * 0.55 + instVel * 0.45;
+        accumY += dy * speedMultiplier(velocity);
         totalMoved += Math.abs(dy);
         if (totalMoved > 4) {
           // Claim gesture immediately so xterm never processes stray touch selection mid-drag
