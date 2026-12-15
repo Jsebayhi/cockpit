@@ -2014,6 +2014,7 @@ enum WsControlFrame {
         #[serde(default)]
         claim: bool,
     },
+    Ping,
 }
 
 pub async fn session_ws(
@@ -2112,13 +2113,30 @@ async fn handle_session_ws(
     let pty = Arc::new(std::sync::Mutex::new(pty));
 
     let mut pty_eof = false;
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await; // consume immediate first tick
+
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             chunk = rx.recv() => {
-                let Some(bytes) = chunk else {
+                let Some(mut bytes) = chunk else {
                     pty_eof = true;
                     break;
                 };
+                // Coalesce immediately-ready PTY chunks (up to 32 KiB) so full tmux scroll redraws
+                // arrive in a single WebSocket frame with minimal paint/network jitter.
+                while bytes.len() < 32 * 1024 {
+                    match rx.try_recv() {
+                        Ok(more) => bytes.extend_from_slice(&more),
+                        Err(_) => break,
+                    }
+                }
                 if sender.send(Message::Binary(bytes.into())).await.is_err() {
                     break;
                 }
@@ -2131,28 +2149,39 @@ async fn handle_session_ws(
                     Message::Text(text) => {
                         let s: &str = &text;
                         if s.starts_with('{') {
-                            if let Ok(WsControlFrame::Resize { cols, rows, claim }) =
-                                serde_json::from_str::<WsControlFrame>(s)
-                            {
-                                if let Ok(geom) = ViewportGeometry::new(cols, rows) {
-                                    let allowed = if let Ok(mut leases) = app.leases.lock() {
-                                        let lease = leases
-                                            .entry(session_id)
-                                            .or_insert_with(|| ViewportLease::new(geom));
-                                        if claim || lease.holder().is_none() {
-                                            lease.claim(client_id);
-                                        }
-                                        lease.authorize_resize(client_id, geom).is_ok()
-                                    } else {
-                                        false
-                                    };
-                                    if allowed {
-                                        if let Ok(guard) = pty.lock() {
-                                            let _ = guard.resize(geom);
+                            match serde_json::from_str::<WsControlFrame>(s) {
+                                Ok(WsControlFrame::Ping) => {
+                                    if sender
+                                        .send(Message::Text(r#"{"type":"pong"}"#.into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                Ok(WsControlFrame::Resize { cols, rows, claim }) => {
+                                    if let Ok(geom) = ViewportGeometry::new(cols, rows) {
+                                        let allowed = if let Ok(mut leases) = app.leases.lock() {
+                                            let lease = leases
+                                                .entry(session_id)
+                                                .or_insert_with(|| ViewportLease::new(geom));
+                                            if claim || lease.holder().is_none() {
+                                                lease.claim(client_id);
+                                            }
+                                            lease.authorize_resize(client_id, geom).is_ok()
+                                        } else {
+                                            false
+                                        };
+                                        if allowed {
+                                            if let Ok(guard) = pty.lock() {
+                                                let _ = guard.resize(geom);
+                                            }
                                         }
                                     }
+                                    continue;
                                 }
-                                continue;
+                                Err(_) => {}
                             }
                         }
                         if let Ok(mut leases) = app.leases.lock() {

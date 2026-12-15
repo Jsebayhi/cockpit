@@ -11,7 +11,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon.svg" />
   <title>Cockpit</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css" />
   <style>
     :root {
       color-scheme: dark;
@@ -1028,8 +1028,9 @@
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
@@ -1152,6 +1153,16 @@
     const fitAddon = new window.FitAddon.FitAddon();
     term.loadAddon(fitAddon);
     term.open(document.getElementById("xterm-container"));
+    // GPU-accelerated WebGL terminal renderer (same as ttyd) with safe fallback if unavailable.
+    if (window.WebglAddon && window.WebglAddon.WebglAddon) {
+      try {
+        const webglAddon = new window.WebglAddon.WebglAddon();
+        webglAddon.onContextLoss(() => {
+          try { webglAddon.dispose(); } catch (_) {}
+        });
+        term.loadAddon(webglAddon);
+      } catch (_) {}
+    }
     fitAddon.fit();
 
     function setMobileCtrlArmed(armed) {
@@ -2503,10 +2514,20 @@
       await refreshState();
     }
 
+    let wsConnectTimer = null;
+    let wsPingTimer = null;
+    let resumeInFlight = false;
+
     function connectWs(sessionId, force = false) {
-      if (!force && ws && ws._sessionId === sessionId && ws.readyState <= 1) return;
+      if (!force && ws && ws._sessionId === sessionId && ws.readyState === WebSocket.OPEN) return;
+      if (!force && ws && ws._sessionId === sessionId && ws.readyState === WebSocket.CONNECTING) {
+        const ageMs = Date.now() - (ws._createdAt || 0);
+        if (ageMs < 4000) return;
+      }
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-      if (ws) { ws.onclose = null; ws.close(); ws = null; }
+      if (wsConnectTimer) { clearTimeout(wsConnectTimer); wsConnectTimer = null; }
+      if (wsPingTimer) { clearTimeout(wsPingTimer); wsPingTimer = null; }
+      if (ws) { ws.onclose = null; ws.onerror = null; try { ws.close(); } catch (_) {} ws = null; }
 
       term.reset();
       fitAddon.fit();
@@ -2515,19 +2536,34 @@
       const sock = new WebSocket(url);
       sock.binaryType = "arraybuffer";
       sock._sessionId = sessionId;
+      sock._createdAt = Date.now();
       ws = sock;
 
+      // Never allow a mobile WebSocket to hang forever in CONNECTING after phone sleep.
+      wsConnectTimer = setTimeout(() => {
+        if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
+          try { sock.close(); } catch (_) {}
+        }
+      }, 5000);
+
       sock.onopen = () => {
+        if (wsConnectTimer) { clearTimeout(wsConnectTimer); wsConnectTimer = null; }
         reconnectDelay = 500;
         setStatus("ok", "Connected");
-        fitAndResize();
+        fitAndResize(isMobileViewport());
         if (!isMobileViewport()) term.focus();
       };
       sock.onmessage = (ev) => {
+        if (typeof ev.data === "string" && ev.data === '{"type":"pong"}') {
+          if (wsPingTimer) { clearTimeout(wsPingTimer); wsPingTimer = null; }
+          return;
+        }
         if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
         else if (typeof ev.data === "string") term.write(ev.data);
       };
       sock.onclose = (ev) => {
+        if (wsConnectTimer) { clearTimeout(wsConnectTimer); wsConnectTimer = null; }
+        if (wsPingTimer) { clearTimeout(wsPingTimer); wsPingTimer = null; }
         if (ws === sock) ws = null;
         if (ev.code === 4000 || ev.reason === "session_exited") {
           term.reset();
@@ -2543,33 +2579,75 @@
       };
     }
 
-    // --- Mobile Wake-Up / Foreground Auto-Reconnect (eliminates zombie WebSockets after phone sleep) ---
-    let lastHiddenAt = 0;
-    function handleAppResume(forceReconnect = false) {
-      const awayMs = lastHiddenAt > 0 ? Date.now() - lastHiddenAt : 0;
-      lastHiddenAt = 0;
-      const shouldForce = forceReconnect || awayMs >= 1000 || !ws || ws.readyState !== WebSocket.OPEN;
-      if (!shouldForce) return;
-      reconnectDelay = 500;
-      const active = getActiveSession();
-      if (active) {
-        setStatus("err", "Reconnecting...");
-        connectWs(active.id, true);
+    // --- Bulletproof Mobile Wake-Up / Focus Auto-Restore (Health Probe + Ping/Pong Watchdog) ---
+    async function waitForDaemonReachable(maxAttempts = 4) {
+      for (let i = 0; i < maxAttempts; i++) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 2500);
+          const res = await fetch("/healthz", { cache: "no-store", signal: ctrl.signal });
+          clearTimeout(t);
+          if (res.ok) return true;
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 500));
       }
-      refreshState().catch(() => {});
+      return false;
+    }
+
+    async function verifyOrReconnectOnResume(forceImmediately = false) {
+      if (resumeInFlight) return;
+      resumeInFlight = true;
+      try {
+        const reachable = await waitForDaemonReachable(4);
+        if (!reachable) {
+          setStatus("err", "Offline — retrying...");
+          return;
+        }
+        await refreshState().catch(() => {});
+        const active = getActiveSession();
+        if (!active) return;
+
+        if (forceImmediately || !ws || ws.readyState !== WebSocket.OPEN || ws._sessionId !== active.id) {
+          setStatus("err", "Reconnecting...");
+          connectWs(active.id, true);
+          return;
+        }
+
+        // Socket claims OPEN: prove it's not a half-open zombie TCP socket via 1.5s ping/pong probe.
+        if (wsPingTimer) { clearTimeout(wsPingTimer); wsPingTimer = null; }
+        const targetSock = ws;
+        wsPingTimer = setTimeout(() => {
+          wsPingTimer = null;
+          if (ws === targetSock) {
+            setStatus("err", "Reconnecting...");
+            connectWs(active.id, true);
+          }
+        }, 1500);
+        try {
+          targetSock.send('{"type":"ping"}');
+        } catch (_) {
+          if (wsPingTimer) { clearTimeout(wsPingTimer); wsPingTimer = null; }
+          connectWs(active.id, true);
+        }
+      } finally {
+        resumeInFlight = false;
+      }
     }
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") {
-        lastHiddenAt = Date.now();
-      } else if (document.visibilityState === "visible") {
-        handleAppResume(false);
+      if (document.visibilityState === "visible") {
+        verifyOrReconnectOnResume(false);
       }
     });
-    window.addEventListener("pageshow", (ev) => {
-      if (ev.persisted) handleAppResume(true);
+    window.addEventListener("focus", () => {
+      verifyOrReconnectOnResume(false);
     });
-    window.addEventListener("online", () => handleAppResume(true));
+    window.addEventListener("pageshow", (ev) => {
+      if (ev.persisted) verifyOrReconnectOnResume(true);
+    });
+    window.addEventListener("online", () => {
+      verifyOrReconnectOnResume(true);
+    });
 
     // --- Panel Toggles ---
     function toggleDesktopPane(name) {
