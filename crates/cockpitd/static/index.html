@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0d1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
   <title>Cockpit</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
   <style>
@@ -378,15 +385,186 @@
     }
     .profile-form-card.open { display: flex; }
 
+    /* Mobile-only shell elements (hidden on desktop >= 769px) */
+    .mobile-top-bar { display: none; }
+    .mob-kb-dock { display: none; }
+    .tree-mob-more { display: none; }
+    .term-live-pill {
+      position: absolute; right: 10px; bottom: 10px; z-index: 6;
+      display: none; align-items: center; gap: 4px;
+      padding: 5px 11px; border-radius: 99px;
+      background: #1f6febdd; color: #fff; border: 1px solid #58a6ff88;
+      font-size: 12px; font-weight: 600; box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+      backdrop-filter: blur(6px);
+    }
+    .term-live-pill.visible { display: inline-flex; }
+
+    /* Native slide-up Bottom Sheet (mobile) */
+    .mob-sheet-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: rgba(0, 0, 0, 0.62); backdrop-filter: blur(2px);
+      align-items: flex-end; justify-content: center;
+    }
+    .mob-sheet-backdrop.open { display: flex; }
+    .mob-sheet {
+      width: 100%; max-width: 520px; max-height: 80dvh;
+      background: var(--surface); border-top: 1px solid var(--border);
+      border-radius: 16px 16px 0 0; display: flex; flex-direction: column;
+      padding-bottom: max(12px, env(safe-area-inset-bottom));
+      box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.6);
+      overflow: hidden;
+    }
+    .mob-sheet-handle {
+      width: 36px; height: 4px; border-radius: 99px;
+      background: var(--border); margin: 8px auto 4px auto; flex-shrink: 0;
+    }
+    .mob-sheet-hdr {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 14px 10px 14px; border-bottom: 1px solid var(--border);
+      font-size: 14px; font-weight: 700; flex-shrink: 0;
+    }
+    .mob-sheet-body {
+      overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;
+      overscroll-behavior: contain;
+    }
+    .mob-sheet-row {
+      display: flex; align-items: center; gap: 10px; min-height: 48px;
+      padding: 8px 10px; border-radius: 10px; background: var(--surface-2);
+      border: 1px solid transparent; color: var(--text); width: 100%; text-align: left;
+    }
+    .mob-sheet-row.active { border-color: var(--accent); background: #1f6feb1f; }
+    .mob-sheet-row.danger { color: var(--red); }
+    .mob-sheet-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .mob-sheet-row-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mob-sheet-row-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mob-sheet-section { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 6px 4px 2px 4px; }
+    .mob-chip-row { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px 0; scrollbar-width: none; }
+    .mob-chip-row::-webkit-scrollbar { display: none; }
+    .mob-chip {
+      flex-shrink: 0; padding: 7px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .mob-chip.active { background: #1f6feb26; border-color: var(--accent); color: var(--accent); }
+
     @media (max-width: 768px) {
-      header { grid-template-columns: 1fr auto; }
-      .hdr-center { display: none; }
+      html, body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+      button, .tree-node, .tab, .mob-sheet-row, .mob-chip { touch-action: manipulation; }
+      input, select, textarea { font-size: 16px !important; }
+      .app {
+        position: fixed; top: var(--vv-top, 0px); left: 0; right: 0;
+        height: var(--vvh, 100dvh);
+      }
+      /* Retire all stacked desktop bars on mobile */
+      header, .term-hdr, .sidebar-hdr, .ws-current-bar, .editor-bar, footer.session-bar {
+        display: none !important;
+      }
+      /* Unified 40px Content-First Mobile Top Bar */
+      .mobile-top-bar {
+        display: flex; align-items: center; gap: 6px; flex-shrink: 0;
+        height: calc(40px + env(safe-area-inset-top));
+        padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+        background: var(--surface); border-bottom: 1px solid var(--border);
+      }
+      .mob-ctx-pill {
+        flex: 1; min-width: 0; height: 30px; padding: 0 10px;
+        display: flex; align-items: center; gap: 7px;
+        background: var(--surface-2); border: 1px solid var(--border); border-radius: 99px;
+        color: var(--text); font-size: 13px; font-weight: 600; text-align: left;
+      }
+      .mob-ctx-pill-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mob-icon-btn {
+        height: 30px; min-width: 32px; padding: 0 9px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+        color: var(--text); font-size: 12.5px; font-weight: 600;
+      }
+      .mob-icon-btn.primary { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
       .sidebar, .editor-pane, .terminal-pane { width: 100%; border-right: none; display: none; }
       .pane.mobile-active { display: flex; }
-      .touch-bar { display: flex; }
-      .tree-node-actions { display: inline-flex; }
-      footer.session-bar { display: none; }
-      .mobile-nav { display: flex; }
+
+      /* Files pane mobile ergonomics */
+      #pane-files .filter-wrap { display: none; padding: 6px 8px; }
+      #pane-files .filter-wrap.mob-open { display: block; }
+      .tree-node { min-height: 44px; padding-top: 8px; padding-bottom: 8px; font-size: 14px; }
+      .tree-node-actions { display: none !important; }
+      .tree-mob-more {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 34px; height: 34px; flex-shrink: 0; border-radius: 8px;
+        background: transparent; border: none; color: var(--muted); font-size: 16px;
+      }
+
+      /* Terminal mobile ergonomics */
+      #xterm-container { padding: 2px 3px; overscroll-behavior: contain; touch-action: pan-y; }
+      #xterm-container .xterm-viewport::-webkit-scrollbar { display: none; }
+
+      /* Dual-Mode Mobile Keyboard Dock (Composer + 8-Key Raw Accessory Bar) */
+      .mob-kb-dock {
+        display: flex; flex-direction: column; flex-shrink: 0;
+        background: var(--surface); border-top: 1px solid var(--border);
+      }
+      .mob-composer-row {
+        display: flex; align-items: flex-end; gap: 6px; padding: 5px 8px;
+      }
+      .mob-composer-input {
+        flex: 1; min-width: 0; max-height: 88px; min-height: 32px;
+        padding: 6px 10px; border-radius: 16px; resize: none;
+        background: var(--bg); color: var(--text); border: 1px solid var(--border);
+        font-family: inherit; line-height: 1.3; overflow-y: auto;
+      }
+      .mob-composer-btn {
+        height: 32px; min-width: 34px; padding: 0 9px; border-radius: 10px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+        font-size: 12.5px; font-weight: 700;
+      }
+      .mob-composer-btn.send { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
+      .mob-kb-dock.raw-mode .mob-composer-row { display: none; }
+      .touch-bar {
+        display: none; padding: 5px 6px; gap: 4px;
+        grid-template-columns: repeat(8, 1fr); overflow: hidden;
+      }
+      .mob-kb-dock.raw-mode .touch-bar { display: grid; }
+      .touch-bar button {
+        padding: 7px 2px; font-size: 11.5px; font-weight: 600; min-height: 32px;
+        text-align: center; border-radius: 7px;
+      }
+      .touch-bar button.ctrl-armed {
+        background: var(--accent-bg); border-color: var(--accent); color: #fff;
+      }
+
+      /* Sleek 4-Tab Borderless Bottom Dock */
+      .mobile-nav {
+        display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px;
+        height: calc(50px + env(safe-area-inset-bottom));
+        padding: 4px 6px env(safe-area-inset-bottom) 6px;
+        background: var(--surface); border-top: 1px solid var(--border); flex-shrink: 0;
+      }
+      .mobile-nav button {
+        background: transparent; border: none; border-radius: 10px;
+        color: var(--muted); padding: 3px 2px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        font-size: 10.5px; font-weight: 600; position: relative;
+      }
+      .mobile-nav button .mnav-ico { font-size: 16px; line-height: 1; }
+      .mobile-nav button.active { background: #1f6feb1f; color: var(--accent); }
+      .mnav-badge {
+        position: absolute; top: 2px; right: 14%;
+        min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
+        background: var(--accent-bg); color: #fff; font-size: 10px; font-weight: 700;
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+      .mnav-badge.empty { display: none; }
+
+      /* Keyboard-open collapse: hide bottom dock & slim top bar so ~85% is pure terminal */
+      html.kb-open .mobile-nav { display: none !important; }
+      html.kb-open .mobile-top-bar { height: calc(32px + env(safe-area-inset-top)); }
+      html.kb-open .mob-ctx-pill { height: 24px; font-size: 12px; }
+      html.kb-open .mob-icon-btn { height: 24px; min-width: 28px; font-size: 11.5px; }
+
+      /* Modals adapt to single-column mobile sheets */
+      .modal { width: 100%; max-width: 100%; max-height: 90dvh; border-radius: 16px 16px 0 0; }
+      .modal-bg.open { align-items: flex-end; }
+      .row-2 { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -451,6 +629,17 @@
         <span id="status-dot" class="dot" title="Connection status"></span>
       </div>
     </header>
+
+    <!-- Content-First Slim 40px Mobile Top Bar (<= 768px only) -->
+    <div id="mobile-top-bar" class="mobile-top-bar">
+      <button type="button" id="mob-ctx-pill" class="mob-ctx-pill" onclick="openMobileContextSheet()">
+        <span id="mob-status-dot" class="dot"></span>
+        <span id="mob-ctx-label" class="mob-ctx-pill-text">Cockpit</span>
+        <span style="color:var(--muted);font-size:11px">▾</span>
+      </button>
+      <button type="button" id="mob-ctx-action" class="mob-icon-btn" onclick="runMobileContextAction()" style="display:none"></button>
+      <button type="button" id="mob-overflow-btn" class="mob-icon-btn" onclick="openMobileOverflowSheet()" title="More actions">⋯</button>
+    </div>
 
     <main>
       <!-- Left: Sidebar with Files | Workspaces Switcher -->
@@ -538,6 +727,7 @@
         </div>
         <div id="xterm-wrap">
           <div id="xterm-container"></div>
+          <button type="button" id="btn-term-live" class="term-live-pill" onclick="jumpTerminalToLive()">↓ Live</button>
           <div id="term-empty" class="term-empty">
             <div class="empty-card">
               <div class="ws-big"><span class="folder-icon">📁</span><span id="empty-ws-name">Cockpit</span></div>
@@ -546,16 +736,22 @@
             </div>
           </div>
         </div>
-        <div class="touch-bar" id="touch-bar">
-          <button data-seq="\x1b">Esc</button>
-          <button data-seq="\t">Tab</button>
-          <button data-seq="\x03">Ctrl+C</button>
-          <button data-seq="\x04">Ctrl+D</button>
-          <button data-seq="\x1b[A">↑</button>
-          <button data-seq="\x1b[B">↓</button>
-          <button data-seq="\x1b[D">←</button>
-          <button data-seq="\x1b[C">→</button>
-          <button data-seq="\r">Enter</button>
+        <div id="mob-kb-dock" class="mob-kb-dock">
+          <div id="mob-composer-row" class="mob-composer-row">
+            <button type="button" id="btn-mob-raw-mode" class="mob-composer-btn" onclick="toggleMobileRawKeys(true)" title="Switch to raw terminal keys">&gt;_</button>
+            <textarea id="mob-composer-input" class="mob-composer-input" rows="1" placeholder="Message agent…" autocorrect="on" spellcheck="true" enterkeyhint="send"></textarea>
+            <button type="button" id="btn-mob-send" class="mob-composer-btn send" onclick="sendMobileComposer(true)" title="Send (Enter)">⏎</button>
+          </div>
+          <div class="touch-bar" id="touch-bar">
+            <button type="button" data-seq="\x1b">Esc</button>
+            <button type="button" data-seq="\t">Tab</button>
+            <button type="button" data-seq="\x03">^C</button>
+            <button type="button" data-seq="\x1b[A">↑</button>
+            <button type="button" data-seq="\x1b[B">↓</button>
+            <button type="button" data-seq="/">/</button>
+            <button type="button" id="btn-mob-ctrl" data-ctrl="1">Ctrl</button>
+            <button type="button" id="btn-mob-composer-mode" onclick="toggleMobileRawKeys(false)" title="Back to composer">Aa</button>
+          </div>
         </div>
       </section>
     </main>
@@ -569,13 +765,34 @@
       </div>
     </footer>
 
-    <!-- Mobile Bottom Navigation -->
+    <!-- Mobile Bottom Navigation (4-slot thumb dock) -->
     <nav class="mobile-nav">
-      <button id="mnav-terminal" class="active" onclick="setMobilePane('terminal')">Terminal</button>
-      <button id="mnav-files" onclick="setMobilePane('files')">Files</button>
-      <button id="mnav-editor" onclick="setMobilePane('editor')">Editor</button>
-      <button id="mnav-sessions" onclick="openSessionWizard()">+ Session</button>
+      <button type="button" id="mnav-terminal" class="active" onclick="setMobilePane('terminal')">
+        <span class="mnav-ico">🖥️</span><span>Terminal</span>
+      </button>
+      <button type="button" id="mnav-files" onclick="setMobilePane('files')">
+        <span class="mnav-ico">📁</span><span>Files</span>
+      </button>
+      <button type="button" id="mnav-editor" onclick="setMobilePane('editor')">
+        <span class="mnav-ico">📝</span><span>Editor</span>
+      </button>
+      <button type="button" id="mnav-sessions" onclick="openMobileSessionsSheet()">
+        <span class="mnav-ico">⚡</span><span>Sessions</span>
+        <span id="mob-sess-count" class="mnav-badge empty">0</span>
+      </button>
     </nav>
+  </div>
+
+  <!-- Reusable Mobile Slide-Up Bottom Sheet -->
+  <div id="mob-sheet-backdrop" class="mob-sheet-backdrop" onclick="if(event.target===this)closeMobileSheet()">
+    <div class="mob-sheet" role="dialog" aria-modal="true">
+      <div class="mob-sheet-handle"></div>
+      <div class="mob-sheet-hdr">
+        <span id="mob-sheet-title">Sheet</span>
+        <div id="mob-sheet-hdr-action"></div>
+      </div>
+      <div id="mob-sheet-body" class="mob-sheet-body"></div>
+    </div>
   </div>
 
   <!-- LAN Pairing Unlock Modal -->
@@ -765,17 +982,73 @@
     let ws = null;
     let reconnectTimer = null;
     let reconnectDelay = 500;
+    let currentMobilePane = "terminal";
+    let mobileCtrlArmed = false;
+    const mobileMq = window.matchMedia("(max-width: 768px)");
+    function isMobileViewport() { return mobileMq.matches; }
+
+    function applyResponsiveEditorAndTermOptions() {
+      const mob = isMobileViewport();
+      if (monacoEditor) {
+        monacoEditor.updateOptions({
+          minimap: { enabled: !mob },
+          wordWrap: mob ? "on" : "off",
+          glyphMargin: !mob,
+          folding: !mob,
+          lineNumbersMinChars: mob ? 3 : 5,
+        });
+      }
+      if (typeof term !== "undefined" && term) {
+        term.options.fontSize = mob ? 11 : 13;
+        term.options.lineHeight = mob ? 1.18 : 1.0;
+        setTimeout(() => fitAndResize(), 40);
+      }
+    }
+    mobileMq.addEventListener("change", applyResponsiveEditorAndTermOptions);
+
+    // --- Mobile visualViewport Soft-Keyboard Lock ---
+    if (window.visualViewport) {
+      let vvRaf = null;
+      const syncVisualViewport = () => {
+        if (vvRaf) return;
+        vvRaf = requestAnimationFrame(() => {
+          vvRaf = null;
+          if (!isMobileViewport()) {
+            document.documentElement.classList.remove("kb-open");
+            document.documentElement.style.removeProperty("--vvh");
+            document.documentElement.style.removeProperty("--vv-top");
+            return;
+          }
+          const vv = window.visualViewport;
+          const kbOpen = (window.innerHeight - vv.height) > 120;
+          document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+          document.documentElement.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
+          document.documentElement.classList.toggle("kb-open", kbOpen);
+          if (currentMobilePane === "terminal") {
+            setTimeout(() => { fitAndResize(false); if (kbOpen) term.scrollToBottom(); }, 40);
+          }
+        });
+      };
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+      syncVisualViewport();
+    }
 
     // --- Monaco Initialization ---
     if (window.require) {
       window.require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs" } });
       window.require(["vs/editor/editor.main"], () => {
+        const mob = isMobileViewport();
         monacoEditor = window.monaco.editor.create(document.getElementById("monaco-host"), {
           value: "",
           language: "plaintext",
           theme: "vs-dark",
           automaticLayout: true,
-          minimap: { enabled: true },
+          minimap: { enabled: !mob },
+          wordWrap: mob ? "on" : "off",
+          glyphMargin: !mob,
+          folding: !mob,
+          lineNumbersMinChars: mob ? 3 : 5,
           fontSize: 13,
           lineNumbers: "on",
           scrollBeyondLastLine: false,
@@ -790,7 +1063,8 @@
     // --- xterm.js Initialization ---
     const term = new window.Terminal({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: isMobileViewport() ? 11 : 13,
+      lineHeight: isMobileViewport() ? 1.18 : 1.0,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
       theme: { background: '#010409', foreground: '#e6edf3', cursor: '#58a6ff' },
       scrollback: 5000,
@@ -800,9 +1074,39 @@
     term.open(document.getElementById("xterm-container"));
     fitAddon.fit();
 
+    function setMobileCtrlArmed(armed) {
+      mobileCtrlArmed = armed;
+      const btn = document.getElementById("btn-mob-ctrl");
+      if (btn) btn.classList.toggle("ctrl-armed", armed);
+    }
+
     term.onData((data) => {
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (mobileCtrlArmed && data.length === 1) {
+        const code = data.toUpperCase().charCodeAt(0);
+        setMobileCtrlArmed(false);
+        if (code >= 64 && code <= 95) {
+          ws.send(String.fromCharCode(code - 64));
+          return;
+        }
+      }
+      ws.send(data);
     });
+
+    function updateTerminalLivePill() {
+      const pill = document.getElementById("btn-term-live");
+      if (!pill) return;
+      const buf = term.buffer.active;
+      const scrolledUp = buf.viewportY < buf.baseY - 1;
+      pill.classList.toggle("visible", scrolledUp);
+    }
+    term.onScroll(updateTerminalLivePill);
+    term.onWriteParsed(updateTerminalLivePill);
+
+    function jumpTerminalToLive() {
+      term.scrollToBottom();
+      updateTerminalLivePill();
+    }
 
     function fitAndResize(claim = false) {
       try {
@@ -817,6 +1121,13 @@
     new ResizeObserver(() => fitAndResize()).observe(document.getElementById("xterm-container"));
 
     document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
+      const ctrlBtn = ev.target.closest("button[data-ctrl]");
+      if (ctrlBtn) {
+        ev.preventDefault();
+        setMobileCtrlArmed(!mobileCtrlArmed);
+        term.focus();
+        return;
+      }
       const btn = ev.target.closest("button[data-seq]");
       if (!btn) return;
       ev.preventDefault();
@@ -826,6 +1137,55 @@
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(seq);
       term.focus();
     });
+
+    function toggleMobileRawKeys(raw) {
+      const dock = document.getElementById("mob-kb-dock");
+      if (!dock) return;
+      dock.classList.toggle("raw-mode", Boolean(raw));
+      if (raw) {
+        term.focus();
+      } else {
+        setMobileCtrlArmed(false);
+        const inp = document.getElementById("mob-composer-input");
+        if (inp) inp.focus();
+      }
+      setTimeout(() => fitAndResize(false), 30);
+    }
+
+    function sendMobileComposer(pressEnter = true) {
+      const inp = document.getElementById("mob-composer-input");
+      if (!inp || !ws || ws.readyState !== WebSocket.OPEN) return;
+      const text = inp.value;
+      if (!text && pressEnter) {
+        ws.send("\r");
+        return;
+      }
+      if (!text) return;
+      // Wrap in bracketed paste so multi-line prompts never prematurely trigger submit in TUI agents.
+      ws.send(`\x1b[200~${text}\x1b[201~`);
+      if (pressEnter) {
+        setTimeout(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send("\r");
+        }, 30);
+      }
+      inp.value = "";
+      inp.style.height = "auto";
+      term.scrollToBottom();
+    }
+
+    const mobComposerEl = document.getElementById("mob-composer-input");
+    if (mobComposerEl) {
+      mobComposerEl.addEventListener("input", () => {
+        mobComposerEl.style.height = "auto";
+        mobComposerEl.style.height = Math.min(mobComposerEl.scrollHeight, 88) + "px";
+      });
+      mobComposerEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          sendMobileComposer(true);
+        }
+      });
+    }
 
     // --- API & State ---
     async function api(path, opts = {}) {
@@ -861,6 +1221,8 @@
     function setStatus(cls, text) {
       document.getElementById("status-dot").className = "dot " + cls;
       document.getElementById("term-dot").className = "dot " + cls;
+      const mobDot = document.getElementById("mob-status-dot");
+      if (mobDot) mobDot.className = "dot " + cls;
       document.getElementById("status-text").textContent = text;
     }
 
@@ -1121,6 +1483,7 @@
         renderAllWorkspacesView();
         renderSessionBar();
         renderNavCtxControls();
+        updateMobileChrome();
 
         const wsObj = getActiveWorkspace();
         document.getElementById("sidebar-ws-name").textContent = wsObj ? `📁 ${wsObj.name}` : "📁 No workspace";
@@ -1601,6 +1964,12 @@
               else if (act === "delete") deleteFsEntry(wsId, e);
             };
             row.appendChild(acts);
+            const mobMore = document.createElement("button");
+            mobMore.type = "button";
+            mobMore.className = "tree-mob-more";
+            mobMore.textContent = "⋯";
+            mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsId, e, isVirtualRoot); };
+            row.appendChild(mobMore);
             row.onclick = async () => {
               if (expandedDirs.has(e.path)) {
                 expandedDirs.delete(e.path);
@@ -1625,6 +1994,12 @@
               else if (btn.dataset.act === "delete") deleteFsEntry(wsId, e);
             };
             row.appendChild(acts);
+            const mobMore = document.createElement("button");
+            mobMore.type = "button";
+            mobMore.className = "tree-mob-more";
+            mobMore.textContent = "⋯";
+            mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsId, e, false); };
+            row.appendChild(mobMore);
             row.onclick = () => openFileInSession(wsId, e.path, e.name);
           }
           container.appendChild(row);
@@ -1724,27 +2099,30 @@
       const seq = ++fileLoadSeq;
       const data = await api(`/api/v1/workspaces/${wsId}/file?path=${encodeURIComponent(filePath)}`);
       if (seq !== fileLoadSeq) return;
+      const isMd = filePath.toLowerCase().endsWith(".md");
       openFileState = {
         wsId,
         path: filePath,
         etag: data.etag,
         originalContent: data.content,
         isBinary: data.is_binary,
-        isMarkdown: filePath.toLowerCase().endsWith(".md"),
-        previewMode: false,
+        isMarkdown: isMd,
+        previewMode: isMd && isMobileViewport(),
       };
       applyOpenFileToEditor();
+      updateMobileChrome();
     }
 
     function buildSandboxedMarkdownDoc(bodyHtml) {
-      return `<!doctype html><html><head><meta charset="utf-8"><style>
-        body { margin: 0; padding: 20px 28px; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.6; }
+      return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+        body { margin: 0; padding: 16px 18px 64px 18px; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
         h1, h2, h3 { border-bottom: 1px solid #30363d; padding-bottom: 6px; }
         a { color: #58a6ff; }
-        code { background: #1c2128; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
-        pre { background: #161b22; padding: 12px; border-radius: 6px; overflow-x: auto; border: 1px solid #30363d; }
+        code { background: #1c2128; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
+        pre { background: #161b22; padding: 12px; border-radius: 6px; overflow-x: auto; border: 1px solid #30363d; font-size: 12.5px; }
         pre code { background: transparent; padding: 0; }
         blockquote { border-left: 3px solid #30363d; margin: 0; padding-left: 12px; color: #8b949e; }
+        table { display: block; overflow-x: auto; border-collapse: collapse; }
       </style></head><body>${bodyHtml}</body></html>`;
     }
 
@@ -1789,6 +2167,7 @@
       if (!openFileState || !monacoEditor) return;
       const dirty = monacoEditor.getValue() !== openFileState.originalContent;
       btn.textContent = dirty ? "Save ●" : "Saved";
+      updateMobileChrome();
     }
 
     async function saveCurrentFile() {
@@ -1908,7 +2287,7 @@
         reconnectDelay = 500;
         setStatus("ok", "Connected");
         fitAndResize();
-        term.focus();
+        if (!isMobileViewport()) term.focus();
       };
       sock.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) term.write(new Uint8Array(ev.data));
@@ -1940,12 +2319,322 @@
     }
 
     function setMobilePane(name) {
+      currentMobilePane = name;
       ["terminal", "files", "editor"].forEach((p) => {
         document.getElementById("pane-" + p).classList.toggle("mobile-active", p === name);
         const nav = document.getElementById("mnav-" + p);
         if (nav) nav.classList.toggle("active", p === name);
       });
-      if (name === "terminal") setTimeout(() => { fitAndResize(); term.focus(); }, 50);
+      updateMobileChrome();
+      if (name === "terminal") setTimeout(() => { fitAndResize(); if (!isMobileViewport()) term.focus(); }, 50);
+    }
+
+    // --- Mobile Unified Top Bar & Slide-Up Bottom Sheets ---
+    function updateMobileChrome() {
+      const labelEl = document.getElementById("mob-ctx-label");
+      const actBtn = document.getElementById("mob-ctx-action");
+      const countBadge = document.getElementById("mob-sess-count");
+      if (!labelEl || !actBtn) return;
+
+      const sessions = appState.sessions || [];
+      if (countBadge) {
+        countBadge.textContent = String(sessions.length);
+        countBadge.classList.toggle("empty", sessions.length === 0);
+      }
+
+      const activeSess = getActiveSession();
+      const wsObj = getActiveWorkspace();
+      const currentNav = getCurrentNav();
+
+      actBtn.className = "mob-icon-btn";
+      if (currentMobilePane === "terminal") {
+        labelEl.textContent = activeSess ? activeSess.name : (wsObj ? wsObj.name : "No session");
+        actBtn.style.display = "inline-flex";
+        actBtn.textContent = "⤢";
+        actBtn.title = "Fit terminal to phone";
+      } else if (currentMobilePane === "files") {
+        labelEl.textContent = wsObj ? `📁 ${wsObj.name}` : "Select Workspace";
+        actBtn.style.display = "inline-flex";
+        actBtn.textContent = "🔍";
+        actBtn.title = "Filter files";
+      } else {
+        const tabCount = (currentNav && currentNav.tabs) ? currentNav.tabs.length : 0;
+        const fname = openFileState ? openFileState.path.split("/").pop() : "No file open";
+        const dirty = openFileState && monacoEditor && !openFileState.isBinary && monacoEditor.getValue() !== openFileState.originalContent;
+        labelEl.textContent = `${fname}${dirty ? " ●" : ""}${tabCount > 1 ? ` (${tabCount})` : ""}`;
+        if (dirty) {
+          actBtn.style.display = "inline-flex";
+          actBtn.className = "mob-icon-btn primary";
+          actBtn.textContent = "Save";
+        } else if (openFileState && openFileState.isMarkdown) {
+          actBtn.style.display = "inline-flex";
+          actBtn.textContent = openFileState.previewMode ? "Edit" : "Preview";
+        } else {
+          actBtn.style.display = "none";
+        }
+      }
+    }
+
+    function runMobileContextAction() {
+      if (currentMobilePane === "terminal") {
+        fitAndResize(true);
+      } else if (currentMobilePane === "files") {
+        const fw = document.querySelector("#pane-files .filter-wrap");
+        if (!fw) return;
+        fw.classList.toggle("mob-open");
+        if (fw.classList.contains("mob-open")) {
+          document.getElementById("file-filter")?.focus();
+        }
+      } else if (currentMobilePane === "editor") {
+        const dirty = openFileState && monacoEditor && !openFileState.isBinary && monacoEditor.getValue() !== openFileState.originalContent;
+        if (dirty) saveCurrentFile();
+        else if (openFileState && openFileState.isMarkdown) {
+          toggleMarkdownPreview();
+          updateMobileChrome();
+        }
+      }
+    }
+
+    function openMobileSheet(title, hdrActionHtml, buildBodyFn) {
+      document.getElementById("mob-sheet-title").textContent = title;
+      document.getElementById("mob-sheet-hdr-action").innerHTML = hdrActionHtml || "";
+      const body = document.getElementById("mob-sheet-body");
+      body.innerHTML = "";
+      buildBodyFn(body);
+      document.getElementById("mob-sheet-backdrop").classList.add("open");
+    }
+
+    function closeMobileSheet() {
+      document.getElementById("mob-sheet-backdrop").classList.remove("open");
+    }
+
+    function openMobileContextSheet() {
+      if (currentMobilePane === "editor") openMobileTabsSheet();
+      else openMobileSessionsSheet();
+    }
+
+    function openMobileSessionsSheet() {
+      openMobileSheet(
+        "Sessions & Workspaces",
+        `<button type="button" class="xs-btn primary" onclick="closeMobileSheet();openSessionWizard()">+ New Session</button>`,
+        (body) => {
+          const sessions = appState.sessions || [];
+          const activeSess = getActiveSession();
+          if (sessions.length === 0) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
+            empty.textContent = "No active sessions yet. Tap + New Session to launch one.";
+            body.appendChild(empty);
+          } else {
+            for (const s of sessions) {
+              const ws = (appState.workspaces || []).find((w) => w.id === s.workspace_id);
+              const isAct = activeSess && activeSess.id === s.id;
+              const row = document.createElement("button");
+              row.type = "button";
+              row.className = "mob-sheet-row" + (isAct ? " active" : "");
+              row.innerHTML = `
+                <span class="dot ${s.alive ? "ok" : "err"}"></span>
+                <span class="mob-sheet-row-main">
+                  <span class="mob-sheet-row-title">${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
+                  <span class="mob-sheet-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")}</span>
+                </span>`;
+              row.onclick = async () => {
+                setClientSession(s.id);
+                navMode = "session";
+                closeMobileSheet();
+                setMobilePane("terminal");
+                await refreshState();
+              };
+              body.appendChild(row);
+            }
+          }
+
+          const sec = document.createElement("div");
+          sec.className = "mob-sheet-section";
+          sec.textContent = "Workspaces";
+          body.appendChild(sec);
+
+          const chips = document.createElement("div");
+          chips.className = "mob-chip-row";
+          for (const w of (appState.workspaces || [])) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "mob-chip" + (w.id === selectedWorkspaceId ? " active" : "");
+            chip.textContent = `📁 ${w.name}`;
+            chip.onclick = async () => {
+              setSelectedWorkspace(w.id);
+              dirCache.clear();
+              expandedDirs.clear();
+              closeMobileSheet();
+              await refreshState();
+            };
+            chips.appendChild(chip);
+          }
+          const addWs = document.createElement("button");
+          addWs.type = "button";
+          addWs.className = "mob-chip";
+          addWs.textContent = "+ Workspace";
+          addWs.onclick = () => { closeMobileSheet(); openWorkspaceModal(); };
+          chips.appendChild(addWs);
+          body.appendChild(chips);
+        }
+      );
+    }
+
+    function openMobileTabsSheet() {
+      const nav = getCurrentNav();
+      const tabs = (nav && nav.tabs) || [];
+      openMobileSheet(
+        `Open Files (${tabs.length})`,
+        `<button type="button" class="xs-btn" onclick="closeMobileSheet();setMobilePane('files')">+ Browse</button>`,
+        (body) => {
+          const modeRow = document.createElement("div");
+          modeRow.className = "mob-chip-row";
+          const sessChip = document.createElement("button");
+          sessChip.type = "button";
+          sessChip.className = "mob-chip" + (!isAmbientActive() ? " active" : "");
+          sessChip.textContent = "🔗 Session Context";
+          sessChip.onclick = async () => {
+            if (isAmbientActive() && getActiveSession()) {
+              navMode = "session";
+              await refreshState();
+              openMobileTabsSheet();
+            }
+          };
+          const ambChip = document.createElement("button");
+          ambChip.type = "button";
+          ambChip.className = "mob-chip" + (isAmbientActive() ? " active" : "");
+          ambChip.textContent = "🌐 Ambient Context";
+          ambChip.onclick = async () => {
+            if (!isAmbientActive()) {
+              navMode = "ambient";
+              await refreshState();
+              openMobileTabsSheet();
+            }
+          };
+          modeRow.appendChild(sessChip);
+          modeRow.appendChild(ambChip);
+          body.appendChild(modeRow);
+
+          if (tabs.length === 0) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
+            empty.textContent = "No open files in this context.";
+            body.appendChild(empty);
+            return;
+          }
+          const wsObj = getActiveWorkspace();
+          for (const t of tabs) {
+            const isAct = nav && t.id === nav.active_tab;
+            const path = (t.payload && t.payload.path) || t.title;
+            const row = document.createElement("div");
+            row.className = "mob-sheet-row" + (isAct ? " active" : "");
+            row.innerHTML = `
+              <span>${fileIcon(t.title)}</span>
+              <span class="mob-sheet-row-main">
+                <span class="mob-sheet-row-title">${escapeHtml(t.title)}</span>
+                <span class="mob-sheet-row-sub">${escapeHtml(path)}</span>
+              </span>
+              <button type="button" class="icon-btn" data-close-tab="1" title="Close">✕</button>`;
+            row.onclick = async (ev) => {
+              if (ev.target.closest("[data-close-tab]")) {
+                if (isAmbientActive()) {
+                  await api(`/api/v1/ambient/tabs/${t.id}`, { method: "DELETE" });
+                } else {
+                  const active = getActiveSession();
+                  if (active) await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" });
+                }
+                await refreshState();
+                openMobileTabsSheet();
+                return;
+              }
+              closeMobileSheet();
+              if (isAmbientActive()) {
+                await api(`/api/v1/ambient/navigation`, { method: "PATCH", body: JSON.stringify({ active_tab: t.id }) });
+              } else {
+                const active = getActiveSession();
+                if (active) await api(`/api/v1/sessions/${active.id}/navigation`, { method: "PATCH", body: JSON.stringify({ active_tab: t.id }) });
+              }
+              if (wsObj) await loadFileIntoEditor(wsObj.id, path);
+              await refreshState();
+            };
+            body.appendChild(row);
+          }
+        }
+      );
+    }
+
+    function openMobileCopyOutputSheet() {
+      const buf = term.buffer.active;
+      const total = buf.length;
+      const start = Math.max(0, total - 150);
+      const lines = [];
+      for (let i = start; i < total; i++) {
+        const ln = buf.getLine(i);
+        if (ln) lines.push(ln.translateToString(true));
+      }
+      const text = lines.join("\n").trimEnd();
+      openMobileSheet("Copy Terminal Output", "", (body) => {
+        const pre = document.createElement("pre");
+        pre.style.cssText = "margin:0;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:11.5px;line-height:1.4;white-space:pre-wrap;word-break:break-word;user-select:text;-webkit-user-select:text";
+        pre.textContent = text || "(empty)";
+        body.appendChild(pre);
+      });
+    }
+
+    function openMobileOverflowSheet() {
+      const activeSess = getActiveSession();
+      openMobileSheet("Actions", "", (body) => {
+        const addBtn = (icon, label, onClick, danger = false) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "mob-sheet-row" + (danger ? " danger" : "");
+          b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-title">${escapeHtml(label)}</span>`;
+          b.onclick = () => { closeMobileSheet(); onClick(); };
+          body.appendChild(b);
+        };
+        if (currentMobilePane === "terminal" && activeSess) {
+          addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
+          addBtn("📋", "Select / Copy Terminal Output", () => openMobileCopyOutputSheet());
+          addBtn("✏️", `Rename "${activeSess.name}"`, () => renameActiveSession());
+          addBtn("🗑️", `Kill "${activeSess.name}"`, () => killActiveSession(), true);
+        }
+        if (currentMobilePane === "files") {
+          addBtn("📄", "New File", () => openInlineCreate("file", ""));
+          addBtn("📁", "New Folder", () => openInlineCreate("dir", ""));
+          addBtn("↻", "Refresh File Tree", () => reloadTree());
+          addBtn("⊟", "Collapse All Folders", () => collapseAllDirs());
+        }
+        addBtn("⚡", "New Session", () => openSessionWizard());
+        addBtn("⚙️", "Manage Profiles", () => openProfilesModal());
+        const ver = document.createElement("div");
+        ver.style.cssText = "padding:8px 4px 2px 4px;font-size:11px;color:var(--muted);text-align:center";
+        ver.textContent = appState.version ? `Cockpit v${appState.version}` : "Cockpit";
+        body.appendChild(ver);
+      });
+    }
+
+    function openMobileFileActionsSheet(wsId, entry, isVirtualRoot) {
+      openMobileSheet(entry.name, "", (body) => {
+        const addBtn = (icon, label, onClick, danger = false) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "mob-sheet-row" + (danger ? " danger" : "");
+          b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-title">${escapeHtml(label)}</span>`;
+          b.onclick = () => { closeMobileSheet(); onClick(); };
+          body.appendChild(b);
+        };
+        if (entry.is_dir) {
+          addBtn("📄", `New File in ${entry.name}`, () => openInlineCreate("file", entry.path));
+          addBtn("📁", `New Folder in ${entry.name}`, () => openInlineCreate("dir", entry.path));
+        } else {
+          addBtn("📝", "Open File", () => openFileInSession(wsId, entry.path, entry.name));
+        }
+        if (!isVirtualRoot) {
+          addBtn("✏️", "Rename", () => renameFsEntry(wsId, entry));
+          addBtn("🗑️", "Delete", () => deleteFsEntry(wsId, entry), true);
+        }
+      });
     }
 
     // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---

@@ -353,12 +353,34 @@ def test_mobile_responsive_layout(browser: Browser, live_daemon: str) -> None:
     pg.on("pageerror", lambda err: errors.append(str(err)))
     pg.goto(live_daemon, wait_until="networkidle")
 
+    expect(pg.locator("header")).not_to_be_visible()
+    expect(pg.locator(".term-hdr")).not_to_be_visible()
+    expect(pg.locator("#mobile-top-bar")).to_be_visible()
+    expect(pg.locator("#mob-ctx-pill")).to_be_visible()
     expect(pg.locator(".mobile-nav")).to_be_visible()
+    expect(pg.locator("#mob-composer-input")).to_be_visible()
+
+    # Toggle from Native Prompt Composer to 8-Key Raw Accessory Bar and back
+    pg.locator("#btn-mob-raw-mode").click()
     expect(pg.locator("#touch-bar")).to_be_visible()
+    pg.locator("#btn-mob-composer-mode").click()
+    expect(pg.locator("#mob-composer-input")).to_be_visible()
+
+    # Sessions Bottom Sheet opens cleanly from bottom dock
+    pg.locator("#mnav-sessions").click()
+    expect(pg.locator("#mob-sheet-backdrop")).to_be_visible()
+    pg.locator("#mob-sheet-backdrop").click(position={"x": 10, "y": 10})
+    expect(pg.locator("#mob-sheet-backdrop")).not_to_be_visible()
+
+    # Switch panes cleanly via bottom dock
     pg.locator("#mnav-files").click()
     expect(pg.locator("#pane-files")).to_be_visible()
     pg.locator("#mnav-editor").click()
     expect(pg.locator("#pane-editor")).to_be_visible()
+
+    # PWA manifest and icon endpoints serve cleanly
+    assert pg.request.get(f"{live_daemon}/manifest.webmanifest").status == 200
+    assert pg.request.get(f"{live_daemon}/icon.svg").status == 200
     ctx.close()
     assert not errors, f"Mobile console errors: {errors}"
 
