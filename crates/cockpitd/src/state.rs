@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
 use cockpit_session::{AtomicStateStore, SessionRuntime};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use crate::plugins::PluginLocks;
 
@@ -47,6 +47,8 @@ pub struct AppState {
     pub lan_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     /// Per-plugin single-flight lock registry.
     pub plugin_locks: PluginLocks,
+    /// Broadcast channel for real-time cross-client SSE events (e.g. `file_changed`).
+    pub events_tx: broadcast::Sender<String>,
     /// Loopback port.
     pub loopback_port: u16,
 }
@@ -58,6 +60,7 @@ impl AppState {
         store: AtomicStateStore,
         auth: AuthConfig,
     ) -> Self {
+        let (events_tx, _) = broadcast::channel(128);
         Self {
             state: Mutex::new(initial_state),
             runtime: Mutex::new(runtime),
@@ -67,8 +70,14 @@ impl AppState {
             lan_active: Arc::new(AtomicBool::new(false)),
             lan_shutdown_tx: Mutex::new(None),
             plugin_locks: PluginLocks::default(),
+            events_tx,
             loopback_port: 7000,
         }
+    }
+
+    /// Broadcasts a JSON-encoded event to all connected SSE clients (best-effort, non-blocking).
+    pub fn emit_event(&self, payload: String) {
+        let _ = self.events_tx.send(payload);
     }
 
     pub fn with_loopback_port(mut self, port: u16) -> Self {

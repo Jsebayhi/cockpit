@@ -429,6 +429,12 @@
       white-space: pre-wrap; word-break: break-word;
       user-select: text; -webkit-user-select: text;
     }
+    .file-sync-banner {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 10px; background: #d2992226; border-bottom: 1px solid #d2992266;
+      color: var(--text); font-size: 12px; flex-shrink: 0;
+    }
+    .file-sync-banner.open { display: flex; }
 
     /* Native slide-up Bottom Sheet (mobile) */
     .mob-sheet-backdrop {
@@ -754,6 +760,13 @@
             </div>
             <button id="btn-md-preview" style="display:none;padding:3px 8px;font-size:11.5px" onclick="toggleMarkdownPreview()">Preview</button>
             <button id="btn-save-file" style="display:none;padding:3px 8px;font-size:11.5px" class="primary" onclick="saveCurrentFile()">Save</button>
+          </div>
+        </div>
+        <div id="file-sync-banner" class="file-sync-banner">
+          <span>⚠️ File changed on disk (another device or agent).</span>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button type="button" id="btn-sync-reload" class="xs-btn primary" onclick="applyExternalReload()">↻ Reload</button>
+            <button type="button" id="btn-sync-keep" class="xs-btn" onclick="dismissExternalReload()">Keep Mine</button>
           </div>
         </div>
         <div id="editor-empty" class="editor-empty">Select a file from the left tree to open it in Monaco Editor.</div>
@@ -2282,6 +2295,9 @@
     function clearEditor() {
       openFileState = null;
       monacoLoadedFileKey = null;
+      pendingExternalFile = null;
+      const banner = document.getElementById("file-sync-banner");
+      if (banner) banner.classList.remove("open");
       if (monacoReady && monacoEditor) {
         monacoEditor.setValue("");
       }
@@ -2456,11 +2472,139 @@
         });
         openFileState.etag = updated.etag;
         openFileState.originalContent = updated.content;
+        monacoLoadedFileKey = `${openFileState.wsId}:${openFileState.path}:${updated.etag}`;
+        pendingExternalFile = null;
+        const banner = document.getElementById("file-sync-banner");
+        if (banner) banner.classList.remove("open");
         updateDirtyIndicator();
       } catch (e) {
         alert("Save failed (possible concurrent agent edit): " + e.message);
       }
     }
+
+    // --- Real-Time Cross-Device & Agent File Sync (SSE + If-None-Match 304) ---
+    let pendingExternalFile = null;
+    let fileSyncInFlight = false;
+    let fileSyncToastTimer = null;
+
+    function applyExternalFileInPlace(data) {
+      if (!openFileState) return;
+      const pos = (monacoReady && monacoEditor) ? monacoEditor.getPosition() : null;
+      const scrollTop = (monacoReady && monacoEditor) ? monacoEditor.getScrollTop() : null;
+      openFileState.etag = data.etag;
+      openFileState.originalContent = data.content;
+      openFileState.isBinary = data.is_binary;
+      pendingExternalFile = null;
+      const banner = document.getElementById("file-sync-banner");
+      if (banner) banner.classList.remove("open");
+      applyOpenFileToEditor();
+      if (monacoReady && monacoEditor) {
+        if (pos) monacoEditor.setPosition(pos);
+        if (scrollTop !== null) monacoEditor.setScrollTop(scrollTop);
+      }
+      const saveBtn = document.getElementById("btn-save-file");
+      if (saveBtn) {
+        saveBtn.textContent = "↻ Synced";
+        if (fileSyncToastTimer) clearTimeout(fileSyncToastTimer);
+        fileSyncToastTimer = setTimeout(() => updateDirtyIndicator(), 1500);
+      }
+    }
+
+    function applyExternalReload() {
+      if (pendingExternalFile) {
+        applyExternalFileInPlace(pendingExternalFile);
+      } else {
+        checkOpenFileSync(true);
+      }
+    }
+
+    function dismissExternalReload() {
+      if (pendingExternalFile && openFileState) {
+        openFileState.etag = pendingExternalFile.etag;
+      }
+      pendingExternalFile = null;
+      const banner = document.getElementById("file-sync-banner");
+      if (banner) banner.classList.remove("open");
+    }
+
+    async function checkOpenFileSync(forceOverwrite = false) {
+      if (!openFileState || fileSyncInFlight) return;
+      const snapWsId = openFileState.wsId;
+      const snapPath = openFileState.path;
+      const snapEtag = openFileState.etag;
+      fileSyncInFlight = true;
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${snapWsId}/file?path=${encodeURIComponent(snapPath)}`,
+          { headers: { "If-None-Match": snapEtag }, cache: "no-store" }
+        );
+        if (res.status === 304 || !res.ok) return;
+        const data = await res.json();
+        if (!openFileState || openFileState.wsId !== snapWsId || openFileState.path !== snapPath) return;
+        if (data.etag === openFileState.etag) return;
+
+        const isDirty = !forceOverwrite
+          && monacoReady && monacoEditor
+          && !openFileState.isBinary
+          && monacoEditor.getValue() !== openFileState.originalContent;
+
+        if (isDirty) {
+          pendingExternalFile = data;
+          const banner = document.getElementById("file-sync-banner");
+          if (banner) banner.classList.add("open");
+        } else {
+          applyExternalFileInPlace(data);
+        }
+      } catch (_) {
+      } finally {
+        fileSyncInFlight = false;
+      }
+    }
+
+    (function startFileSyncEngine() {
+      let sseTreeTimer = null;
+      if (window.EventSource) {
+        try {
+          const es = new EventSource("/api/v1/events");
+          es.onmessage = (ev) => {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.type !== "file_changed") return;
+              if (msg.kind !== "saved" && msg.workspace_id === selectedWorkspaceId) {
+                if (sseTreeTimer) clearTimeout(sseTreeTimer);
+                sseTreeTimer = setTimeout(() => {
+                  sseTreeTimer = null;
+                  reloadTree().catch(() => {});
+                }, 200);
+              }
+              if (
+                msg.kind === "deleted"
+                && openFileState
+                && msg.workspace_id === openFileState.wsId
+                && (msg.path === openFileState.path || openFileState.path.startsWith(msg.path + "/"))
+              ) {
+                clearEditor();
+                return;
+              }
+              if (
+                msg.kind === "saved"
+                && openFileState
+                && msg.workspace_id === openFileState.wsId
+                && msg.path === openFileState.path
+                && msg.etag !== openFileState.etag
+              ) {
+                checkOpenFileSync(false);
+              }
+            } catch (_) {}
+          };
+        } catch (_) {}
+      }
+      setInterval(() => {
+        if (document.visibilityState === "visible" && openFileState) {
+          checkOpenFileSync(false);
+        }
+      }, 2500);
+    })();
 
     function renderTabs(nav, wsId) {
       const bar = document.getElementById("tab-bar");

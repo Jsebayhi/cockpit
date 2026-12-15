@@ -726,3 +726,63 @@ def test_network_modal_independent_lan_and_plugin_controls(page: Page) -> None:
     # Plugin logs viewer toggles open and loads journal output
     reopened_pop.locator("[data-plugin-logs-toggle]").click()
     expect(reopened_pop.locator("[data-plugin-logs]")).to_be_visible()
+
+
+def test_live_cross_device_file_sync(browser: Browser, live_daemon: str) -> None:
+    """Verify editing a file from a phone immediately syncs to an open laptop tab (clean auto-reload + dirty conflict banner)."""
+    laptop_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    phone_ctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    laptop_pg = laptop_ctx.new_page()
+    phone_pg = phone_ctx.new_page()
+
+    laptop_pg.goto(live_daemon, wait_until="networkidle")
+    phone_pg.goto(live_daemon, wait_until="networkidle")
+
+    # Laptop opens notes.md in Monaco
+    laptop_pg.locator('#file-tree .tree-node[data-path="notes.md"]').click()
+    expect(laptop_pg.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
+    laptop_pg.wait_for_function("window.__cockpitDebug.getOpenFileState()?.path === 'notes.md'")
+    ws_id = laptop_pg.evaluate("window.__cockpitDebug.getOpenFileState().wsId")
+    etag1 = laptop_pg.evaluate("window.__cockpitDebug.getOpenFileState().etag")
+
+    # Phone saves an updated version of notes.md -> Laptop auto-updates via SSE without reload
+    save_resp = phone_pg.request.put(
+        f"{live_daemon}/api/v1/workspaces/{ws_id}/file",
+        data={
+            "path": "notes.md",
+            "etag": etag1,
+            "content": "# Updated From Phone\n\nLive sync works!\n",
+        },
+    )
+    assert save_resp.status == 200
+    etag2 = save_resp.json()["etag"]
+
+    laptop_pg.wait_for_function(
+        "(expected) => window.__cockpitDebug.getOpenFileState()?.originalContent?.includes(expected)",
+        arg="Updated From Phone",
+        timeout=5000,
+    )
+
+    # Now dirty Laptop's Monaco buffer and have Phone save again -> Laptop shows conflict banner without clobbering
+    laptop_pg.evaluate("monaco.editor.getModels()[0].setValue('# Local Unsaved Edit\\n')")
+    save_resp2 = phone_pg.request.put(
+        f"{live_daemon}/api/v1/workspaces/{ws_id}/file",
+        data={
+            "path": "notes.md",
+            "etag": etag2,
+            "content": "# Second Phone Edit\n",
+        },
+    )
+    assert save_resp2.status == 200
+    expect(laptop_pg.locator("#file-sync-banner")).to_be_visible(timeout=5000)
+
+    # Clicking Reload adopts the disk version cleanly
+    laptop_pg.locator("#btn-sync-reload").click()
+    expect(laptop_pg.locator("#file-sync-banner")).not_to_be_visible()
+    laptop_pg.wait_for_function(
+        "() => window.__cockpitDebug.getOpenFileState()?.originalContent?.includes('Second Phone Edit')",
+        timeout=5000,
+    )
+
+    laptop_ctx.close()
+    phone_ctx.close()

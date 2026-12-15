@@ -9,6 +9,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cockpit_core::{
@@ -1756,20 +1757,67 @@ pub async fn get_workspace_tree(
     Ok(Json(entries))
 }
 
+fn emit_file_changed(app: &AppState, ws_id: Uuid, kind: &str, path: &str, etag: Option<&str>) {
+    let payload = serde_json::json!({
+        "type": "file_changed",
+        "kind": kind,
+        "workspace_id": ws_id,
+        "path": path,
+        "etag": etag,
+    })
+    .to_string();
+    app.emit_event(payload);
+}
+
+/// Real-time Server-Sent Events stream for cross-device file sync and workspace tree updates.
+pub async fn get_events_sse(
+    State(app): State<Arc<AppState>>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let rx = app.events_tx.subscribe();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(payload) => {
+                    return Some((Ok(Event::default().data(payload)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(20))
+            .text("keepalive"),
+    )
+}
+
 pub async fn get_workspace_file(
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     AxumPath(raw_ws_id): AxumPath<Uuid>,
     Query(query): Query<PathQuery>,
-) -> Result<Json<crate::files::FileViewResponse>, ApiError> {
-    let _ = &headers;
-
+) -> Result<Response, ApiError> {
     let roots = workspace_roots(&app, raw_ws_id)?;
     let rel = query
         .path
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
     let view = read_file_view_multi(&roots, &rel)?;
-    Ok(Json(view))
+    if let Some(inm) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        let cleaned = inm.trim().trim_matches('"');
+        if cleaned == view.etag {
+            return Ok(StatusCode::NOT_MODIFIED.into_response());
+        }
+    }
+    let mut resp = Json(view.clone()).into_response();
+    if let Ok(etag_val) = axum::http::HeaderValue::from_str(&view.etag) {
+        resp.headers_mut()
+            .insert(axum::http::header::ETAG, etag_val);
+    }
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -1789,6 +1837,7 @@ pub async fn create_workspace_file(
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let view = create_file_multi(&roots, &req.path, &req.content)?;
+    emit_file_changed(&app, raw_ws_id, "created", &view.path, Some(&view.etag));
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -1807,6 +1856,7 @@ pub async fn create_workspace_dir(
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let entry = create_directory_multi(&roots, &req.path)?;
+    emit_file_changed(&app, raw_ws_id, "created", &entry.path, None);
     Ok((StatusCode::CREATED, Json(entry)))
 }
 
@@ -1826,6 +1876,7 @@ pub async fn rename_workspace_path(
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let entry = rename_path_multi(&roots, &req.from, &req.to)?;
+    emit_file_changed(&app, raw_ws_id, "renamed", &entry.path, None);
     Ok(Json(entry))
 }
 
@@ -1842,6 +1893,7 @@ pub async fn delete_workspace_path(
         .path
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
     delete_path_multi(&roots, &rel)?;
+    emit_file_changed(&app, raw_ws_id, "deleted", &rel, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1862,6 +1914,7 @@ pub async fn save_workspace_file(
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let updated = write_file_atomic_multi(&roots, &req.path, &req.etag, &req.content)?;
+    emit_file_changed(&app, raw_ws_id, "saved", &updated.path, Some(&updated.etag));
     Ok(Json(updated))
 }
 
