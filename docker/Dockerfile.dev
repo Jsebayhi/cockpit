@@ -1,6 +1,12 @@
 # Cockpit — Standardized Pure Docker Dev, CI & Release Factory
 # Single image shared by local warm dev container, air-gapped E2E, and CI.
 
+# Stage 1: Compile cargo-mutants in a throwaway stage so zero build artifacts enter the final image.
+FROM rust:1.90.0-slim-bookworm AS mutants-builder
+ARG CARGO_MUTANTS_VERSION=27.1.0
+RUN cargo install --locked --version "${CARGO_MUTANTS_VERSION}" cargo-mutants
+
+# Stage 2: Minimal standardized Dev & Release Factory
 FROM rust:1.90.0-slim-bookworm
 LABEL cockpit.role="dev-factory"
 
@@ -10,12 +16,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
-        clang \
         curl \
         git \
         mold \
-        pkg-config \
-        libssl-dev \
         tmux \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,20 +28,20 @@ RUN rustup component add clippy rustfmt llvm-tools-preview
 # Install prebuilt static binaries for sub-second agent feedback loops (cargo-nextest, cargo-deny, cargo-llvm-cov, just)
 ARG CARGO_DENY_VERSION=0.22.3
 ARG CARGO_LLVM_COV_VERSION=0.9.4
-ARG CARGO_MUTANTS_VERSION=27.1.0
+ARG JUST_VERSION=1.40.0
 RUN curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin \
     && curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
         | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny" \
     && curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
         | tar zxf - -C /usr/local/bin \
-    && curl -LsSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin \
-    && cargo install --locked --version "${CARGO_MUTANTS_VERSION}" cargo-mutants \
-    && mv /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants \
-    && rm -rf /usr/local/cargo/registry/cache /usr/local/cargo/registry/src
+    && curl -LsSf "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+        | tar zxf - -C /usr/local/bin just
 
-# Ensure non-root UID:GID dev runs can write to cargo cache and target volumes
-RUN mkdir -p /usr/local/cargo/registry /usr/local/cargo/git /cargo /target /workspace \
-    && chmod -R 777 /usr/local/cargo /cargo /target
+COPY --from=mutants-builder /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants
+
+# Ensure non-root UID:GID dev runs can write to mounted cargo/target volumes without CoW-copying /usr/local/cargo
+RUN mkdir -p /cargo /target /workspace \
+    && chmod 777 /cargo /target /workspace
 
 WORKDIR /workspace
 CMD ["sleep", "infinity"]
