@@ -517,3 +517,87 @@ ExecStart=/bin/true
 
     Ok(())
 }
+
+#[test]
+fn nested_git_repos_and_gitignore_dimming_work() -> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+
+    // 1. Pure parser unit checks (porcelain v2 + check-ignore)
+    let raw_status = b"# branch.oid abcdef\x00# branch.head main\x00# branch.ab +3 -1\x001 .M N... 100644 100644 100644 0 0 a.rs\x002 R. N... 100644 100644 100644 0 0 R100 new.rs\x00old.rs\x00";
+    let parsed = cockpitd::git::parse_status_v2_z(raw_status);
+    assert_eq!(parsed.branch.as_deref(), Some("main"));
+    assert_eq!(parsed.ahead, 3);
+    assert!(parsed.dirty);
+
+    let detached = cockpitd::git::parse_status_v2_z(b"# branch.head (detached)\0");
+    assert_eq!(detached.branch.as_deref(), Some("detached"));
+    assert!(!detached.dirty);
+
+    let ignored_set = cockpitd::git::parse_check_ignore_z(b"notes.log\0sub/build\0");
+    assert!(ignored_set.contains("notes.log"));
+    assert!(ignored_set.contains("sub/build"));
+
+    // 2. Real workspace with outer git repo + .gitignore + nested dedicated git repo
+    let dir = TempDir::new()?;
+    let outer = dir.0.join("second-brain");
+    let nested = outer.join("repos/cockpit-sub");
+    fs::create_dir_all(&nested)?;
+
+    let run_git =
+        |cwd: &std::path::Path, args: &[&str]| -> Result<(), Box<dyn std::error::Error>> {
+            let status = Command::new("git")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .arg("-C")
+                .arg(cwd)
+                .args(args)
+                .status()?;
+            assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+            Ok(())
+        };
+
+    run_git(&outer, &["init", "-b", "main"])?;
+    fs::write(outer.join(".gitignore"), "*.log\nrepos/\n")?;
+    fs::write(outer.join("tracked.md"), "# Tracked\n")?;
+    fs::write(outer.join("ignored.log"), "secret\n")?;
+
+    run_git(&nested, &["init", "-b", "feat-git"])?;
+    fs::write(nested.join("lib.rs"), "pub fn ok() {}\n")?;
+
+    // Outer root listing: tracked.md is not ignored, ignored.log IS ignored, repos is ignored
+    let root_entries = list_directory(&outer, "")?;
+    let tracked_entry = root_entries
+        .iter()
+        .find(|e| e.name == "tracked.md")
+        .ok_or("missing tracked.md")?;
+    assert!(!tracked_entry.is_git_ignored);
+    assert!(!tracked_entry.is_git_repo);
+
+    let ignored_entry = root_entries
+        .iter()
+        .find(|e| e.name == "ignored.log")
+        .ok_or("missing ignored.log")?;
+    assert!(ignored_entry.is_git_ignored);
+
+    // Nested repo folder inside `repos/` is detected as a dedicated git repo (NOT dimmed as ignored!)
+    let repos_entries = list_directory(&outer, "repos")?;
+    let nested_entry = repos_entries
+        .iter()
+        .find(|e| e.name == "cockpit-sub")
+        .ok_or("missing cockpit-sub")?;
+    assert!(nested_entry.is_git_repo);
+    assert!(!nested_entry.is_git_ignored);
+    assert_eq!(nested_entry.git_branch.as_deref(), Some("feat-git"));
+    assert!(nested_entry.git_dirty);
+
+    // Multi-root listing also detects dedicated git repo roots
+    let multi = list_directory_multi(&[outer.clone(), nested.clone()], "")?;
+    let multi_nested = multi
+        .iter()
+        .find(|e| e.name == "cockpit-sub")
+        .ok_or("missing multi-root cockpit-sub")?;
+    assert!(multi_nested.is_git_repo);
+    assert_eq!(multi_nested.git_branch.as_deref(), Some("feat-git"));
+
+    Ok(())
+}

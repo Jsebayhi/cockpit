@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod files;
+pub mod git;
 pub mod lan;
 pub mod plugins;
 pub mod state;

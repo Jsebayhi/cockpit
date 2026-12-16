@@ -177,6 +177,20 @@
     }
     .caret { width: 12px; text-align: center; color: var(--muted); font-size: 10px; flex-shrink: 0; }
     .folder-icon { color: var(--folder); flex-shrink: 0; }
+    .tree-node.git-ignored { opacity: 0.45; }
+    .tree-node.git-ignored:hover { opacity: 0.78; }
+    .git-repo-icon { color: var(--accent); flex-shrink: 0; font-weight: 700; font-size: 13px; line-height: 1; }
+    .git-branch-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+      color: var(--muted); background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 99px; padding: 1px 6px; max-width: 96px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
+    }
+    .git-branch-pill .git-dirty-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: #d29922; flex-shrink: 0;
+    }
+    .tree-node:hover .git-branch-pill { display: none; }
 
     /* All Workspaces Overview */
     .all-ws-hdr {
@@ -1254,6 +1268,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
@@ -1385,7 +1400,69 @@
     });
     const fitAddon = new window.FitAddon.FitAddon();
     term.loadAddon(fitAddon);
+    if (window.WebLinksAddon && window.WebLinksAddon.WebLinksAddon) {
+      term.loadAddon(new window.WebLinksAddon.WebLinksAddon((ev, uri) => {
+        if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
+        window.open(uri, "_blank", "noopener,noreferrer");
+      }));
+    }
     term.open(document.getElementById("xterm-container"));
+
+    // Terminal Ctrl+Click workspace file link provider (supports path, ./path, path:line, path:line:col)
+    async function openTerminalFileLink(rawToken) {
+      const wsObj = getActiveWorkspace();
+      if (!wsObj || !rawToken) return false;
+      const m = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(rawToken.trim());
+      if (!m) return false;
+      let rel = m[1].replace(/^\.\//, "");
+      const lineNum = m[2] ? parseInt(m[2], 10) : 0;
+      const colNum = m[3] ? parseInt(m[3], 10) : 1;
+      if (wsObj.root_path && rel.startsWith(wsObj.root_path + "/")) {
+        rel = rel.slice(wsObj.root_path.length + 1);
+      }
+      if (!rel || rel.startsWith("/") || rel.includes("..")) return false;
+      const title = rel.split("/").pop() || rel;
+      try {
+        await openFileInSession(wsObj.id, rel, title);
+        if (lineNum > 0 && monacoReady && monacoEditor) {
+          monacoEditor.revealLineInCenter(lineNum);
+          monacoEditor.setPosition({ lineNumber: lineNum, column: Math.max(1, colNum) });
+          monacoEditor.focus();
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (typeof term.registerLinkProvider === "function") {
+      const FILE_LINK_RE = /(?<![A-Za-z0-9_:/.-])(?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+(?::\d+(?::\d+)?)?|(?<![A-Za-z0-9_:/.-])[A-Za-z0-9_.-]+\.(?:rs|ts|tsx|js|jsx|py|md|toml|json|ya?ml|html|css|sh|txt|go|sql)(?::\d+(?::\d+)?)?/g;
+      term.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          const line = term.buffer.active.getLine(bufferLineNumber - 1);
+          if (!line) { callback(undefined); return; }
+          const text = line.translateToString(true);
+          const links = [];
+          FILE_LINK_RE.lastIndex = 0;
+          let match;
+          while ((match = FILE_LINK_RE.exec(text)) !== null) {
+            const token = match[0];
+            if (token.startsWith("http://") || token.startsWith("https://")) continue;
+            const startX = match.index + 1;
+            const endX = startX + token.length - 1;
+            links.push({
+              range: { start: { x: startX, y: bufferLineNumber }, end: { x: endX, y: bufferLineNumber } },
+              text: token,
+              activate(ev, linkText) {
+                if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
+                openTerminalFileLink(linkText);
+              },
+            });
+          }
+          callback(links.length ? links : undefined);
+        },
+      });
+    }
     // GPU-accelerated WebGL terminal renderer (same as ttyd) with safe fallback if unavailable.
     if (window.WebglAddon && window.WebglAddon.WebglAddon) {
       try {
@@ -2433,13 +2510,26 @@
         const isExpanded = expandedDirs.has(e.path);
         if (matches || (e.is_dir && isExpanded)) {
           const row = document.createElement("div");
-          row.className = "tree-node" + (openFileState && openFileState.wsId === wsId && openFileState.path === e.path ? " active" : "");
+          row.className = "tree-node"
+            + (openFileState && openFileState.wsId === wsId && openFileState.path === e.path ? " active" : "")
+            + (e.is_git_ignored && !e.is_git_repo ? " git-ignored" : "");
           row.dataset.path = e.path;
+          if (e.is_git_repo) row.dataset.gitRepo = "1";
+          if (e.is_git_ignored && !e.is_git_repo) {
+            row.dataset.gitIgnored = "1";
+            row.title = "Git-ignored";
+          }
           row.style.paddingLeft = `${8 + depth * 14}px`;
           if (e.is_dir) {
             const activeWsObj = appState.workspaces.find((w) => w.id === wsId);
             const isVirtualRoot = depth === 0 && activeWsObj && (activeWsObj.extra_roots || []).length > 0;
-            row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span><span class="folder-icon">📁</span><span class="tree-node-label">${escapeHtml(e.name)}</span>`;
+            const iconHtml = e.is_git_repo
+              ? '<span class="git-repo-icon" title="Dedicated Git repository">⑂</span>'
+              : '<span class="folder-icon">📁</span>';
+            const branchPillHtml = e.is_git_repo
+              ? `<span class="git-branch-pill" title="Git repo (${escapeHtml(e.git_branch || "git")}${e.git_ahead ? `, ${e.git_ahead} ahead` : ""}${e.git_dirty ? ", uncommitted changes" : ""})">${e.git_dirty ? '<span class="git-dirty-dot"></span>' : ""}<span>${escapeHtml(e.git_branch || "git")}${e.git_ahead ? ` ↑${e.git_ahead}` : ""}</span></span>`
+              : "";
+            row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span>${iconHtml}<span class="tree-node-label">${escapeHtml(e.name)}</span>${branchPillHtml}`;
             const acts = document.createElement("span");
             acts.className = "tree-node-actions";
             acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="new-file" title="New file in ${escapeHtml(e.name)}">+📄</button>` +
@@ -5224,6 +5314,7 @@
       getPane2FileState: () => pane2FileState,
       getSplitState: () => ({ isEditorSplit, splitOrientation, scrollSyncLocked }),
       getShortcutsState: () => ({ enabled: shortcutsConfig.enabled, overrides: { ...shortcutsConfig.overrides }, wordWrap: editorWordWrap }),
+      openTerminalFileLink,
       getAppState: () => appState,
     };
 

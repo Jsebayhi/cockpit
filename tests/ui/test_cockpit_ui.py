@@ -951,3 +951,55 @@ def test_keyboard_shortcuts_toggle_override_and_customization(browser: Browser, 
     pg.locator("#btn-reset-all-shortcuts").click()
     expect(pg.locator('#shortcuts-list button[data-record-id="panel.files"]')).to_have_text("Ctrl+B")
     ctx.close()
+
+
+def test_file_tree_nested_git_repos_gitignore_and_terminal_file_links(browser: Browser, live_daemon: str) -> None:
+    """Verify nested .git repo icon/branch pill, .gitignore dimming, and terminal file:line navigation."""
+    import subprocess
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws_root = Path(state["workspaces"][0]["root_path"])
+
+    # Initialize outer git repo with .gitignore + nested dedicated git repo
+    subprocess.run(["git", "-C", str(ws_root), "init", "-b", "main"], check=True, capture_output=True)
+    (ws_root / ".gitignore").write_text("*.ignored\n")
+    (ws_root / "tracked.txt").write_text("line 1\nline 2\nline 3 target\nline 4\n")
+    (ws_root / "notes.ignored").write_text("local only\n")
+
+    sub_repo = ws_root / "sub-repo"
+    sub_repo.mkdir(exist_ok=True)
+    subprocess.run(["git", "-C", str(sub_repo), "init", "-b", "sub-main"], check=True, capture_output=True)
+    (sub_repo / "hello.rs").write_text("fn main() {}\n")
+
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#pane-files button[title="Refresh"]').click()
+
+    # Nested .git repo shows blue git-repo icon + branch pill with dirty dot
+    sub_row = pg.locator('#file-tree .tree-node[data-path="sub-repo"]')
+    expect(sub_row).to_be_visible()
+    assert sub_row.get_attribute("data-git-repo") == "1"
+    expect(sub_row.locator(".git-repo-icon")).to_be_visible()
+    expect(sub_row.locator(".git-branch-pill")).to_contain_text("sub-main")
+    expect(sub_row.locator(".git-dirty-dot")).to_be_visible()
+
+    # Git-ignored file is dimmed; tracked file is NOT dimmed
+    ignored_row = pg.locator('#file-tree .tree-node[data-path="notes.ignored"]')
+    tracked_row = pg.locator('#file-tree .tree-node[data-path="tracked.txt"]')
+    expect(ignored_row).to_be_visible()
+    expect(tracked_row).to_be_visible()
+    assert ignored_row.get_attribute("data-git-ignored") == "1"
+    assert tracked_row.get_attribute("data-git-ignored") is None
+
+    # Terminal workspace file:line link opens tracked.txt in Monaco and jumps to line 3
+    opened = pg.evaluate("window.__cockpitDebug.openTerminalFileLink('tracked.txt:3')")
+    assert opened is True
+    expect(pg.locator('#tab-bar .tab[data-path="tracked.txt"]')).to_be_visible()
+    pg.wait_for_function(
+        "() => monaco.editor.getEditors()[0]?.getPosition()?.lineNumber === 3",
+        timeout=4000,
+    )
+    ctx.close()

@@ -9,7 +9,11 @@ use thiserror::Error;
 use uuid::Uuid;
 
 const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for mobile/web viewing
-const IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".cargo-cache"];
+const HIDDEN_DIRS: &[&str] = &[".git"];
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
 
 #[derive(Debug, Error)]
 pub enum FileApiError {
@@ -39,12 +43,22 @@ pub enum FileApiError {
     Io(#[from] std::io::Error),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct TreeEntry {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
     pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_git_ignored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub git_ahead: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git_dirty: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,25 +124,53 @@ pub fn list_directory(
     for entry_res in fs::read_dir(&target_dir)? {
         let entry = entry_res?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if IGNORED_DIRS.contains(&name.as_str()) {
+        if HIDDEN_DIRS.contains(&name.as_str()) {
             continue;
         }
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let rel_display = entry
-            .path()
+        let entry_path = entry.path();
+        let is_dir = meta.is_dir();
+        let rel_display = entry_path
             .strip_prefix(&canonical_root)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| name.clone());
 
+        let is_git_repo = is_dir && crate::git::has_git_marker(&entry_path);
+        let summary = if is_git_repo {
+            crate::git::inspect_repo_summary(&entry_path)
+        } else {
+            None
+        };
+
         entries.push(TreeEntry {
             name,
             path: rel_display,
-            is_dir: meta.is_dir(),
+            is_dir,
             size_bytes: meta.len(),
+            is_git_repo,
+            is_git_ignored: false,
+            git_branch: summary.as_ref().and_then(|s| s.branch.clone()),
+            git_ahead: summary.as_ref().map_or(0, |s| s.ahead),
+            git_dirty: summary.as_ref().is_some_and(|s| s.dirty),
         });
+    }
+
+    if let Some(enclosing_repo) = crate::git::find_enclosing_git_repo(&target_dir, &canonical_root)
+    {
+        let names: Vec<String> = entries
+            .iter()
+            .filter(|e| !e.is_git_repo)
+            .map(|e| e.name.clone())
+            .collect();
+        let ignored = crate::git::batch_check_ignored(&enclosing_repo, &target_dir, &names);
+        for entry in &mut entries {
+            if !entry.is_git_repo && ignored.contains(&entry.name) {
+                entry.is_git_ignored = true;
+            }
+        }
     }
 
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
@@ -370,6 +412,7 @@ pub fn create_directory(workspace_root: &Path, rel_path: &str) -> Result<TreeEnt
         path: normalized,
         is_dir: true,
         size_bytes: 0,
+        ..TreeEntry::default()
     })
 }
 
@@ -404,6 +447,7 @@ pub fn rename_path(
         path: normalized_dst,
         is_dir: meta.is_dir(),
         size_bytes: meta.len(),
+        ..TreeEntry::default()
     })
 }
 
@@ -523,11 +567,24 @@ pub fn list_directory_multi(
     if trimmed.is_empty() {
         return Ok(named
             .into_iter()
-            .map(|(slug, _)| TreeEntry {
-                name: slug.clone(),
-                path: slug,
-                is_dir: true,
-                size_bytes: 0,
+            .map(|(slug, root_path)| {
+                let is_git_repo = crate::git::has_git_marker(&root_path);
+                let summary = if is_git_repo {
+                    crate::git::inspect_repo_summary(&root_path)
+                } else {
+                    None
+                };
+                TreeEntry {
+                    name: slug.clone(),
+                    path: slug,
+                    is_dir: true,
+                    size_bytes: 0,
+                    is_git_repo,
+                    is_git_ignored: false,
+                    git_branch: summary.as_ref().and_then(|s| s.branch.clone()),
+                    git_ahead: summary.as_ref().map_or(0, |s| s.ahead),
+                    git_dirty: summary.as_ref().is_some_and(|s| s.dirty),
+                }
             })
             .collect());
     }
@@ -658,6 +715,7 @@ pub fn rename_path_multi(
         path: format!("{to_slug}/{normalized_dst}"),
         is_dir: meta.is_dir(),
         size_bytes: meta.len(),
+        ..TreeEntry::default()
     })
 }
 
