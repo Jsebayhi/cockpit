@@ -60,11 +60,11 @@ Because `systemd` only knows `active | activating | inactive | deactivating | fa
 
 To let containerized or external tunnels expose Cockpit **without** host networking and **without** inheriting local desktop trust:
 
-* **Socket Path:** `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock` (`0600` inside `0700` dir).
+* **Socket Path:** `$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock` (`0600` inside `0700` dir).
 * **Strict Trust Boundary:** `cockpitd` tags every connection arriving on `remote-ingress.sock` with a dedicated `IngressChannel::RemoteProxy` extension — physically separate from `IngressChannel::Loopback` and `IngressChannel::HomeLan`.
 * **Authentication on `remote-ingress.sock`:**
-  * Always requires configured identity-header verification (e.g., `Tailscale-User-Login` matching `COCKPIT_REMOTE_ALLOWED_USER`, fail-closed `403` if missing or mismatched).
-  * Never allows mutating plugin or LAN ingress state over `remote-ingress.sock`.
+  * Always requires configured identity-header verification (`Tailscale-User-Login` matching the allowed user in `~/.config/cockpit/remote.json` or `COCKPIT_REMOTE_ALLOWED_USER`, fail-closed `403` if missing or mismatched).
+  * Plugin lifecycle (`start`/`stop`/`logs`) and `PUT /api/v1/ingress/remote-user` remain strictly loopback-only (`403` over `remote-ingress.sock`). Toggling Home LAN (`POST /api/v1/ingress/lan`) is permitted for the authenticated remote owner.
 
 ---
 

@@ -18,7 +18,7 @@ cockpit/
 │       ├── README.md           # Prerequisites, setup, and troubleshooting
 │       ├── cockpit-plugin-tailscale.service  # systemd --user unit
 │       ├── run.sh              # Userspace tailscale container runner + status.json writer
-│       ├── serve.json          # Proxies HTTPS :443 -> http+unix:///run/cockpit/remote-ingress.sock
+│       ├── serve.json          # Proxies HTTPS :443 -> unix:/run/cockpit/remote-ingress.sock
 │       ├── install.sh          # Installs unit + scripts to XDG user dirs (opt-in)
 │       └── uninstall.sh        # Cleanly stops & removes unit, container, and runtime files
 └── scripts/

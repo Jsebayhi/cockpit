@@ -1,4 +1,4 @@
-# High-speed linker configuration active inside the Docker Dev Factory.
-[target.x86_64-unknown-linux-gnu]
-linker = "cc"
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+# Standard Cargo configuration.
+# Fast `mold` linking is enabled via CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
+# inside docker/Dockerfile.dev and .github/workflows/ci.yml so host `cargo build`
+# works out of the box without requiring `mold` on the host.

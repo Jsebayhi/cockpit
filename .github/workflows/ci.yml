@@ -9,6 +9,12 @@ on:
       - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
+
+env:
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
 
 jobs:
   verify:

@@ -69,7 +69,7 @@ EOF
     echo "    URL: https://${LAN_IP}:${LAN_PORT}"
     if [ -f "$TOKEN_FILE" ]; then
       TOKEN="$(tr -d '\n' < "$TOKEN_FILE")"
-      echo "    One-click kitchen pairing link: https://${LAN_IP}:${LAN_PORT}/#pair=${TOKEN}"
+      echo "    One-click LAN pairing link: https://${LAN_IP}:${LAN_PORT}/#pair=${TOKEN}"
     fi
     ;;
   disable)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cockpit Tailscale userspace sidecar runner.
-# Mounts ONLY $XDG_RUNTIME_DIR/cockpit/remote-ingress.sock (zero host networking).
+# Mounts ONLY $XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock (zero host networking).
 set -euo pipefail
 
 CONTAINER_NAME="cockpit-plugin-tailscale"

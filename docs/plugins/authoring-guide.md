@@ -7,7 +7,7 @@ This guide walks through creating, testing, installing, and troubleshooting a Co
 ## 1. Prerequisites
 
 * Linux host with `systemd --user` active (`systemctl --user status`).
-* `cockpitd` running (listening on loopback `127.0.0.1:7000` and `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock`).
+* `cockpitd` running (listening on loopback `127.0.0.1:7000` and `$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock`).
 
 ---
 
@@ -85,7 +85,7 @@ Refresh Cockpit Studio at `http://127.0.0.1:7000`: **`[○ Demo]`** appears auto
 Remote-ingress plugins expose Cockpit over an external encrypted tunnel **without** exposing any other port on your host:
 
 1. **Connect ONLY to the dedicated remote-ingress socket:**
-   * Mount or forward to `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock` (never mount `$HOME`, never use `--network=host`).
+   * Mount or forward to `$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock` (never mount `$HOME`, never use `--network=host`).
 2. **Pass verified user identity headers:**
    * Configure your tunnel/proxy to inject the verified user header (`Tailscale-User-Login` or your configured proxy identity header) and strip any client-supplied copy of that header.
 3. **Handle first-run authentication with `needs_action`:**

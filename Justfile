@@ -133,8 +133,8 @@ test-ui python="": release
     set -euo pipefail
     PY="{{python}}"
     if [ -z "$PY" ]; then
-      if [ -x "../cockpit-poc/.venv/bin/python" ]; then
-        PY="../cockpit-poc/.venv/bin/python"
+      if [ -x ".venv/bin/python" ]; then
+        PY=".venv/bin/python"
       else
         PY="python3"
       fi

@@ -2,24 +2,23 @@
 /target/
 **/*.rs.bk
 *.pdb
-notes
 
-# Node / Electron
-node_modules/
+# Release build output
 dist/
-build/
-.npm/
-out/
 
-# Playwright & Testing
+# Playwright & Python tests
 test-results/
 playwright-report/
 blob-report/
 .cache/
 .sccache/
+.venv/
+__pycache__/
+.pytest_cache/
 
-# Verification Proofs (Local runs)
-.cockpit/proofs/local/
+# Mutation testing & Docker Cargo cache
+.docker-cache/
+mutants.out*/
 
 # OS & IDE
 .DS_Store
@@ -34,14 +33,3 @@ Thumbs.db
 .env.local
 *.token
 *.key
-
-# Release build output
-dist/
-
-# Workspace-local Docker Cargo cache
-.docker-cache/
-.docker-cache/
-mutants.out*/
-.agy-cmd-logs/
-__pycache__/
-.pytest_cache/

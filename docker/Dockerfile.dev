@@ -12,7 +12,8 @@ LABEL cockpit.role="dev-factory"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CARGO_HOME=/usr/local/cargo \
-    CARGO_TARGET_DIR=/tmp/cockpit-target
+    CARGO_TARGET_DIR=/tmp/cockpit-target \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \

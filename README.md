@@ -93,9 +93,10 @@ Open **`http://127.0.0.1:7000`** in your browser, add a workspace folder, and cl
 
 ### 2. Optional: Install as a `systemd --user` Service
 ```bash
+just dev-build   # one-time standardized Docker build image (if not built yet)
 just deploy
 ```
-This builds, verifies, installs `~/.local/bin/cockpitd`, and starts `cockpitd.service` with `KillMode=process` so your `tmux` sessions keep running across daemon upgrades (preserving your current `$PATH` so your CLI agents resolve cleanly).
+This runs `just verify` and `just release` in the Docker dev container, installs `~/.local/bin/cockpitd`, and starts `cockpitd.service` with `KillMode=process` so your `tmux` sessions keep running across daemon upgrades (preserving your current `$PATH` so your CLI agents resolve cleanly). *(Or download a prebuilt Linux `x86_64` glibc binary from [GitHub Releases](https://github.com/Jsebayhi/cockpit/releases).)*
 
 ### 3. Optional: Phone / Remote Access via Tailscale Plugin
 See [plugins/tailscale/README.md](plugins/tailscale/README.md) to install the isolated userspace Tailscale plugin (`cockpit-plugin-tailscale.service`) and configure your allowed `Tailscale-User-Login` directly from the UI.
@@ -104,7 +105,7 @@ See [plugins/tailscale/README.md](plugins/tailscale/README.md) to install the is
 
 ## Honest Limitations & Trade-Offs
 
-- **Linux-first, source build today:** Relies on `tmux` and (for background service & plugins) `systemd --user`; macOS/Windows and prebuilt static musl release binaries are not shipped yet.
+- **Linux-first today:** Relies on `tmux` and (for background service & plugins) `systemd --user`. Dynamic Linux `x86_64` glibc binaries are published on GitHub Releases; static musl, ARM64, and macOS/Windows builds are not shipped yet.
 - **CDN frontend libraries:** Monaco Editor, `xterm.js`, and `marked` are currently loaded from `cdn.jsdelivr.net` rather than bundled offline, keeping the `cockpitd` binary small (~5 MB) at the cost of a third-party CDN trust boundary (documented transparently in [SECURITY.md](SECURITY.md)) and requiring internet access on first load.
 - **Single-file web client:** The frontend currently lives in a single embedded `crates/cockpitd/static/index.html` with zero build step (easy to ship inside a single Rust binary, though it will benefit from modular splitting as features grow).
 - **Single-user only:** Designed strictly for one developer on their own workstation (not a multi-tenant or team server).
@@ -120,7 +121,7 @@ Cockpit is structured as a modular Rust workspace with strict verification gates
 - **`crates/cockpit-session`:** Private-socket `tmux` runtime, PTY bridge, and atomic JSON state persistence.
 - **`crates/cockpitd`:** Single-binary Axum HTTP/WS/SSE daemon embedding the responsive web/PWA client.
 - **`crates/cockpit-testing`:** Integration, router, WebSocket/PTY, Unix-socket ingress, and Docker hygiene tests (**>= 80% full-workspace line coverage**).
-- **`tests/ui/`:** 21 blocking Playwright end-to-end tests covering desktop, multi-client sync, mobile PWA, XSS sandboxing, sketchpad, and file management.
+- **`tests/ui/`:** Blocking Playwright end-to-end tests covering desktop, multi-client sync, mobile PWA, XSS sandboxing, sketchpad, and file management.
 - **Compiler & Supply-Chain Policy:** `#![forbid(unsafe_code)]`, Clippy `-D warnings` (zero `unwrap`/`expect`/`panic`/unchecked indexing), and `cargo-deny` license/advisory checks.
 
 See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [docs/plugins/plugin-contract.md](docs/plugins/plugin-contract.md), and [docs/standards/agent_native_engineering_standard.md](docs/standards/agent_native_engineering_standard.md) for security boundaries, plugin authoring, and contributor workflows.
