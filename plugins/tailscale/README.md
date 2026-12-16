@@ -4,7 +4,7 @@ Exposes **only** Cockpit over your private Tailscale tailnet (`https://cockpit.<
 
 ## How It Works
 * Runs `tailscale/tailscale:stable` inside an isolated `--rm` Docker container in userspace networking mode (`TS_USERSPACE=true`, zero host routing/DNS changes, zero `NET_ADMIN`, zero `--network=host`).
-* Bind-mounts **only** `$XDG_RUNTIME_DIR/cockpit/remote-ingress.sock` into the container — the container cannot reach SSH or any other port on your host.
+* Bind-mounts **only** `$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock` into the container — the container cannot reach SSH or any other port on your host.
 * Persists node identity in `$XDG_STATE_HOME/cockpit/plugins/tailscale/` so you only authenticate once.
 
 ## Setup

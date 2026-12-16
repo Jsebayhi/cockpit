@@ -35,7 +35,7 @@ RestartSec=1
 KillMode=process
 Environment=RUST_LOG=info
 Environment=TERM=xterm-256color
-Environment=PATH=%h/.gemini/antigravity-cli/bin:%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}
 EnvironmentFile=-${CONF_DIR}/lan.env
 
 [Install]
