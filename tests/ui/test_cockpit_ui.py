@@ -628,7 +628,7 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
         data={
             "path": "xss-test.md",
             "etag": etag,
-            "content": '# Safe Heading\n\n<script>window.top.__xss_pwned=2</script>',
+            "content": '# Safe Heading\n\n<script>window.top.__xss_pwned=2</script><img src=x onerror="window.top.__xss_pwned=3">',
         },
     )
     pg.locator('#file-tree .tree-node[data-path="xss-test.md"]').click()
@@ -638,7 +638,9 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
     iframe = pg.locator("#md-preview")
     expect(iframe).to_be_visible()
     expect(pg.frame_locator("#md-preview").locator("h1")).to_have_text("Safe Heading")
-    assert iframe.get_attribute("sandbox") == ""
+    sandbox_attr = iframe.get_attribute("sandbox") or ""
+    assert sandbox_attr == "allow-same-origin"
+    assert "allow-scripts" not in sandbox_attr
     assert pg.evaluate("Boolean(window.__xss_pwned)") is False
     ctx.close()
 
@@ -786,3 +788,110 @@ def test_live_cross_device_file_sync(browser: Browser, live_daemon: str) -> None
 
     laptop_ctx.close()
     phone_ctx.close()
+
+
+def test_desktop_layout_resizers_split_markdown_sync_and_tab_actions(browser: Browser, live_daemon: str) -> None:
+    """Verify relocated + New Session, persistent panel resizers, split Markdown scroll-sync, and Close Tabs to Right."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    # 1. + New Session is in footer.session-bar, not in top-right <header>
+    expect(pg.locator("header #btn-new-session")).to_have_count(0)
+    expect(pg.locator("footer.session-bar #btn-new-session")).to_be_visible()
+
+    # 2. Panel resizers: drag Files <-> Editor and Editor <-> Terminal, verify persistence across reload
+    files_box_before = pg.locator("#pane-files").bounding_box()
+    resizer_files = pg.locator("#resizer-files-editor").bounding_box()
+    assert files_box_before is not None and resizer_files is not None
+    pg.mouse.move(resizer_files["x"] + resizer_files["width"] / 2, resizer_files["y"] + 100)
+    pg.mouse.down()
+    pg.mouse.move(resizer_files["x"] + 90, resizer_files["y"] + 100, steps=6)
+    pg.mouse.up()
+    files_box_after = pg.locator("#pane-files").bounding_box()
+    assert files_box_after is not None
+    assert files_box_after["width"] > files_box_before["width"] + 50
+
+    ed_box_before = pg.locator("#pane-editor").bounding_box()
+    resizer_term = pg.locator("#resizer-editor-terminal").bounding_box()
+    assert ed_box_before is not None and resizer_term is not None
+    pg.mouse.move(resizer_term["x"] + resizer_term["width"] / 2, resizer_term["y"] + 100)
+    pg.mouse.down()
+    pg.mouse.move(resizer_term["x"] + 120, resizer_term["y"] + 100, steps=6)
+    pg.mouse.up()
+    ed_box_after = pg.locator("#pane-editor").bounding_box()
+    assert ed_box_after is not None
+    assert ed_box_after["width"] > ed_box_before["width"] + 60
+
+    pg.reload(wait_until="networkidle")
+    files_box_reloaded = pg.locator("#pane-files").bounding_box()
+    assert files_box_reloaded is not None
+    assert abs(files_box_reloaded["width"] - files_box_after["width"]) < 5
+
+    # Double-click resets Files panel to default 240px
+    pg.locator("#resizer-files-editor").dblclick()
+    files_box_reset = pg.locator("#pane-files").bounding_box()
+    assert files_box_reset is not None
+    assert abs(files_box_reset["width"] - 240) < 5
+
+    # 3. Split Editor + Synchronized Markdown Raw <-> Preview Lock
+    pg.locator("#tab-btn-files").click()
+    pg.locator("#btn-new-file").click()
+    pg.fill("#fs-inline-input", "long-sync.md")
+    pg.locator("#btn-fs-inline-submit").click()
+    expect(pg.locator('#tab-bar .tab[data-path="long-sync.md"]')).to_be_visible()
+
+    ws_id = pg.evaluate("window.__cockpitDebug.getOpenFileState().wsId")
+    etag = pg.evaluate("window.__cockpitDebug.getOpenFileState().etag")
+    long_md = "\n\n".join(f"## Section {i}\n\nLine content for section {i} with enough height to scroll." for i in range(1, 70))
+    resp = pg.request.put(
+        f"{live_daemon}/api/v1/workspaces/{ws_id}/file",
+        data={"path": "long-sync.md", "etag": etag, "content": long_md},
+    )
+    assert resp.status == 200
+    pg.wait_for_function(
+        "() => window.__cockpitDebug.getOpenFileState()?.originalContent?.includes('Section 69')",
+        timeout=5000,
+    )
+
+    pg.locator("#btn-split-editor").click()
+    expect(pg.locator("#editor-pane-2")).to_be_visible()
+    expect(pg.locator("#md-preview-2")).to_be_visible()
+    expect(pg.frame_locator("#md-preview-2").locator("h2").first).to_have_text("Section 1")
+    expect(pg.locator("#btn-scroll-sync")).to_be_visible()
+    expect(pg.locator("#btn-scroll-sync")).to_contain_text("Synced")
+
+    # Scroll Monaco Pane 1 halfway down -> Pane 2 Preview iframe scrolls in sync
+    pg.evaluate("""() => {
+      const ed = monaco.editor.getEditors()[0];
+      const maxS = ed.getScrollHeight() - ed.getLayoutInfo().height;
+      ed.setScrollTop(Math.round(maxS * 0.6));
+    }""")
+    pg.wait_for_function(
+        "() => (document.getElementById('md-preview-2').contentDocument?.documentElement?.scrollTop || 0) > 100",
+        timeout=4000,
+    )
+
+    # Toggle split orientation and close split
+    orient_before = pg.evaluate("window.__cockpitDebug.getSplitState().splitOrientation")
+    pg.locator("#btn-split-orient").click()
+    orient_after = pg.evaluate("window.__cockpitDebug.getSplitState().splitOrientation")
+    assert orient_before != orient_after
+    pg.locator("#btn-close-split").click()
+    expect(pg.locator("#editor-pane-2")).not_to_be_visible()
+
+    # 4. Tab Context Menu: Close Tabs to the Right
+    for fname in ("tab_a.txt", "tab_b.txt", "tab_c.txt"):
+        pg.locator("#btn-new-file").click()
+        pg.fill("#fs-inline-input", fname)
+        pg.locator("#btn-fs-inline-submit").click()
+        expect(pg.locator(f'#tab-bar .tab[data-path="{fname}"]')).to_be_visible()
+
+    pg.locator('#tab-bar .tab[data-path="tab_a.txt"]').click(button="right")
+    expect(pg.locator("#tab-context-menu")).to_be_visible()
+    pg.locator('#tab-context-menu [data-tab-act="close-right"]').click()
+    expect(pg.locator('#tab-bar .tab[data-path="tab_a.txt"]')).to_be_visible()
+    expect(pg.locator('#tab-bar .tab[data-path="tab_b.txt"]')).to_have_count(0)
+    expect(pg.locator('#tab-bar .tab[data-path="tab_c.txt"]')).to_have_count(0)
+
+    ctx.close()

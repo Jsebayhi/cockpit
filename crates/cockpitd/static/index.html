@@ -253,14 +253,105 @@
     .nav-ctx-item.active { background: #1f6feb26; color: #79c0ff; }
     .nav-ctx-meta { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
     .nav-ctx-actions { display: flex; gap: 3px; flex-shrink: 0; }
-    #monaco-host { flex: 1; min-height: 0; position: relative; }
-    #md-preview {
+    #monaco-host, #monaco-host-2 { flex: 1; min-height: 0; position: relative; }
+    #md-preview, #md-preview-2 {
       flex: 1; min-height: 0; width: 100%; border: none; background: var(--bg); display: none;
     }
     .editor-empty {
       flex: 1; display: flex; align-items: center; justify-content: center;
       color: var(--muted); font-size: 13px; padding: 24px; text-align: center;
     }
+
+    /* Desktop Panel Resizers */
+    .pane-resizer {
+      width: 5px; cursor: col-resize; background: transparent; flex-shrink: 0;
+      position: relative; z-index: 10; transition: background 0.12s;
+    }
+    .pane-resizer::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px;
+      background: var(--border); transition: background 0.12s, width 0.12s, left 0.12s;
+    }
+    .pane-resizer:hover::after, .pane-resizer.dragging::after {
+      background: var(--accent); width: 3px; left: 1px;
+    }
+    .pane-resizer.hidden { display: none !important; }
+    body.resizing-col, body.resizing-col * { cursor: col-resize !important; user-select: none !important; }
+    body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-select: none !important; }
+    body.resizing-col iframe, body.resizing-row iframe { pointer-events: none !important; }
+
+    /* Split Editor Stage */
+    .editor-stage {
+      flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: row; position: relative;
+    }
+    .editor-stage.split-horizontal { flex-direction: column; }
+    .editor-subpane {
+      flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative;
+    }
+    .editor-subpane.hidden { display: none !important; }
+    .editor-subpane.active-subpane .subpane-hdr { border-bottom-color: var(--accent); }
+    .subpane-hdr {
+      height: 28px; padding: 0 8px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+      display: none; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 11.5px; color: var(--muted); flex-shrink: 0;
+    }
+    .editor-stage.is-split .subpane-hdr { display: flex; }
+    .subpane-title-wrap { position: relative; display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .subpane-file-btn {
+      background: transparent; border: 1px solid transparent; color: var(--text);
+      font-size: 11.5px; padding: 1px 6px; border-radius: 4px; cursor: pointer;
+      max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .subpane-file-btn:hover { background: var(--surface); border-color: var(--border); }
+    .subpane-file-menu {
+      position: absolute; top: 100%; left: 0; margin-top: 4px; min-width: 200px; max-height: 240px;
+      overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+      box-shadow: 0 10px 28px #000a; display: none; flex-direction: column; padding: 4px; z-index: 75;
+    }
+    .subpane-file-menu.open { display: flex; }
+    .subpane-file-item {
+      padding: 5px 8px; border-radius: 4px; font-size: 12px; color: var(--text);
+      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .subpane-file-item:hover { background: var(--surface-2); }
+    .subpane-file-item.active { background: #1f6feb26; color: #79c0ff; }
+    .subpane-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .split-resizer {
+      flex-shrink: 0; background: transparent; position: relative; z-index: 10; display: none;
+    }
+    .editor-stage.is-split .split-resizer { display: block; }
+    .editor-stage:not(.split-horizontal) .split-resizer { width: 5px; cursor: col-resize; }
+    .editor-stage:not(.split-horizontal) .split-resizer::after {
+      content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--border);
+    }
+    .editor-stage:not(.split-horizontal) .split-resizer:hover::after,
+    .editor-stage:not(.split-horizontal) .split-resizer.dragging::after {
+      background: var(--accent); width: 3px; left: 1px;
+    }
+    .editor-stage.split-horizontal .split-resizer { height: 5px; cursor: row-resize; }
+    .editor-stage.split-horizontal .split-resizer::after {
+      content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 1px; background: var(--border);
+    }
+    .editor-stage.split-horizontal .split-resizer:hover::after,
+    .editor-stage.split-horizontal .split-resizer.dragging::after {
+      background: var(--accent); height: 3px; top: 1px;
+    }
+    .xs-btn.active { background: #1f6feb26; border-color: var(--accent); color: #79c0ff; }
+
+    /* Tab Context Menu */
+    .tab-ctx-menu {
+      position: fixed; min-width: 190px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; box-shadow: 0 12px 32px #000b; padding: 4px; display: none;
+      flex-direction: column; gap: 2px; z-index: 95;
+    }
+    .tab-ctx-menu.open { display: flex; }
+    .tab-ctx-item {
+      background: transparent; border: none; color: var(--text); text-align: left;
+      padding: 6px 10px; border-radius: 5px; font-size: 12px; cursor: pointer;
+      display: flex; align-items: center; gap: 8px; width: 100%;
+    }
+    .tab-ctx-item:hover:not(:disabled) { background: var(--surface-2); }
+    .tab-ctx-item:disabled { opacity: 0.4; cursor: default; }
+    .tab-ctx-sep { height: 1px; background: var(--border); margin: 3px 4px; }
 
     /* Right Terminal Stage */
     .terminal-pane { flex: 1.15; min-width: 0; background: #010409; }
@@ -535,7 +626,8 @@
         color: var(--text); font-size: 12.5px; font-weight: 600;
       }
       .mob-icon-btn.primary { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
-      .sidebar, .editor-pane, .terminal-pane { width: 100%; border-right: none; display: none; }
+      .sidebar, .editor-pane, .terminal-pane { width: 100% !important; flex: 1 !important; border-right: none; display: none; }
+      .pane-resizer, .split-resizer, #btn-split-editor, #editor-pane-2, #btn-tab-more { display: none !important; }
       .pane.mobile-active { display: flex; }
 
       /* Files pane mobile ergonomics */
@@ -681,7 +773,6 @@
         <div id="plugin-pills" style="display:inline-flex;align-items:center;gap:6px"></div>
 
         <button id="btn-profiles-modal" onclick="openProfilesModal()" title="Manage Session Profiles">⚙️ Profiles</button>
-        <button id="btn-new-session" class="primary" onclick="openSessionWizard()">+ New Session</button>
         <span id="status-dot" class="dot" title="Connection status"></span>
       </div>
     </header>
@@ -748,16 +839,20 @@
         </div>
       </section>
 
-      <!-- Center: Monaco Code Editor + Markdown Preview -->
+      <div id="resizer-files-editor" class="pane-resizer" title="Drag to resize Files panel (double-click to reset)"></div>
+
+      <!-- Center: Monaco Code Editor + Split View + Markdown Preview -->
       <section id="pane-editor" class="pane editor-pane">
         <div class="editor-bar">
           <div id="tab-bar" class="tabs"></div>
+          <button type="button" id="btn-tab-more" class="icon-btn" style="display:none;flex-shrink:0" title="Tab actions (close others, close to right, close all)" onclick="openTabActionsMenuFromButton(event)">⋯</button>
           <div class="editor-actions">
             <button id="btn-toggle-ambient" class="xs-btn" onclick="toggleAmbientMode()" title="Toggle between Session Navigation Context and Persistent Ambient Mode">🌐 Ambient</button>
             <div class="nav-ctx-wrap">
               <button id="nav-ctx-badge" class="ctx-btn" onclick="toggleNavCtxDropdown()" title="Manage & Switch Navigation Context">🌐 Ambient ▾</button>
               <div id="nav-ctx-dropdown" class="nav-ctx-dropdown"></div>
             </div>
+            <button id="btn-split-editor" class="xs-btn" onclick="toggleEditorSplit()" title="Split Editor (for Markdown: Raw + Synced Preview)">◫ Split</button>
             <button id="btn-md-preview" style="display:none;padding:3px 8px;font-size:11.5px" onclick="toggleMarkdownPreview()">Preview</button>
             <button id="btn-save-file" style="display:none;padding:3px 8px;font-size:11.5px" class="primary" onclick="saveCurrentFile()">Save</button>
           </div>
@@ -770,9 +865,40 @@
           </div>
         </div>
         <div id="editor-empty" class="editor-empty">Select a file from the left tree to open it in Monaco Editor.</div>
-        <div id="monaco-host" style="display:none"></div>
-        <iframe id="md-preview" sandbox="" title="Markdown Preview"></iframe>
+        <div id="editor-stage" class="editor-stage" style="display:none">
+          <div id="editor-pane-1" class="editor-subpane active-subpane" onmousedown="setActiveEditorSubpane(1)">
+            <div class="subpane-hdr">
+              <div class="subpane-title-wrap">
+                <span id="pane1-title" style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px">Pane 1</span>
+              </div>
+              <div class="subpane-actions">
+                <button type="button" id="btn-pane1-md-preview" class="xs-btn" style="display:none" onclick="toggleMarkdownPreview()">Preview</button>
+              </div>
+            </div>
+            <div id="monaco-host" style="display:none"></div>
+            <iframe id="md-preview" sandbox="allow-same-origin" title="Markdown Preview"></iframe>
+          </div>
+          <div id="resizer-editor-split" class="split-resizer" title="Drag to resize split panes (double-click to reset)"></div>
+          <div id="editor-pane-2" class="editor-subpane hidden" onmousedown="setActiveEditorSubpane(2)">
+            <div class="subpane-hdr">
+              <div class="subpane-title-wrap">
+                <button type="button" id="pane2-file-btn" class="subpane-file-btn" onclick="togglePane2FileMenu(event)" title="Choose file for split pane">Pane 2 ▾</button>
+                <div id="pane2-file-menu" class="subpane-file-menu"></div>
+              </div>
+              <div class="subpane-actions">
+                <button type="button" id="btn-scroll-sync" class="xs-btn" style="display:none" onclick="toggleScrollSyncLock()" title="Lock scroll between Raw Markdown and Preview">🔓 Sync</button>
+                <button type="button" id="btn-pane2-md-preview" class="xs-btn" style="display:none" onclick="togglePane2MarkdownPreview()">Preview</button>
+                <button type="button" id="btn-split-orient" class="xs-btn" onclick="toggleSplitOrientation()" title="Toggle vertical / horizontal split">⬍</button>
+                <button type="button" id="btn-close-split" class="xs-btn" onclick="closeEditorSplit()" title="Close split pane">✕</button>
+              </div>
+            </div>
+            <div id="monaco-host-2" style="display:none"></div>
+            <iframe id="md-preview-2" sandbox="allow-same-origin" title="Markdown Preview Split"></iframe>
+          </div>
+        </div>
       </section>
+
+      <div id="resizer-editor-terminal" class="pane-resizer" title="Drag to resize Editor and Terminal (double-click to reset)"></div>
 
       <!-- Right: Full-Height Interactive xterm.js Terminal -->
       <section id="pane-terminal" class="pane terminal-pane mobile-active">
@@ -825,11 +951,22 @@
     <!-- Desktop Compact Bottom Session Bar -->
     <footer class="session-bar">
       <div id="session-bar-pills" class="session-pills"></div>
+      <button id="btn-new-session" class="primary xs-btn" style="flex-shrink:0" onclick="openSessionWizard()">+ New Session</button>
       <div class="session-meta">
         <span id="status-text">Ready</span>
         <span id="term-dims">80 × 24</span>
       </div>
     </footer>
+
+    <!-- Floating Tab Context Menu -->
+    <div id="tab-context-menu" class="tab-ctx-menu" role="menu">
+      <button type="button" class="tab-ctx-item" data-tab-act="split">◫ Open in Split</button>
+      <div class="tab-ctx-sep"></div>
+      <button type="button" class="tab-ctx-item" data-tab-act="close">✕ Close</button>
+      <button type="button" class="tab-ctx-item" data-tab-act="close-others">Close Others</button>
+      <button type="button" class="tab-ctx-item" data-tab-act="close-right">Close Tabs to the Right</button>
+      <button type="button" class="tab-ctx-item" data-tab-act="close-all">Close All Tabs</button>
+    </div>
 
     <!-- Mobile Bottom Navigation (4-slot thumb dock) -->
     <nav class="mobile-nav">
@@ -1148,7 +1285,16 @@
           lineNumbers: "on",
           scrollBeyondLastLine: false,
         });
-        monacoEditor.onDidChangeModelContent(() => updateDirtyIndicator());
+        monacoEditor.onDidChangeModelContent(() => {
+          updateDirtyIndicator();
+          scheduleLiveMarkdownSyncFromPane(1);
+        });
+        monacoEditor.onDidScrollChange(() => {
+          if (scrollSyncLocked && openFileState && !openFileState.previewMode) {
+            syncSplitScrollFrom(1);
+          }
+        });
+        monacoEditor.onDidFocusEditorText(() => setActiveEditorSubpane(1));
         monacoEditor.addCommand(window.monaco.KeyMod.CtrlCmd | window.monaco.KeyCode.KeyS, () => saveCurrentFile());
         monacoReady = true;
         if (openFileState) applyOpenFileToEditor();
@@ -2296,12 +2442,15 @@
       openFileState = null;
       monacoLoadedFileKey = null;
       pendingExternalFile = null;
+      if (isEditorSplit) closeEditorSplit();
       const banner = document.getElementById("file-sync-banner");
       if (banner) banner.classList.remove("open");
       if (monacoReady && monacoEditor) {
         monacoEditor.setValue("");
       }
       document.getElementById("editor-empty").style.display = "flex";
+      const stage = document.getElementById("editor-stage");
+      if (stage) stage.style.display = "none";
       document.getElementById("monaco-host").style.display = "none";
       const md = document.getElementById("md-preview");
       md.style.display = "none";
@@ -2398,9 +2547,18 @@
       updateMobileChrome();
     }
 
+    function sanitizeMarkdownHtml(html) {
+      return String(html)
+        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+        .replace(/javascript:/gi, "blocked:");
+    }
+
     function buildSandboxedMarkdownDoc(bodyHtml) {
+      const safeHtml = sanitizeMarkdownHtml(bodyHtml);
       return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
-        body { margin: 0; padding: 16px 18px 64px 18px; background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+        html, body { margin: 0; padding: 0; background: #0d1117; color: #e6edf3; }
+        body { padding: 16px 18px 64px 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
         h1, h2, h3 { border-bottom: 1px solid #30363d; padding-bottom: 6px; }
         a { color: #58a6ff; }
         code { background: #1c2128; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
@@ -2408,14 +2566,23 @@
         pre code { background: transparent; padding: 0; }
         blockquote { border-left: 3px solid #30363d; margin: 0; padding-left: 12px; color: #8b949e; }
         table { display: block; overflow-x: auto; border-collapse: collapse; }
-      </style></head><body class="mob-pane-terminal">${bodyHtml}</body></html>`;
+      </style></head><body class="mob-pane-terminal">${safeHtml}</body></html>`;
     }
 
     function applyOpenFileToEditor() {
       if (!openFileState) return;
       document.getElementById("editor-empty").style.display = "none";
+      const stage = document.getElementById("editor-stage");
+      if (stage) stage.style.display = "flex";
       document.getElementById("btn-md-preview").style.display = openFileState.isMarkdown ? "inline-block" : "none";
       document.getElementById("btn-save-file").style.display = openFileState.isBinary ? "none" : "inline-block";
+      const p1Title = document.getElementById("pane1-title");
+      if (p1Title) p1Title.textContent = openFileState.path.split("/").pop() || openFileState.path;
+      const p1MdBtn = document.getElementById("btn-pane1-md-preview");
+      if (p1MdBtn) {
+        p1MdBtn.style.display = openFileState.isMarkdown ? "inline-block" : "none";
+        p1MdBtn.textContent = openFileState.previewMode ? "Source" : "Preview";
+      }
 
       // Always sync Monaco when switching to a different file (even if opening directly in mobile Markdown Preview)
       // so stale content from a previous session can never bleed into the preview.
@@ -2435,23 +2602,427 @@
         const src = (monacoReady && monacoEditor && monacoLoadedFileKey === fileKey)
           ? monacoEditor.getValue()
           : openFileState.originalContent;
-        const rendered = window.marked ? window.marked.parse(src) : escapeHtml(src);
-        md.srcdoc = buildSandboxedMarkdownDoc(rendered);
+        renderMarkdownIntoIframe(md, src, 1);
         document.getElementById("btn-md-preview").textContent = "Source";
         updateDirtyIndicator();
+        updateScrollSyncButton();
         return;
       }
 
       document.getElementById("md-preview").style.display = "none";
       document.getElementById("monaco-host").style.display = "block";
       document.getElementById("btn-md-preview").textContent = "Preview";
+      if (monacoReady && monacoEditor) monacoEditor.layout();
       updateDirtyIndicator();
+      updateScrollSyncButton();
     }
 
     function toggleMarkdownPreview() {
       if (!openFileState || !openFileState.isMarkdown) return;
       openFileState.previewMode = !openFileState.previewMode;
       applyOpenFileToEditor();
+    }
+
+    // --- Split Editor View + Synchronized Markdown Raw <-> Preview Lock ---
+    let isEditorSplit = false;
+    let splitOrientation = "horizontal";
+    let autoReflowedSplit = false;
+    let activeEditorSubpane = 1;
+    let monacoEditor2 = null;
+    let pane2FileState = null;
+    let monaco2LoadedFileKey = null;
+    let scrollSyncLocked = false;
+    let isScrollSyncing = false;
+    let liveMdRenderTimer = null;
+
+    function isSameSplitMarkdownFile() {
+      return Boolean(
+        isEditorSplit &&
+        openFileState &&
+        pane2FileState &&
+        openFileState.wsId === pane2FileState.wsId &&
+        openFileState.path === pane2FileState.path &&
+        openFileState.isMarkdown
+      );
+    }
+
+    function canSyncSplitScroll() {
+      return Boolean(
+        isSameSplitMarkdownFile() &&
+        Boolean(openFileState.previewMode) !== Boolean(pane2FileState.previewMode)
+      );
+    }
+
+    function setActiveEditorSubpane(paneNum) {
+      activeEditorSubpane = paneNum;
+      const p1 = document.getElementById("editor-pane-1");
+      const p2 = document.getElementById("editor-pane-2");
+      if (p1) p1.classList.toggle("active-subpane", paneNum === 1);
+      if (p2) p2.classList.toggle("active-subpane", paneNum === 2);
+    }
+
+    function ensureMonacoEditor2() {
+      if (monacoEditor2 || !window.monaco) return monacoEditor2;
+      const host = document.getElementById("monaco-host-2");
+      if (!host) return null;
+      monacoEditor2 = window.monaco.editor.create(host, {
+        value: "",
+        language: "plaintext",
+        theme: "vs-dark",
+        automaticLayout: true,
+        minimap: { enabled: false },
+        fontSize: 13,
+        lineNumbers: "on",
+        scrollBeyondLastLine: false,
+      });
+      monacoEditor2.onDidChangeModelContent(() => {
+        scheduleLiveMarkdownSyncFromPane(2);
+      });
+      monacoEditor2.onDidScrollChange(() => {
+        if (scrollSyncLocked && pane2FileState && !pane2FileState.previewMode) {
+          syncSplitScrollFrom(2);
+        }
+      });
+      monacoEditor2.onDidFocusEditorText(() => setActiveEditorSubpane(2));
+      monacoEditor2.addCommand(window.monaco.KeyMod.CtrlCmd | window.monaco.KeyCode.KeyS, () => savePane2File());
+      return monacoEditor2;
+    }
+
+    function renderMarkdownIntoIframe(iframeEl, srcText, paneNum) {
+      if (!iframeEl) return;
+      const rendered = window.marked ? window.marked.parse(srcText) : escapeHtml(srcText);
+      let prevRatio = 0;
+      try {
+        const doc = iframeEl.contentDocument && iframeEl.contentDocument.documentElement;
+        if (doc) {
+          const maxS = doc.scrollHeight - doc.clientHeight;
+          if (maxS > 0) prevRatio = doc.scrollTop / maxS;
+        }
+      } catch (_) {}
+      iframeEl.onload = () => {
+        try {
+          const win = iframeEl.contentWindow;
+          const doc = iframeEl.contentDocument && iframeEl.contentDocument.documentElement;
+          if (!win || !doc) return;
+          if (scrollSyncLocked && canSyncSplitScroll()) {
+            const otherPane = paneNum === 1 ? 2 : 1;
+            syncSplitScrollFrom(otherPane);
+          } else if (prevRatio > 0) {
+            const maxS = doc.scrollHeight - doc.clientHeight;
+            if (maxS > 0) doc.scrollTop = Math.round(maxS * prevRatio);
+          }
+          win.addEventListener("scroll", () => {
+            const isPreview = paneNum === 1 ? Boolean(openFileState?.previewMode) : Boolean(pane2FileState?.previewMode);
+            if (scrollSyncLocked && isPreview) {
+              syncSplitScrollFrom(paneNum);
+            }
+          }, { passive: true });
+        } catch (_) {}
+      };
+      iframeEl.srcdoc = buildSandboxedMarkdownDoc(rendered);
+    }
+
+    function scheduleLiveMarkdownSyncFromPane(sourcePane) {
+      if (!isSameSplitMarkdownFile()) return;
+      if (liveMdRenderTimer) clearTimeout(liveMdRenderTimer);
+      liveMdRenderTimer = setTimeout(() => {
+        if (!isSameSplitMarkdownFile()) return;
+        if (sourcePane === 1 && pane2FileState.previewMode && monacoReady && monacoEditor) {
+          renderMarkdownIntoIframe(document.getElementById("md-preview-2"), monacoEditor.getValue(), 2);
+        } else if (sourcePane === 2 && openFileState.previewMode && monacoEditor2) {
+          renderMarkdownIntoIframe(document.getElementById("md-preview"), monacoEditor2.getValue(), 1);
+        }
+      }, 150);
+    }
+
+    function updateScrollSyncButton() {
+      const btn = document.getElementById("btn-scroll-sync");
+      if (!btn) return;
+      const canSync = canSyncSplitScroll();
+      btn.style.display = canSync ? "inline-block" : "none";
+      if (!canSync && scrollSyncLocked) {
+        scrollSyncLocked = false;
+      }
+      btn.textContent = scrollSyncLocked ? "🔒 Synced" : "🔓 Sync";
+      btn.classList.toggle("active", scrollSyncLocked);
+    }
+
+    function toggleScrollSyncLock() {
+      if (!canSyncSplitScroll()) return;
+      scrollSyncLocked = !scrollSyncLocked;
+      updateScrollSyncButton();
+      if (scrollSyncLocked) {
+        const sourcePane = openFileState && !openFileState.previewMode ? 1 : 2;
+        syncSplitScrollFrom(sourcePane);
+      }
+    }
+
+    function syncSplitScrollFrom(sourcePane) {
+      if (!scrollSyncLocked || isScrollSyncing || !canSyncSplitScroll()) return;
+      const sourceIsPreview = sourcePane === 1 ? Boolean(openFileState?.previewMode) : Boolean(pane2FileState?.previewMode);
+      const srcEditor = sourcePane === 1 ? monacoEditor : monacoEditor2;
+      const dstEditor = sourcePane === 1 ? monacoEditor2 : monacoEditor;
+      const srcIframe = document.getElementById(sourcePane === 1 ? "md-preview" : "md-preview-2");
+      const dstIframe = document.getElementById(sourcePane === 1 ? "md-preview-2" : "md-preview");
+
+      isScrollSyncing = true;
+      try {
+        if (!sourceIsPreview && srcEditor && dstIframe) {
+          const maxEditor = Math.max(0, srcEditor.getScrollHeight() - srcEditor.getLayoutInfo().height);
+          const ratio = maxEditor > 0 ? srcEditor.getScrollTop() / maxEditor : 0;
+          const doc = dstIframe.contentDocument && dstIframe.contentDocument.documentElement;
+          if (doc) {
+            const maxPreview = Math.max(0, doc.scrollHeight - doc.clientHeight);
+            doc.scrollTop = Math.round(maxPreview * ratio);
+          }
+        } else if (sourceIsPreview && srcIframe && dstEditor) {
+          const doc = srcIframe.contentDocument && srcIframe.contentDocument.documentElement;
+          if (doc) {
+            const maxPreview = Math.max(0, doc.scrollHeight - doc.clientHeight);
+            const ratio = maxPreview > 0 ? doc.scrollTop / maxPreview : 0;
+            const maxEditor = Math.max(0, dstEditor.getScrollHeight() - dstEditor.getLayoutInfo().height);
+            dstEditor.setScrollTop(Math.round(maxEditor * ratio));
+          }
+        }
+      } catch (_) {}
+      requestAnimationFrame(() => { isScrollSyncing = false; });
+    }
+
+    function applySplitOrientation() {
+      const stage = document.getElementById("editor-stage");
+      const p1 = document.getElementById("editor-pane-1");
+      const p2 = document.getElementById("editor-pane-2");
+      const btn = document.getElementById("btn-split-orient");
+      if (stage) {
+        stage.classList.toggle("split-horizontal", splitOrientation === "horizontal");
+      }
+      if (p1) { p1.style.flex = ""; }
+      if (p2) { p2.style.flex = ""; }
+      if (btn) {
+        btn.textContent = splitOrientation === "vertical" ? "⬍" : "⬌";
+        btn.title = splitOrientation === "vertical" ? "Switch to stacked horizontal split" : "Switch to side-by-side vertical split";
+      }
+      if (monacoEditor) monacoEditor.layout();
+      if (monacoEditor2) monacoEditor2.layout();
+    }
+
+    function toggleSplitOrientation() {
+      if (!isEditorSplit) return;
+      splitOrientation = splitOrientation === "vertical" ? "horizontal" : "vertical";
+      autoReflowedSplit = false;
+      applySplitOrientation();
+    }
+
+    function syncSplitOrientationForTerminal() {
+      if (!isEditorSplit) return;
+      const termVisible = !document.getElementById("pane-terminal").classList.contains("hidden");
+      if (termVisible && splitOrientation === "vertical") {
+        splitOrientation = "horizontal";
+        autoReflowedSplit = true;
+        applySplitOrientation();
+      } else if (!termVisible && autoReflowedSplit) {
+        splitOrientation = "vertical";
+        autoReflowedSplit = false;
+        applySplitOrientation();
+      }
+    }
+
+    async function loadFileIntoPane2(wsId, filePath, forcePreview = null) {
+      let data;
+      if (openFileState && openFileState.wsId === wsId && openFileState.path === filePath) {
+        const currentText = (monacoReady && monacoEditor) ? monacoEditor.getValue() : openFileState.originalContent;
+        data = {
+          etag: openFileState.etag,
+          content: currentText,
+          is_binary: openFileState.isBinary,
+        };
+      } else {
+        data = await api(`/api/v1/workspaces/${wsId}/file?path=${encodeURIComponent(filePath)}`);
+      }
+      const isMd = filePath.toLowerCase().endsWith(".md");
+      pane2FileState = {
+        wsId,
+        path: filePath,
+        etag: data.etag,
+        originalContent: data.content,
+        isBinary: data.is_binary,
+        isMarkdown: isMd,
+        previewMode: forcePreview !== null ? (isMd && forcePreview) : false,
+      };
+      applyPane2ToEditor();
+    }
+
+    function applyPane2ToEditor() {
+      if (!pane2FileState) return;
+      const btnFile = document.getElementById("pane2-file-btn");
+      if (btnFile) btnFile.textContent = `${pane2FileState.path.split("/").pop() || pane2FileState.path} ▾`;
+      const btnMd = document.getElementById("btn-pane2-md-preview");
+      if (btnMd) {
+        btnMd.style.display = pane2FileState.isMarkdown ? "inline-block" : "none";
+        btnMd.textContent = pane2FileState.previewMode ? "Source" : "Preview";
+      }
+
+      const host2 = document.getElementById("monaco-host-2");
+      const md2 = document.getElementById("md-preview-2");
+      const fileKey = `${pane2FileState.wsId}:${pane2FileState.path}:${pane2FileState.etag}`;
+
+      if (pane2FileState.previewMode && pane2FileState.isMarkdown) {
+        host2.style.display = "none";
+        md2.style.display = "block";
+        const src = (isSameSplitMarkdownFile() && monacoReady && monacoEditor)
+          ? monacoEditor.getValue()
+          : (monacoEditor2 && monaco2LoadedFileKey === fileKey ? monacoEditor2.getValue() : pane2FileState.originalContent);
+        renderMarkdownIntoIframe(md2, src, 2);
+        updateScrollSyncButton();
+        return;
+      }
+
+      md2.style.display = "none";
+      host2.style.display = "block";
+      const ed2 = ensureMonacoEditor2();
+      if (ed2 && monaco2LoadedFileKey !== fileKey) {
+        const model = ed2.getModel();
+        window.monaco.editor.setModelLanguage(model, langFromPath(pane2FileState.path));
+        ed2.setValue(pane2FileState.isBinary ? `[Binary file: ${pane2FileState.path}]` : pane2FileState.originalContent);
+        ed2.updateOptions({ readOnly: pane2FileState.isBinary });
+        monaco2LoadedFileKey = fileKey;
+      }
+      if (ed2) ed2.layout();
+      updateScrollSyncButton();
+    }
+
+    function togglePane2MarkdownPreview() {
+      if (!pane2FileState || !pane2FileState.isMarkdown) return;
+      pane2FileState.previewMode = !pane2FileState.previewMode;
+      applyPane2ToEditor();
+    }
+
+    async function savePane2File() {
+      if (!pane2FileState || !monacoEditor2 || pane2FileState.isBinary) return;
+      const content = monacoEditor2.getValue();
+      const updated = await api(`/api/v1/workspaces/${pane2FileState.wsId}/file`, {
+        method: "PUT",
+        body: JSON.stringify({ path: pane2FileState.path, etag: pane2FileState.etag, content }),
+      });
+      pane2FileState.etag = updated.etag;
+      pane2FileState.originalContent = updated.content;
+      monaco2LoadedFileKey = `${pane2FileState.wsId}:${pane2FileState.path}:${updated.etag}`;
+      if (isSameSplitMarkdownFile() && openFileState) {
+        openFileState.etag = updated.etag;
+        openFileState.originalContent = updated.content;
+        if (monacoReady && monacoEditor) {
+          monacoEditor.setValue(updated.content);
+          monacoLoadedFileKey = monaco2LoadedFileKey;
+        }
+        applyOpenFileToEditor();
+      }
+    }
+
+    async function openEditorSplit(targetWsId = null, targetPath = null) {
+      if (!openFileState && !targetPath) return;
+      const wsId = targetWsId || openFileState.wsId;
+      let filePath = targetPath;
+      let autoMdSync = false;
+
+      if (!filePath) {
+        if (openFileState.isMarkdown) {
+          filePath = openFileState.path;
+          autoMdSync = true;
+        } else {
+          const nav = getCurrentNav();
+          const other = nav && nav.tabs ? nav.tabs.find((t) => t.payload && t.payload.path && t.payload.path !== openFileState.path) : null;
+          filePath = (other && other.payload.path) || openFileState.path;
+        }
+      }
+
+      isEditorSplit = true;
+      const stage = document.getElementById("editor-stage");
+      const p2 = document.getElementById("editor-pane-2");
+      const btnSplit = document.getElementById("btn-split-editor");
+      if (stage) stage.classList.add("is-split");
+      if (p2) p2.classList.remove("hidden");
+      if (btnSplit) btnSplit.classList.add("active");
+
+      const termVisible = !document.getElementById("pane-terminal").classList.contains("hidden");
+      splitOrientation = termVisible ? "horizontal" : "vertical";
+      autoReflowedSplit = termVisible;
+      applySplitOrientation();
+
+      if (autoMdSync && openFileState) {
+        openFileState.previewMode = false;
+        applyOpenFileToEditor();
+      }
+
+      await loadFileIntoPane2(wsId, filePath, autoMdSync ? true : null);
+      if (autoMdSync) {
+        scrollSyncLocked = true;
+        updateScrollSyncButton();
+      }
+      setActiveEditorSubpane(2);
+      if (monacoEditor) monacoEditor.layout();
+      if (monacoEditor2) monacoEditor2.layout();
+    }
+
+    function closeEditorSplit() {
+      isEditorSplit = false;
+      pane2FileState = null;
+      monaco2LoadedFileKey = null;
+      scrollSyncLocked = false;
+      autoReflowedSplit = false;
+      const stage = document.getElementById("editor-stage");
+      const p1 = document.getElementById("editor-pane-1");
+      const p2 = document.getElementById("editor-pane-2");
+      const btnSplit = document.getElementById("btn-split-editor");
+      const menu = document.getElementById("pane2-file-menu");
+      if (stage) {
+        stage.classList.remove("is-split", "split-horizontal");
+      }
+      if (p1) p1.style.flex = "";
+      if (p2) { p2.classList.add("hidden"); p2.style.flex = ""; }
+      if (btnSplit) btnSplit.classList.remove("active");
+      if (menu) menu.classList.remove("open");
+      const md2 = document.getElementById("md-preview-2");
+      if (md2) { md2.style.display = "none"; md2.srcdoc = ""; }
+      setActiveEditorSubpane(1);
+      updateScrollSyncButton();
+      if (monacoEditor) monacoEditor.layout();
+    }
+
+    function toggleEditorSplit() {
+      if (isEditorSplit) closeEditorSplit();
+      else openEditorSplit();
+    }
+
+    function togglePane2FileMenu(ev) {
+      if (ev) ev.stopPropagation();
+      const menu = document.getElementById("pane2-file-menu");
+      if (!menu) return;
+      if (menu.classList.contains("open")) {
+        menu.classList.remove("open");
+        return;
+      }
+      menu.innerHTML = "";
+      const nav = getCurrentNav();
+      const wsId = openFileState?.wsId || getActiveWorkspace()?.id;
+      const tabs = (nav && nav.tabs) || [];
+      if (!tabs.length) {
+        menu.innerHTML = '<div class="subpane-file-item" style="color:var(--muted)">No open tabs</div>';
+      } else {
+        for (const t of tabs) {
+          const p = t.payload && t.payload.path;
+          if (!p) continue;
+          const item = document.createElement("div");
+          item.className = "subpane-file-item" + (pane2FileState && pane2FileState.path === p ? " active" : "");
+          item.textContent = t.title;
+          item.onclick = async (e) => {
+            e.stopPropagation();
+            menu.classList.remove("open");
+            await loadFileIntoPane2(wsId, p);
+          };
+          menu.appendChild(item);
+        }
+      }
+      menu.classList.add("open");
     }
 
     function updateDirtyIndicator() {
@@ -2498,6 +3069,12 @@
       const banner = document.getElementById("file-sync-banner");
       if (banner) banner.classList.remove("open");
       applyOpenFileToEditor();
+      if (isEditorSplit && pane2FileState && pane2FileState.wsId === openFileState.wsId && pane2FileState.path === openFileState.path) {
+        pane2FileState.etag = data.etag;
+        pane2FileState.originalContent = data.content;
+        pane2FileState.isBinary = data.is_binary;
+        applyPane2ToEditor();
+      }
       if (monacoReady && monacoEditor) {
         if (pos) monacoEditor.setPosition(pos);
         if (scrollTop !== null) monacoEditor.setScrollTop(scrollTop);
@@ -2606,32 +3183,114 @@
       }, 2500);
     })();
 
+    // --- Tab Context Menu & Bulk Close ---
+    let tabCtxTarget = null;
+
+    function closeTabContextMenu() {
+      const menu = document.getElementById("tab-context-menu");
+      if (menu) menu.classList.remove("open");
+      tabCtxTarget = null;
+    }
+
+    function openTabContextMenu(x, y, tab, idx, tabs, wsId) {
+      const menu = document.getElementById("tab-context-menu");
+      if (!menu) return;
+      tabCtxTarget = { tab, idx, tabs, wsId };
+      const hasRight = idx < tabs.length - 1;
+      const hasOthers = tabs.length > 1;
+      menu.querySelector('[data-tab-act="close-others"]').disabled = !hasOthers;
+      menu.querySelector('[data-tab-act="close-right"]').disabled = !hasRight;
+      menu.querySelector('[data-tab-act="split"]').disabled = !(tab && tab.payload && tab.payload.path);
+      menu.classList.add("open");
+      const maxX = Math.max(8, window.innerWidth - 205);
+      const maxY = Math.max(8, window.innerHeight - 190);
+      menu.style.left = `${Math.min(x, maxX)}px`;
+      menu.style.top = `${Math.min(y, maxY)}px`;
+    }
+
+    function openTabActionsMenuFromButton(ev) {
+      ev.stopPropagation();
+      const nav = getCurrentNav();
+      const tabs = (nav && nav.tabs) || [];
+      if (!tabs.length) return;
+      const idx = Math.max(0, tabs.findIndex((t) => t.id === nav.active_tab));
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const active = getActiveSession();
+      const wsId = isAmbientActive() ? getActiveWorkspace()?.id : active?.workspace_id;
+      openTabContextMenu(rect.right - 195, rect.bottom + 4, tabs[idx], idx, tabs, wsId);
+    }
+
+    async function closeTabsBulk(tabIds) {
+      if (!tabIds || !tabIds.length) return;
+      const ambient = isAmbientActive();
+      const active = getActiveSession();
+      for (const id of tabIds) {
+        if (ambient) {
+          await api(`/api/v1/ambient/tabs/${id}`, { method: "DELETE" });
+        } else if (active) {
+          await api(`/api/v1/sessions/${active.id}/tabs/${id}`, { method: "DELETE" });
+        }
+      }
+      await refreshState();
+    }
+
+    document.getElementById("tab-context-menu").addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("[data-tab-act]");
+      if (!btn || btn.disabled || !tabCtxTarget) return;
+      ev.stopPropagation();
+      const { tab, idx, tabs, wsId } = tabCtxTarget;
+      const act = btn.dataset.tabAct;
+      closeTabContextMenu();
+      if (act === "split" && tab.payload && tab.payload.path && wsId) {
+        await openEditorSplit(wsId, tab.payload.path);
+      } else if (act === "close") {
+        await closeTabsBulk([tab.id]);
+      } else if (act === "close-others") {
+        await closeTabsBulk(tabs.filter((t) => t.id !== tab.id).map((t) => t.id));
+      } else if (act === "close-right") {
+        await closeTabsBulk(tabs.slice(idx + 1).map((t) => t.id));
+      } else if (act === "close-all") {
+        await closeTabsBulk(tabs.map((t) => t.id));
+      }
+    });
+
+    document.addEventListener("click", () => {
+      closeTabContextMenu();
+      const p2Menu = document.getElementById("pane2-file-menu");
+      if (p2Menu) p2Menu.classList.remove("open");
+    });
+
     function renderTabs(nav, wsId) {
       const bar = document.getElementById("tab-bar");
+      const moreBtn = document.getElementById("btn-tab-more");
       bar.innerHTML = "";
-      if (!nav || !nav.tabs) return;
+      if (!nav || !nav.tabs) {
+        if (moreBtn) moreBtn.style.display = "none";
+        return;
+      }
+      if (moreBtn) moreBtn.style.display = nav.tabs.length > 0 ? "inline-flex" : "none";
       const active = getActiveSession();
-      for (const t of nav.tabs) {
+      const resolvedWsId = isAmbientActive() ? wsId : active?.workspace_id;
+      nav.tabs.forEach((t, idx) => {
         const el = document.createElement("div");
         el.className = "tab" + (t.id === nav.active_tab ? " active" : "");
         el.dataset.tabId = t.id;
         el.dataset.path = (t.payload && t.payload.path) || "";
         el.innerHTML = `<span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+        el.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openTabContextMenu(ev.clientX, ev.clientY, t, idx, nav.tabs, resolvedWsId);
+        };
         el.onclick = async (ev) => {
           if (ev.target.dataset.close) {
-            if (isAmbientActive()) {
-              await api(`/api/v1/ambient/tabs/${t.id}`, { method: "DELETE" });
-              await refreshState();
-            } else if (active) {
-              await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" });
-              await refreshState();
-            }
+            await closeTabsBulk([t.id]);
             return;
           }
-          await focusTabInCurrentContext(t.id, isAmbientActive() ? wsId : active.workspace_id, t.payload?.path);
+          await focusTabInCurrentContext(t.id, resolvedWsId, t.payload?.path);
         };
         bar.appendChild(el);
-      }
+      });
     }
 
     // --- Bottom Session Bar & WebSocket ---
@@ -2662,12 +3321,6 @@
           bar.appendChild(pill);
         }
       }
-      const addBtn = document.createElement("button");
-      addBtn.className = "icon-btn";
-      addBtn.textContent = "+";
-      addBtn.title = "New session";
-      addBtn.onclick = () => openSessionWizard();
-      bar.appendChild(addBtn);
     }
 
     async function renameActiveSession() {
@@ -2824,13 +3477,176 @@
       verifyOrReconnectOnResume(true);
     });
 
-    // --- Panel Toggles ---
+    // --- Panel Toggles & Desktop Resizers ---
+    const DEFAULT_FILES_WIDTH = 240;
+    const DEFAULT_EDITOR_RATIO = 0.465;
+
+    function syncPanelResizers() {
+      const filesHidden = document.getElementById("pane-files").classList.contains("hidden");
+      const editorHidden = document.getElementById("pane-editor").classList.contains("hidden");
+      const termHidden = document.getElementById("pane-terminal").classList.contains("hidden");
+      const r1 = document.getElementById("resizer-files-editor");
+      const r2 = document.getElementById("resizer-editor-terminal");
+      if (r1) r1.classList.toggle("hidden", filesHidden || (editorHidden && termHidden));
+      if (r2) r2.classList.toggle("hidden", editorHidden || termHidden);
+    }
+
+    function applySavedDesktopSizes() {
+      if (isMobileViewport()) return;
+      const paneFiles = document.getElementById("pane-files");
+      const paneEditor = document.getElementById("pane-editor");
+      const paneTerm = document.getElementById("pane-terminal");
+      const savedW = parseInt(localStorage.getItem("cockpit_files_width") || "", 10);
+      if (!Number.isNaN(savedW) && savedW >= 160 && savedW <= 560) {
+        paneFiles.style.width = `${savedW}px`;
+      }
+      const savedRatio = parseFloat(localStorage.getItem("cockpit_editor_ratio") || "");
+      if (!Number.isNaN(savedRatio) && savedRatio >= 0.2 && savedRatio <= 0.8) {
+        paneEditor.style.flex = `${savedRatio} 1 0`;
+        paneTerm.style.flex = `${1 - savedRatio} 1 0`;
+      }
+      syncPanelResizers();
+    }
+
+    function initDesktopPanelResizers() {
+      const rFiles = document.getElementById("resizer-files-editor");
+      const rTerm = document.getElementById("resizer-editor-terminal");
+      const rSplit = document.getElementById("resizer-editor-split");
+      const paneFiles = document.getElementById("pane-files");
+      const paneEditor = document.getElementById("pane-editor");
+      const paneTerm = document.getElementById("pane-terminal");
+      let fitThrottle = null;
+      const scheduleReflow = () => {
+        if (monacoEditor) monacoEditor.layout();
+        if (monacoEditor2) monacoEditor2.layout();
+        if (!fitThrottle) {
+          fitThrottle = setTimeout(() => {
+            fitThrottle = null;
+            fitAndResize(false);
+          }, 50);
+        }
+      };
+
+      if (rFiles) {
+        rFiles.addEventListener("dblclick", () => {
+          paneFiles.style.width = `${DEFAULT_FILES_WIDTH}px`;
+          localStorage.removeItem("cockpit_files_width");
+          scheduleReflow();
+        });
+        rFiles.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          const startX = ev.clientX;
+          const startW = paneFiles.getBoundingClientRect().width;
+          rFiles.classList.add("dragging");
+          document.body.classList.add("resizing-col");
+          const onMove = (e) => {
+            const nextW = Math.max(160, Math.min(560, Math.round(startW + (e.clientX - startX))));
+            paneFiles.style.width = `${nextW}px`;
+            localStorage.setItem("cockpit_files_width", String(nextW));
+            scheduleReflow();
+          };
+          const onUp = () => {
+            rFiles.classList.remove("dragging");
+            document.body.classList.remove("resizing-col");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            fitAndResize(false);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      }
+
+      if (rTerm) {
+        rTerm.addEventListener("dblclick", () => {
+          paneEditor.style.flex = "";
+          paneTerm.style.flex = "";
+          localStorage.removeItem("cockpit_editor_ratio");
+          scheduleReflow();
+        });
+        rTerm.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          const edRect = paneEditor.getBoundingClientRect();
+          const tmRect = paneTerm.getBoundingClientRect();
+          const totalW = edRect.width + tmRect.width;
+          if (totalW <= 0) return;
+          const startX = ev.clientX;
+          const startEdW = edRect.width;
+          rTerm.classList.add("dragging");
+          document.body.classList.add("resizing-col");
+          const onMove = (e) => {
+            const ratio = Math.max(0.2, Math.min(0.8, (startEdW + (e.clientX - startX)) / totalW));
+            paneEditor.style.flex = `${ratio.toFixed(4)} 1 0`;
+            paneTerm.style.flex = `${(1 - ratio).toFixed(4)} 1 0`;
+            localStorage.setItem("cockpit_editor_ratio", ratio.toFixed(4));
+            scheduleReflow();
+          };
+          const onUp = () => {
+            rTerm.classList.remove("dragging");
+            document.body.classList.remove("resizing-col");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            fitAndResize(false);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      }
+
+      if (rSplit) {
+        rSplit.addEventListener("dblclick", () => {
+          document.getElementById("editor-pane-1").style.flex = "";
+          document.getElementById("editor-pane-2").style.flex = "";
+          if (monacoEditor) monacoEditor.layout();
+          if (monacoEditor2) monacoEditor2.layout();
+        });
+        rSplit.addEventListener("mousedown", (ev) => {
+          ev.preventDefault();
+          const stage = document.getElementById("editor-stage");
+          const p1 = document.getElementById("editor-pane-1");
+          const p2 = document.getElementById("editor-pane-2");
+          const horiz = stage.classList.contains("split-horizontal");
+          const stageRect = stage.getBoundingClientRect();
+          const total = horiz ? stageRect.height : stageRect.width;
+          if (total <= 0) return;
+          const startPos = horiz ? ev.clientY : ev.clientX;
+          const startSize = horiz ? p1.getBoundingClientRect().height : p1.getBoundingClientRect().width;
+          rSplit.classList.add("dragging");
+          document.body.classList.add(horiz ? "resizing-row" : "resizing-col");
+          const onMove = (e) => {
+            const delta = (horiz ? e.clientY : e.clientX) - startPos;
+            const ratio = Math.max(0.2, Math.min(0.8, (startSize + delta) / total));
+            p1.style.flex = `${ratio.toFixed(4)} 1 0`;
+            p2.style.flex = `${(1 - ratio).toFixed(4)} 1 0`;
+            if (monacoEditor) monacoEditor.layout();
+            if (monacoEditor2) monacoEditor2.layout();
+          };
+          const onUp = () => {
+            rSplit.classList.remove("dragging");
+            document.body.classList.remove("resizing-row", "resizing-col");
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        });
+      }
+
+      applySavedDesktopSizes();
+    }
+
     function toggleDesktopPane(name) {
       const pane = document.getElementById("pane-" + name);
       const btn = document.getElementById("tog-" + name);
       pane.classList.toggle("hidden");
       btn.classList.toggle("active", !pane.classList.contains("hidden"));
-      setTimeout(() => fitAndResize(), 30);
+      syncPanelResizers();
+      if (name === "terminal") syncSplitOrientationForTerminal();
+      setTimeout(() => {
+        if (monacoEditor) monacoEditor.layout();
+        if (monacoEditor2) monacoEditor2.layout();
+        fitAndResize();
+      }, 30);
     }
 
     function setMobilePane(name) {
@@ -4013,8 +4829,12 @@
     // Expose helpers for deterministic UI testing
     window.__cockpitDebug = {
       getOpenFileState: () => openFileState,
+      getPane2FileState: () => pane2FileState,
+      getSplitState: () => ({ isEditorSplit, splitOrientation, scrollSyncLocked }),
       getAppState: () => appState,
     };
+
+    initDesktopPanelResizers();
 
     // Smooth vertical-wheel horizontal scrolling on the tab bar (VS Code style)
     document.getElementById("tab-bar").addEventListener("wheel", (ev) => {
