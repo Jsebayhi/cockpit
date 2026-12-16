@@ -537,27 +537,35 @@ def test_file_and_folder_crud_in_files_pane(page: Page) -> None:
     expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_be_visible()
     expect(page.locator('#tab-bar .tab[data-path="docs-new/plan.md"]')).to_be_visible()
 
-    # Rename file docs-new/plan.md -> docs-new/roadmap.md
+    # Rename file docs-new/plan.md -> docs-new/roadmap.md via right-click context menu + inline input (zero prompt())
     file_row = page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')
-    file_row.hover()
-    page.once("dialog", lambda d: d.accept("docs-new/roadmap.md"))
-    file_row.locator('[data-act="rename"]').click()
+    file_row.click(button="right")
+    page.locator('#fs-context-menu [data-fs-act="rename"]').click()
+    rename_inp = page.locator('#file-tree input.tree-rename-input')
+    expect(rename_inp).to_be_visible()
+    rename_inp.fill("roadmap.md")
+    rename_inp.press("Enter")
     expect(page.locator('#file-tree .tree-node[data-path="docs-new/roadmap.md"]')).to_be_visible()
     expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_have_count(0)
 
-    # Rename folder docs-new -> docs-renamed
+    # Rename folder docs-new -> docs-renamed via right-click context menu + inline input
     dir_row = page.locator('#file-tree .tree-node[data-path="docs-new"]')
-    dir_row.hover()
-    page.once("dialog", lambda d: d.accept("docs-renamed"))
-    dir_row.locator('[data-act="rename"]').click()
+    dir_row.click(button="right")
+    page.locator('#fs-context-menu [data-fs-act="rename"]').click()
+    rename_inp2 = page.locator('#file-tree input.tree-rename-input')
+    expect(rename_inp2).to_be_visible()
+    rename_inp2.fill("docs-renamed")
+    rename_inp2.press("Enter")
     expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_be_visible()
     expect(page.locator('#file-tree .tree-node[data-path="docs-new"]')).to_have_count(0)
 
-    # Delete folder docs-renamed
+    # Delete folder docs-renamed via 2-step inline confirm in context menu (zero confirm())
     renamed_dir = page.locator('#file-tree .tree-node[data-path="docs-renamed"]')
-    renamed_dir.hover()
-    page.once("dialog", lambda d: d.accept())
-    renamed_dir.locator('[data-act="delete"]').click()
+    renamed_dir.click(button="right")
+    del_btn = page.locator('#fs-context-menu [data-fs-act="delete"]')
+    del_btn.click()
+    expect(del_btn).to_contain_text("Confirm")
+    del_btn.click()
     expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_have_count(0)
 
 
@@ -1197,4 +1205,56 @@ def test_architect_sketchpad_and_send_path_to_terminal(browser: Browser, live_da
     )
     annotated_png = (ws_root / "ui-shot-annotated.png").read_bytes()
     assert annotated_png.startswith(b"\x89PNG\r\n\x1a\n")
+    ctx.close()
+
+
+def test_file_management_quick_open_filter_duplicate_reveal_and_dnd(browser: Browser, live_daemon: str) -> None:
+    """Verify Ctrl+P Quick Open, workspace-wide filter, Reveal Active File, Duplicate, and Drag-and-Drop move."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws_root = Path(state["workspaces"][0]["root_path"])
+    deep_dir = ws_root / "deep-folder" / "inner"
+    deep_dir.mkdir(parents=True, exist_ok=True)
+    (deep_dir / "hidden_gem.md").write_text("# Hidden Gem\n")
+    (ws_root / "move_me.txt").write_text("move me\n")
+
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#pane-files button[title="Collapse all"]').click()
+    pg.locator('#pane-files button[title="Refresh"]').click()
+
+    # 1. Ctrl+P Quick Open finds and opens file inside collapsed directory
+    pg.locator("#pane-editor").click()
+    pg.keyboard.press("Control+p")
+    expect(pg.locator("#quick-open-modal")).to_be_visible()
+    pg.fill("#quick-open-input", "hidden_gem")
+    expect(pg.locator('#quick-open-list .quick-open-item[data-path="deep-folder/inner/hidden_gem.md"]')).to_be_visible()
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#quick-open-modal")).not_to_be_visible()
+    expect(pg.locator('#tab-bar .tab[data-path="deep-folder/inner/hidden_gem.md"]')).to_be_visible()
+
+    # 2. Reveal Active File (◎) expands parent folders and shows the file in tree
+    pg.locator("#btn-reveal-active-file").click()
+    expect(pg.locator('#file-tree .tree-node[data-path="deep-folder/inner/hidden_gem.md"]')).to_be_visible()
+
+    # 3. Duplicate via right-click context menu
+    pg.locator('#file-tree .tree-node[data-path="deep-folder/inner/hidden_gem.md"]').click(button="right")
+    pg.locator('#fs-context-menu [data-fs-act="duplicate"]').click()
+    expect(pg.locator('#tab-bar .tab[data-path="deep-folder/inner/hidden_gem copy.md"]')).to_be_visible()
+
+    # 4. Workspace-wide #file-filter finds files even when folders are collapsed
+    pg.locator('#pane-files button[title="Collapse all"]').click()
+    pg.fill("#file-filter", "hidden_gem")
+    expect(pg.locator('#file-tree .tree-node[data-path="deep-folder/inner/hidden_gem.md"]')).to_be_visible()
+    pg.fill("#file-filter", "")
+
+    # 5. Drag-and-Drop move: drag move_me.txt into deep-folder
+    src_node = pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')
+    dst_folder = pg.locator('#file-tree .tree-node[data-path="deep-folder"]')
+    expect(src_node).to_be_visible()
+    src_node.drag_to(dst_folder)
+    expect(pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')).to_have_count(0)
+    assert (ws_root / "deep-folder" / "move_me.txt").is_file()
     ctx.close()

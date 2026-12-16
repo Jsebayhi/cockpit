@@ -23,9 +23,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::files::{
-    create_directory_multi, create_file_multi, delete_path_multi, head_raw_media_multi,
-    list_directory_multi, read_file_view_multi, read_raw_media_multi, rename_path_multi,
-    write_file_atomic_multi, write_raw_png_multi, FileApiError,
+    create_directory_multi, create_file_multi, delete_path_multi, duplicate_file_multi,
+    head_raw_media_multi, list_directory_multi, list_workspace_file_index, read_file_view_multi,
+    read_raw_media_multi, rename_path_multi, upload_file_multi, write_file_atomic_multi,
+    write_raw_png_multi, FileApiError,
 };
 use crate::state::{AppState, IngressChannel};
 
@@ -1969,6 +1970,53 @@ pub async fn put_workspace_file_raw(
         "size_bytes": meta.size_bytes,
         "mime": meta.mime,
     })))
+}
+
+pub async fn get_workspace_file_index(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let files = tokio::task::spawn_blocking(move || list_workspace_file_index(&roots))
+        .await
+        .map_err(|_| ApiError::internal("file index task failed"))??;
+    Ok(Json(files))
+}
+
+#[derive(Deserialize)]
+pub struct DuplicatePathRequest {
+    pub path: String,
+}
+
+pub async fn duplicate_workspace_file(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Json(req): Json<DuplicatePathRequest>,
+) -> Result<(StatusCode, Json<crate::files::TreeEntry>), ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let path = req.path;
+    let entry = tokio::task::spawn_blocking(move || duplicate_file_multi(&roots, &path))
+        .await
+        .map_err(|_| ApiError::internal("duplicate task failed"))??;
+    emit_file_changed(&app, raw_ws_id, "created", &entry.path, None);
+    Ok((StatusCode::CREATED, Json(entry)))
+}
+
+pub async fn upload_workspace_file(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Query(query): Query<PathQuery>,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<crate::files::TreeEntry>), ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let rel = query
+        .path
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
+    let entry = tokio::task::spawn_blocking(move || upload_file_multi(&roots, &rel, &body))
+        .await
+        .map_err(|_| ApiError::internal("upload task failed"))??;
+    emit_file_changed(&app, raw_ws_id, "created", &entry.path, None);
+    Ok((StatusCode::CREATED, Json(entry)))
 }
 
 #[derive(Deserialize)]

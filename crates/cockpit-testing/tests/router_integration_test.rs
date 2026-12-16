@@ -1482,5 +1482,61 @@ async fn raw_media_endpoint_serves_images_and_pdfs_with_strict_security_headers(
         StatusCode::FORBIDDEN
     );
 
+    // 6. Workspace-wide file index, duplicate, and upload endpoints
+    let (st_idx, idx_val) = json_req(
+        &router,
+        Method::GET,
+        &format!("/api/v1/workspaces/{ws_id}/files/index"),
+        None,
+    )
+    .await?;
+    assert_eq!(st_idx, StatusCode::OK);
+    let idx_arr = idx_val.as_array().ok_or("expected array")?;
+    assert!(idx_arr
+        .iter()
+        .any(|v| v.as_str() == Some("sketches/arch.png")));
+
+    let (st_dup, dup_val) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/workspaces/{ws_id}/fs/duplicate"),
+        Some(serde_json::json!({ "path": "sketches/arch.png" })),
+    )
+    .await?;
+    assert_eq!(st_dup, StatusCode::CREATED);
+    assert_eq!(
+        dup_val.get("path").and_then(Value::as_str),
+        Some("sketches/arch copy.png")
+    );
+    assert!(ws_root.join("sketches/arch copy.png").is_file());
+
+    let req_up = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/fs/upload?path=uploads/spec.txt"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::from(b"uploaded spec".to_vec()))?;
+    assert_eq!(
+        router.clone().oneshot(req_up).await?.status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        fs::read_to_string(ws_root.join("uploads/spec.txt"))?,
+        "uploaded spec"
+    );
+
+    let req_up_trav = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/fs/upload?path=../escape.txt"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::from(b"bad".to_vec()))?;
+    assert_eq!(
+        router.clone().oneshot(req_up_trav).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+
     Ok(())
 }

@@ -154,18 +154,48 @@
     }
     .tree-node:hover { background: #21262d; }
     .tree-node.active { background: #1f6feb33; color: #79c0ff; }
+    .tree-node.kbd-focus { outline: 1.5px solid var(--accent); outline-offset: -1px; }
+    .tree-node.drop-target { background: #1f6feb33; outline: 1.5px dashed var(--accent); outline-offset: -1px; }
+    .tree-scroll.drag-over-root { outline: 2px dashed var(--accent); outline-offset: -3px; background: #1f6feb10; }
     .tree-node-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .tree-node-actions {
-      display: none; align-items: center; gap: 2px; flex-shrink: 0;
+    .tree-node-subpath { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; flex-shrink: 0; }
+    .tree-rename-input {
+      flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+      border: 1.5px solid var(--accent); border-radius: 4px; padding: 1px 5px;
+      font-size: 12.5px; outline: none;
     }
-    .tree-node:hover .tree-node-actions,
-    .tree-node.active .tree-node-actions { display: inline-flex; }
-    .tree-act-btn {
+    .tree-more-btn {
+      display: none; align-items: center; justify-content: center;
       background: transparent; border: none; color: var(--muted); cursor: pointer;
-      padding: 1px 4px; border-radius: 4px; font-size: 11px; line-height: 1.2;
+      padding: 1px 5px; border-radius: 4px; font-size: 13px; line-height: 1; flex-shrink: 0;
     }
-    .tree-act-btn:hover { background: var(--surface-2); color: var(--text); }
-    .tree-act-btn.danger:hover { color: var(--red); }
+    .tree-node:hover .tree-more-btn,
+    .tree-node.active .tree-more-btn { display: inline-flex; }
+    .tree-more-btn:hover { background: var(--surface-2); color: var(--text); }
+    .tab-ctx-item.danger-confirm { background: #da363333; color: #ff7b72; font-weight: 600; }
+
+    /* Quick Open (Ctrl+P) Palette */
+    .quick-open-modal {
+      align-items: flex-start; padding-top: 10vh;
+    }
+    .quick-open-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      width: 100%; max-width: 560px; box-shadow: 0 18px 48px #000c;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .quick-open-input {
+      width: 100%; background: var(--bg); color: var(--text); border: none;
+      border-bottom: 1px solid var(--border); padding: 12px 14px; font-size: 14px; outline: none;
+    }
+    .quick-open-list {
+      max-height: 55vh; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+    }
+    .quick-open-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text);
+    }
+    .quick-open-item:hover, .quick-open-item.selected { background: #1f6feb2b; color: #79c0ff; }
+    .quick-open-path { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fs-inline-bar {
       display: none; flex-direction: column; gap: 6px; padding: 8px;
       border-bottom: 1px solid var(--border); background: var(--surface-2); flex-shrink: 0;
@@ -762,7 +792,7 @@
       #pane-files .filter-wrap { display: none; padding: 6px 8px; }
       #pane-files .filter-wrap.mob-open { display: block; }
       .tree-node { min-height: 44px; padding-top: 8px; padding-bottom: 8px; font-size: 14px; }
-      .tree-node-actions { display: none !important; }
+      .tree-more-btn { display: none !important; }
       .tree-mob-more {
         display: inline-flex; align-items: center; justify-content: center;
         width: 34px; height: 34px; flex-shrink: 0; border-radius: 8px;
@@ -925,6 +955,7 @@
             <button id="tab-btn-workspaces" class="sidebar-tab-btn" onclick="setSidebarView('workspaces')">🎛️ Workspaces</button>
           </div>
           <div style="display:flex;gap:3px">
+            <button id="btn-reveal-active-file" class="icon-btn" title="Reveal active file in tree" onclick="revealActiveFileInTree()">◎</button>
             <button class="icon-btn" title="Refresh" onclick="reloadTree()">↻</button>
             <button class="icon-btn" title="Collapse all" onclick="collapseAllDirs()">⊟</button>
           </div>
@@ -953,9 +984,9 @@
             </div>
           </div>
           <div class="filter-wrap">
-            <input id="file-filter" placeholder="Filter files..." oninput="renderTree()" />
+            <input id="file-filter" placeholder="Filter files (workspace-wide)..." oninput="onFileFilterInput()" />
           </div>
-          <div id="file-tree" class="tree-scroll"></div>
+          <div id="file-tree" class="tree-scroll" tabindex="0"></div>
         </div>
 
         <!-- View B: All Workspaces & Sessions Overview -->
@@ -1095,6 +1126,20 @@
         <span id="term-dims">80 × 24</span>
       </div>
     </footer>
+
+    <!-- Floating File Tree Context Menu -->
+    <div id="fs-context-menu" class="tab-ctx-menu" role="menu">
+      <button type="button" class="tab-ctx-item" data-fs-act="new-file">+📄 New File</button>
+      <button type="button" class="tab-ctx-item" data-fs-act="new-dir">+📁 New Folder</button>
+      <button type="button" class="tab-ctx-item" data-fs-act="open-split">◫ Open in Split</button>
+      <div class="tab-ctx-sep" data-fs-sep="1"></div>
+      <button type="button" class="tab-ctx-item" data-fs-act="send-term">📤 Send Path to Terminal</button>
+      <button type="button" class="tab-ctx-item" data-fs-act="copy-path">📋 Copy Relative Path</button>
+      <div class="tab-ctx-sep" data-fs-sep="2"></div>
+      <button type="button" class="tab-ctx-item" data-fs-act="rename">✏️ Rename (F2)</button>
+      <button type="button" class="tab-ctx-item" data-fs-act="duplicate">📑 Duplicate</button>
+      <button type="button" class="tab-ctx-item" data-fs-act="delete">✕ Delete</button>
+    </div>
 
     <!-- Floating Tab Context Menu -->
     <div id="tab-context-menu" class="tab-ctx-menu" role="menu">
@@ -1341,6 +1386,14 @@
         <button type="button" id="btn-reset-all-shortcuts" onclick="resetAllShortcuts()">↺ Reset All Defaults</button>
         <button type="button" class="primary" onclick="closeModals()">Done</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Quick Open (Ctrl+P) Fuzzy File Picker Modal -->
+  <div id="quick-open-modal" class="modal-bg quick-open-modal" onclick="if(event.target===this)closeModals()">
+    <div class="quick-open-card">
+      <input id="quick-open-input" class="quick-open-input" placeholder="Quick Open file by name or path (Ctrl+P)…" autocomplete="off" />
+      <div id="quick-open-list" class="quick-open-list"></div>
     </div>
   </div>
 
@@ -2392,6 +2445,9 @@
     async function reloadTree() {
       const wsObj = getActiveWorkspace();
       if (!wsObj) return;
+      if (typeof workspaceFileIndexCache !== "undefined") {
+        workspaceFileIndexCache.delete(wsObj.id);
+      }
       dirCache.clear();
       await loadDirEntries(wsObj.id, "");
       for (const d of expandedDirs) {
@@ -2520,13 +2576,13 @@
       }
     }
 
-    async function renameFsEntry(wsId, entry) {
-      const next = prompt(`Rename '${entry.path}' to:`, entry.path);
-      if (!next || !next.trim() || next.trim() === entry.path) return;
+    async function performFsRename(wsId, entry, nextPath) {
+      const cleaned = String(nextPath || "").trim().replace(/^\/+|\/+$/g, "");
+      if (!cleaned || cleaned === entry.path) return false;
       try {
         const updated = await api(`/api/v1/workspaces/${wsId}/fs/rename`, {
           method: "POST",
-          body: JSON.stringify({ from: entry.path, to: next.trim() }),
+          body: JSON.stringify({ from: entry.path, to: cleaned }),
         });
         const wasOpen = openFileState && openFileState.wsId === wsId && openFileState.path === entry.path;
         await closeTabsMatchingPath(entry.path);
@@ -2547,19 +2603,64 @@
           expandedDirs = nextExpanded;
           persistExpandedDirs();
         }
+        workspaceFileIndexCache.delete(wsId);
         await refreshState();
         await reloadTree();
         if (wasOpen && !updated.is_dir) {
           await openFileInSession(wsId, updated.path, updated.name);
         }
+        return true;
       } catch (err) {
         alert(`Rename failed: ${err.message}`);
+        return false;
       }
     }
 
-    async function deleteFsEntry(wsId, entry) {
-      const kind = entry.is_dir ? "folder (and all contents)" : "file";
-      if (!confirm(`Delete ${kind} '${entry.path}'?`)) return;
+    function startInlineRename(wsId, entry, rowEl) {
+      const targetRow = rowEl || document.querySelector(`#file-tree .tree-node[data-path="${CSS.escape(entry.path)}"]`);
+      if (!targetRow) return;
+      const labelEl = targetRow.querySelector(".tree-node-label");
+      if (!labelEl) return;
+      const wasDraggable = targetRow.draggable;
+      targetRow.draggable = false;
+      const inp = document.createElement("input");
+      inp.className = "tree-rename-input";
+      inp.value = entry.name;
+      inp.onclick = (e) => e.stopPropagation();
+      inp.ondragstart = (e) => { e.preventDefault(); e.stopPropagation(); };
+      labelEl.replaceWith(inp);
+      inp.focus();
+      const dotIdx = !entry.is_dir ? entry.name.lastIndexOf(".") : -1;
+      inp.setSelectionRange(0, dotIdx > 0 ? dotIdx : entry.name.length);
+
+      let done = false;
+      const finish = async (commit) => {
+        if (done) return;
+        done = true;
+        targetRow.draggable = wasDraggable;
+        const val = inp.value.trim();
+        if (!commit || !val || val === entry.name) {
+          inp.replaceWith(labelEl);
+          return;
+        }
+        const parentDir = entry.path.includes("/") ? entry.path.slice(0, entry.path.lastIndexOf("/")) : "";
+        const nextPath = val.includes("/") ? val : (parentDir ? `${parentDir}/${val}` : val);
+        const ok = await performFsRename(wsId, entry, nextPath);
+        if (!ok) inp.replaceWith(labelEl);
+      };
+      inp.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      };
+      inp.onblur = () => finish(true);
+    }
+
+    async function renameFsEntry(wsId, entry) {
+      startInlineRename(wsId, entry, null);
+    }
+
+    async function performFsDelete(wsId, entry) {
       try {
         await api(`/api/v1/workspaces/${wsId}/fs?path=${encodeURIComponent(entry.path)}`, {
           method: "DELETE",
@@ -2574,12 +2675,310 @@
         if (openFileState && openFileState.wsId === wsId && (openFileState.path === entry.path || openFileState.path.startsWith(entry.path + "/"))) {
           clearEditor();
         }
+        workspaceFileIndexCache.delete(wsId);
         await refreshState();
         await reloadTree();
       } catch (err) {
         alert(`Delete failed: ${err.message}`);
       }
     }
+
+    async function deleteFsEntry(wsId, entry) {
+      await performFsDelete(wsId, entry);
+    }
+
+    async function duplicateFsEntry(wsId, entry) {
+      if (!entry || entry.is_dir) return;
+      try {
+        const created = await api(`/api/v1/workspaces/${wsId}/fs/duplicate`, {
+          method: "POST",
+          body: JSON.stringify({ path: entry.path }),
+        });
+        workspaceFileIndexCache.delete(wsId);
+        await reloadTree();
+        await openFileInSession(wsId, created.path, created.name);
+      } catch (err) {
+        alert(`Duplicate failed: ${err.message}`);
+      }
+    }
+
+    async function moveFsEntryToDir(wsId, srcPath, targetDir) {
+      if (!srcPath) return;
+      const baseName = srcPath.split("/").pop();
+      if (!baseName) return;
+      const destPath = targetDir ? `${targetDir}/${baseName}` : baseName;
+      if (destPath === srcPath) return;
+      if (targetDir && (targetDir === srcPath || targetDir.startsWith(srcPath + "/"))) return;
+      await performFsRename(wsId, { path: srcPath, name: baseName, is_dir: false }, destPath);
+    }
+
+    async function uploadOsFilesToDir(wsId, fileList, targetDir) {
+      if (!wsId || !fileList || !fileList.length) return;
+      let uploadedLast = null;
+      for (const file of Array.from(fileList)) {
+        const safeName = file.name.replace(/[/\\]/g, "_").trim();
+        if (!safeName) continue;
+        const destPath = targetDir ? `${targetDir}/${safeName}` : safeName;
+        try {
+          const res = await fetch(
+            `/api/v1/workspaces/${wsId}/fs/upload?path=${encodeURIComponent(destPath)}`,
+            { method: "POST", body: file }
+          );
+          if (res.status === 401) {
+            const modal = document.getElementById("lan-unlock-modal");
+            if (modal) modal.classList.add("open");
+            return;
+          }
+          if (!res.ok) {
+            let msg = `HTTP ${res.status}`;
+            try {
+              const j = await res.json();
+              if (j && j.error) msg = j.error;
+            } catch (_) {}
+            throw new Error(msg);
+          }
+          uploadedLast = await res.json();
+        } catch (err) {
+          alert(`Upload failed for '${safeName}': ${err.message}`);
+        }
+      }
+      if (uploadedLast) {
+        if (targetDir) {
+          expandedDirs.add(targetDir);
+          persistExpandedDirs();
+        }
+        workspaceFileIndexCache.delete(wsId);
+        await reloadTree();
+        await openFileInSession(wsId, uploadedLast.path, uploadedLast.name);
+      }
+    }
+
+    // --- File Tree Context Menu (#fs-context-menu) ---
+    let fsCtxTarget = null;
+    let fsDeleteArmed = false;
+
+    function closeFsContextMenu() {
+      const menu = document.getElementById("fs-context-menu");
+      if (menu) menu.classList.remove("open");
+      fsCtxTarget = null;
+      fsDeleteArmed = false;
+      const delBtn = menu && menu.querySelector('[data-fs-act="delete"]');
+      if (delBtn) {
+        delBtn.classList.remove("danger-confirm");
+        delBtn.textContent = "✕ Delete";
+      }
+    }
+
+    function openFsContextMenu(x, y, wsId, entry, isVirtualRoot, rowEl) {
+      closeTabContextMenu();
+      const menu = document.getElementById("fs-context-menu");
+      if (!menu) return;
+      fsCtxTarget = { wsId, entry, isVirtualRoot, rowEl };
+      fsDeleteArmed = false;
+      const show = (sel, vis) => {
+        const el = menu.querySelector(sel);
+        if (el) el.style.display = vis ? "flex" : "none";
+      };
+      show('[data-fs-act="new-file"]', entry.is_dir);
+      show('[data-fs-act="new-dir"]', entry.is_dir);
+      show('[data-fs-act="open-split"]', !entry.is_dir);
+      show('[data-fs-act="duplicate"]', !entry.is_dir);
+      show('[data-fs-act="rename"]', !isVirtualRoot);
+      show('[data-fs-act="delete"]', !isVirtualRoot);
+      show('[data-fs-sep="2"]', !isVirtualRoot || !entry.is_dir);
+      const delBtn = menu.querySelector('[data-fs-act="delete"]');
+      if (delBtn) {
+        delBtn.classList.remove("danger-confirm");
+        delBtn.textContent = "✕ Delete";
+      }
+      menu.classList.add("open");
+      const maxX = Math.max(8, window.innerWidth - 210);
+      const maxY = Math.max(8, window.innerHeight - 280);
+      menu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
+      menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+    }
+
+    document.getElementById("fs-context-menu").addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("[data-fs-act]");
+      if (!btn || !fsCtxTarget) return;
+      ev.stopPropagation();
+      const { wsId, entry, rowEl } = fsCtxTarget;
+      const act = btn.dataset.fsAct;
+      if (act === "delete") {
+        if (!fsDeleteArmed) {
+          fsDeleteArmed = true;
+          btn.classList.add("danger-confirm");
+          btn.textContent = "⚠️ Confirm Delete?";
+          return;
+        }
+        closeFsContextMenu();
+        await performFsDelete(wsId, entry);
+        return;
+      }
+      closeFsContextMenu();
+      if (act === "new-file") openInlineCreate("file", entry.path);
+      else if (act === "new-dir") openInlineCreate("dir", entry.path);
+      else if (act === "open-split") {
+        if (!openFileState) await openFileInSession(wsId, entry.path, entry.name);
+        else await openEditorSplit(wsId, entry.path);
+      } else if (act === "send-term") sendPathToTerminal(entry.path);
+      else if (act === "copy-path") {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(entry.path).catch(() => {});
+        }
+      } else if (act === "rename") startInlineRename(wsId, entry, rowEl);
+      else if (act === "duplicate") await duplicateFsEntry(wsId, entry);
+    });
+
+    // --- Workspace-Wide File Index, Quick Open (Ctrl+P), and Reveal Active File ---
+    const workspaceFileIndexCache = new Map();
+    let quickOpenResults = [];
+    let quickOpenSelectedIdx = 0;
+
+    async function ensureWorkspaceFileIndex(wsId, force = false) {
+      if (!wsId) return [];
+      if (!force && workspaceFileIndexCache.has(wsId)) {
+        return workspaceFileIndexCache.get(wsId);
+      }
+      try {
+        const list = await api(`/api/v1/workspaces/${wsId}/files/index`);
+        workspaceFileIndexCache.set(wsId, Array.isArray(list) ? list : []);
+        return workspaceFileIndexCache.get(wsId);
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function fuzzyScoreFile(query, filePath) {
+      const q = query.toLowerCase();
+      const p = filePath.toLowerCase();
+      const base = p.split("/").pop() || p;
+      if (base === q) return 1000;
+      if (base.startsWith(q)) return 800 - base.length;
+      if (base.includes(q)) return 600 - base.indexOf(q);
+      if (p.includes(q)) return 400 - p.indexOf(q);
+      // Subsequence fuzzy match
+      let qi = 0;
+      for (let pi = 0; pi < p.length && qi < q.length; pi++) {
+        if (p[pi] === q[qi]) qi++;
+      }
+      return qi === q.length ? 200 - p.length : -1;
+    }
+
+    async function onFileFilterInput() {
+      const wsObj = getActiveWorkspace();
+      const q = document.getElementById("file-filter").value.trim();
+      if (wsObj && q && !workspaceFileIndexCache.has(wsObj.id)) {
+        await ensureWorkspaceFileIndex(wsObj.id);
+      }
+      renderTree();
+    }
+
+    async function revealActiveFileInTree() {
+      if (!openFileState || !openFileState.path) return;
+      const wsObj = getActiveWorkspace();
+      if (!wsObj || wsObj.id !== openFileState.wsId) return;
+      setSidebarView("files");
+      const wsId = openFileState.wsId;
+      const parts = openFileState.path.split("/");
+      let acc = "";
+      try {
+        for (let i = 0; i < parts.length - 1; i++) {
+          acc = acc ? `${acc}/${parts[i]}` : parts[i];
+          expandedDirs.add(acc);
+          if (!dirCache.has(acc)) await loadDirEntries(wsId, acc);
+        }
+      } catch (_) {}
+      persistExpandedDirs();
+      document.getElementById("file-filter").value = "";
+      treeFocusedPath = openFileState.path;
+      renderTree();
+      const row = document.querySelector(`#file-tree .tree-node[data-path="${CSS.escape(openFileState.path)}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+    }
+
+    async function openQuickOpenModal() {
+      const wsObj = getActiveWorkspace();
+      if (!wsObj) return;
+      const modal = document.getElementById("quick-open-modal");
+      const inp = document.getElementById("quick-open-input");
+      if (!modal || !inp) return;
+      modal.classList.add("open");
+      inp.value = "";
+      quickOpenSelectedIdx = 0;
+      renderQuickOpenList();
+      inp.focus();
+      await ensureWorkspaceFileIndex(wsObj.id, true);
+      renderQuickOpenList();
+    }
+
+    function renderQuickOpenList() {
+      const wsObj = getActiveWorkspace();
+      const listEl = document.getElementById("quick-open-list");
+      const inp = document.getElementById("quick-open-input");
+      if (!listEl || !wsObj) return;
+      const all = workspaceFileIndexCache.get(wsObj.id) || [];
+      const q = (inp ? inp.value : "").trim();
+      if (!q) {
+        quickOpenResults = all.slice(0, 50);
+      } else {
+        quickOpenResults = all
+          .map((p) => ({ p, s: fuzzyScoreFile(q, p) }))
+          .filter((x) => x.s >= 0)
+          .sort((a, b) => b.s - a.s || a.p.localeCompare(b.p))
+          .slice(0, 50)
+          .map((x) => x.p);
+      }
+      if (quickOpenSelectedIdx >= quickOpenResults.length) quickOpenSelectedIdx = 0;
+      listEl.innerHTML = "";
+      if (!quickOpenResults.length) {
+        listEl.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">No matching files.</div>';
+        return;
+      }
+      quickOpenResults.forEach((p, idx) => {
+        const name = p.split("/").pop() || p;
+        const dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+        const item = document.createElement("div");
+        item.className = "quick-open-item" + (idx === quickOpenSelectedIdx ? " selected" : "");
+        item.dataset.path = p;
+        item.innerHTML = `<span style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden"><span>${fileIcon(name)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(name)}</span></span>` +
+          (dir ? `<span class="quick-open-path">${escapeHtml(dir)}</span>` : "");
+        item.onclick = async () => {
+          closeModals();
+          await openFileInSession(wsObj.id, p, name);
+        };
+        listEl.appendChild(item);
+      });
+      const selEl = listEl.querySelector(".quick-open-item.selected");
+      if (selEl) selEl.scrollIntoView({ block: "nearest" });
+    }
+
+    document.getElementById("quick-open-input").addEventListener("input", () => {
+      quickOpenSelectedIdx = 0;
+      renderQuickOpenList();
+    });
+    document.getElementById("quick-open-input").addEventListener("keydown", async (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); closeModals(); return; }
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        if (quickOpenResults.length) quickOpenSelectedIdx = (quickOpenSelectedIdx + 1) % quickOpenResults.length;
+        renderQuickOpenList();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        if (quickOpenResults.length) quickOpenSelectedIdx = (quickOpenSelectedIdx - 1 + quickOpenResults.length) % quickOpenResults.length;
+        renderQuickOpenList();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        const chosen = quickOpenResults[quickOpenSelectedIdx];
+        const wsObj = getActiveWorkspace();
+        if (chosen && wsObj) {
+          closeModals();
+          await openFileInSession(wsObj.id, chosen, chosen.split("/").pop() || chosen);
+        }
+      }
+    });
 
     const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg"]);
     function getFileExt(p) {
@@ -2614,6 +3013,8 @@
       return "📄";
     }
 
+    let treeFocusedPath = null;
+
     function renderTree() {
       const container = document.getElementById("file-tree");
       container.innerHTML = "";
@@ -2623,6 +3024,59 @@
         return;
       }
       const filter = document.getElementById("file-filter").value.trim().toLowerCase();
+      if (filter && workspaceFileIndexCache.has(wsObj.id)) {
+        const all = workspaceFileIndexCache.get(wsObj.id) || [];
+        const matches = all
+          .map((p) => ({ p, s: fuzzyScoreFile(filter, p) }))
+          .filter((x) => x.s >= 0)
+          .sort((a, b) => b.s - a.s || a.p.localeCompare(b.p))
+          .slice(0, 120);
+        if (!matches.length) {
+          container.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">No matching files in workspace.</div>';
+          return;
+        }
+        for (const { p } of matches) {
+          const name = p.split("/").pop() || p;
+          const parent = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+          const entryObj = { path: p, name, is_dir: false };
+          const row = document.createElement("div");
+          row.className = "tree-node"
+            + (openFileState && openFileState.wsId === wsObj.id && openFileState.path === p ? " active" : "")
+            + (treeFocusedPath === p ? " kbd-focus" : "");
+          row.dataset.path = p;
+          row.dataset.isDir = "0";
+          row.dataset.name = name;
+          row.style.paddingLeft = "10px";
+          row.innerHTML = `<span>${fileIcon(name)}</span><span class="tree-node-label">${escapeHtml(name)}</span>` +
+            (parent ? `<span class="tree-node-subpath" title="${escapeHtml(p)}">${escapeHtml(parent)}</span>` : "");
+          row.onclick = () => { treeFocusedPath = p; openFileInSession(wsObj.id, p, name); };
+          const moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.className = "tree-more-btn";
+          moreBtn.dataset.act = "more";
+          moreBtn.textContent = "⋯";
+          moreBtn.title = "File actions";
+          moreBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            const r = moreBtn.getBoundingClientRect();
+            openFsContextMenu(r.right, r.bottom + 4, wsObj.id, entryObj, false, row);
+          };
+          row.appendChild(moreBtn);
+          const mobMore = document.createElement("button");
+          mobMore.type = "button";
+          mobMore.className = "tree-mob-more";
+          mobMore.textContent = "⋯";
+          mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsObj.id, entryObj, false); };
+          row.appendChild(mobMore);
+          row.oncontextmenu = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openFsContextMenu(ev.clientX, ev.clientY, wsObj.id, entryObj, false, row);
+          };
+          container.appendChild(row);
+        }
+        return;
+      }
       renderTreeLevel(container, wsObj.id, "", 0, filter);
     }
 
@@ -2632,20 +3086,34 @@
         const matches = !filter || e.name.toLowerCase().includes(filter) || e.path.toLowerCase().includes(filter);
         const isExpanded = expandedDirs.has(e.path);
         if (matches || (e.is_dir && isExpanded)) {
+          const activeWsObj = appState.workspaces.find((w) => w.id === wsId);
+          const isVirtualRoot = e.is_dir && depth === 0 && activeWsObj && (activeWsObj.extra_roots || []).length > 0;
           const row = document.createElement("div");
           row.className = "tree-node"
             + (openFileState && openFileState.wsId === wsId && openFileState.path === e.path ? " active" : "")
+            + (treeFocusedPath === e.path ? " kbd-focus" : "")
             + (e.is_git_ignored && !e.is_git_repo ? " git-ignored" : "");
           row.dataset.path = e.path;
+          row.dataset.isDir = e.is_dir ? "1" : "0";
+          row.dataset.name = e.name;
+          if (isVirtualRoot) row.dataset.virtualRoot = "1";
           if (e.is_git_repo) row.dataset.gitRepo = "1";
           if (e.is_git_ignored && !e.is_git_repo) {
             row.dataset.gitIgnored = "1";
             row.title = "Git-ignored";
           }
           row.style.paddingLeft = `${8 + depth * 14}px`;
+
+          // Drag-and-drop move (source)
+          if (!isVirtualRoot) {
+            row.draggable = true;
+            row.ondragstart = (ev) => {
+              ev.dataTransfer.setData("application/x-cockpit-path", e.path);
+              ev.dataTransfer.effectAllowed = "move";
+            };
+          }
+
           if (e.is_dir) {
-            const activeWsObj = appState.workspaces.find((w) => w.id === wsId);
-            const isVirtualRoot = depth === 0 && activeWsObj && (activeWsObj.extra_roots || []).length > 0;
             const iconHtml = e.is_git_repo
               ? '<span class="git-repo-icon" title="Dedicated Git repository">⑂</span>'
               : '<span class="folder-icon">📁</span>';
@@ -2653,31 +3121,30 @@
               ? `<span class="git-branch-pill" title="Git repo (${escapeHtml(e.git_branch || "git")}${e.git_ahead ? `, ${e.git_ahead} ahead` : ""}${e.git_dirty ? ", uncommitted changes" : ""})">${e.git_dirty ? '<span class="git-dirty-dot"></span>' : ""}<span>${escapeHtml(e.git_branch || "git")}${e.git_ahead ? ` ↑${e.git_ahead}` : ""}</span></span>`
               : "";
             row.innerHTML = `<span class="caret">${isExpanded ? "▾" : "▸"}</span>${iconHtml}<span class="tree-node-label">${escapeHtml(e.name)}</span>${branchPillHtml}`;
-            const acts = document.createElement("span");
-            acts.className = "tree-node-actions";
-            acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="new-file" title="New file in ${escapeHtml(e.name)}">+📄</button>` +
-              `<button type="button" class="tree-act-btn" data-act="new-dir" title="New folder in ${escapeHtml(e.name)}">+📁</button>` +
-              (isVirtualRoot ? "" :
-                `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
-                `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`);
-            acts.onclick = (ev) => {
+
+            // Drag-and-drop target on folders (internal move OR OS file upload)
+            row.ondragover = (ev) => {
+              ev.preventDefault();
               ev.stopPropagation();
-              const btn = ev.target.closest("[data-act]");
-              if (!btn) return;
-              const act = btn.dataset.act;
-              if (act === "new-file") openInlineCreate("file", e.path);
-              else if (act === "new-dir") openInlineCreate("dir", e.path);
-              else if (act === "rename") renameFsEntry(wsId, e);
-              else if (act === "delete") deleteFsEntry(wsId, e);
+              container.classList.remove("drag-over-root");
+              row.classList.add("drop-target");
             };
-            row.appendChild(acts);
-            const mobMore = document.createElement("button");
-            mobMore.type = "button";
-            mobMore.className = "tree-mob-more";
-            mobMore.textContent = "⋯";
-            mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsId, e, isVirtualRoot); };
-            row.appendChild(mobMore);
+            row.ondragleave = () => row.classList.remove("drop-target");
+            row.ondrop = async (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              container.classList.remove("drag-over-root");
+              row.classList.remove("drop-target");
+              if (ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+                await uploadOsFilesToDir(wsId, ev.dataTransfer.files, e.path);
+                return;
+              }
+              const draggedPath = ev.dataTransfer.getData("application/x-cockpit-path");
+              if (draggedPath) await moveFsEntryToDir(wsId, draggedPath, e.path);
+            };
+
             row.onclick = async () => {
+              treeFocusedPath = e.path;
               if (expandedDirs.has(e.path)) {
                 expandedDirs.delete(e.path);
               } else {
@@ -2689,26 +3156,35 @@
             };
           } else {
             row.innerHTML = `<span class="caret"></span><span>${fileIcon(e.name)}</span><span class="tree-node-label">${escapeHtml(e.name)}</span>`;
-            const acts = document.createElement("span");
-            acts.className = "tree-node-actions";
-            acts.innerHTML = `<button type="button" class="tree-act-btn" data-act="rename" title="Rename ${escapeHtml(e.name)}">✏️</button>` +
-              `<button type="button" class="tree-act-btn danger" data-act="delete" title="Delete ${escapeHtml(e.name)}">✕</button>`;
-            acts.onclick = (ev) => {
-              ev.stopPropagation();
-              const btn = ev.target.closest("[data-act]");
-              if (!btn) return;
-              if (btn.dataset.act === "rename") renameFsEntry(wsId, e);
-              else if (btn.dataset.act === "delete") deleteFsEntry(wsId, e);
-            };
-            row.appendChild(acts);
-            const mobMore = document.createElement("button");
-            mobMore.type = "button";
-            mobMore.className = "tree-mob-more";
-            mobMore.textContent = "⋯";
-            mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsId, e, false); };
-            row.appendChild(mobMore);
-            row.onclick = () => openFileInSession(wsId, e.path, e.name);
+            row.onclick = () => { treeFocusedPath = e.path; openFileInSession(wsId, e.path, e.name); };
           }
+
+          const moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.className = "tree-more-btn";
+          moreBtn.dataset.act = "more";
+          moreBtn.textContent = "⋯";
+          moreBtn.title = "File actions";
+          moreBtn.onclick = (ev) => {
+            ev.stopPropagation();
+            const r = moreBtn.getBoundingClientRect();
+            openFsContextMenu(r.right, r.bottom + 4, wsId, e, isVirtualRoot, row);
+          };
+          row.appendChild(moreBtn);
+
+          const mobMore = document.createElement("button");
+          mobMore.type = "button";
+          mobMore.className = "tree-mob-more";
+          mobMore.textContent = "⋯";
+          mobMore.onclick = (ev) => { ev.stopPropagation(); openMobileFileActionsSheet(wsId, e, isVirtualRoot); };
+          row.appendChild(mobMore);
+
+          row.oncontextmenu = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openFsContextMenu(ev.clientX, ev.clientY, wsId, e, isVirtualRoot, row);
+          };
+
           container.appendChild(row);
         }
         if (e.is_dir && isExpanded) {
@@ -2716,6 +3192,88 @@
         }
       }
     }
+
+    // Root-level drag-and-drop & keyboard navigation on #file-tree
+    (function initFileTreeInteractions() {
+      const tree = document.getElementById("file-tree");
+      if (!tree) return;
+      tree.addEventListener("dragover", (ev) => {
+        if (ev.target.closest(".tree-node[data-is-dir='1']")) return;
+        ev.preventDefault();
+        tree.classList.add("drag-over-root");
+      });
+      tree.addEventListener("dragleave", (ev) => {
+        if (!ev.relatedTarget || !tree.contains(ev.relatedTarget)) {
+          tree.classList.remove("drag-over-root");
+        }
+      });
+      tree.addEventListener("drop", async (ev) => {
+        tree.classList.remove("drag-over-root");
+        if (ev.target.closest(".tree-node[data-is-dir='1']")) return;
+        ev.preventDefault();
+        const wsObj = getActiveWorkspace();
+        if (!wsObj) return;
+        const isMultiRoot = (wsObj.extra_roots || []).length > 0;
+        const fileRow = ev.target.closest(".tree-node[data-is-dir='0']");
+        let targetDir = "";
+        if (fileRow && fileRow.dataset.path) {
+          const p = fileRow.dataset.path;
+          targetDir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+        } else if (isMultiRoot) {
+          targetDir = ((dirCache.get("") || [])[0]?.path) || "";
+        }
+        if (ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+          await uploadOsFilesToDir(wsObj.id, ev.dataTransfer.files, targetDir);
+          return;
+        }
+        const draggedPath = ev.dataTransfer.getData("application/x-cockpit-path");
+        if (draggedPath) {
+          // In multi-root workspaces, dropping onto empty tree space must not silently move across repos
+          if (!fileRow && isMultiRoot) {
+            const srcSlug = draggedPath.split("/")[0];
+            if (srcSlug && targetDir && srcSlug !== targetDir) return;
+          }
+          await moveFsEntryToDir(wsObj.id, draggedPath, targetDir);
+        }
+      });
+
+      tree.addEventListener("keydown", async (ev) => {
+        if (ev.target.tagName === "INPUT") return;
+        if (ev.key === "Escape") { closeFsContextMenu(); return; }
+        const rows = Array.from(tree.querySelectorAll(".tree-node"));
+        if (!rows.length) return;
+        const wsObj = getActiveWorkspace();
+        if (!wsObj) return;
+        let curIdx = treeFocusedPath ? rows.findIndex((r) => r.dataset.path === treeFocusedPath) : -1;
+        const setFocusRow = (idx) => {
+          rows.forEach((r) => r.classList.remove("kbd-focus"));
+          const clamped = Math.max(0, Math.min(rows.length - 1, idx));
+          treeFocusedPath = rows[clamped].dataset.path || null;
+          rows[clamped].classList.add("kbd-focus");
+          rows[clamped].scrollIntoView({ block: "nearest" });
+        };
+        if (ev.key === "ArrowDown") { ev.preventDefault(); setFocusRow(curIdx + 1); }
+        else if (ev.key === "ArrowUp") { ev.preventDefault(); setFocusRow(curIdx <= 0 ? 0 : curIdx - 1); }
+        else if (curIdx >= 0 && curIdx < rows.length) {
+          const row = rows[curIdx];
+          const path = row.dataset.path;
+          const name = row.dataset.name || path.split("/").pop();
+          const isDir = row.dataset.isDir === "1";
+          const isVirtualRoot = row.dataset.virtualRoot === "1";
+          if (ev.key === "Enter") { ev.preventDefault(); row.click(); }
+          else if (ev.key === "ArrowRight" && isDir && !expandedDirs.has(path)) { ev.preventDefault(); row.click(); }
+          else if (ev.key === "ArrowLeft" && isDir && expandedDirs.has(path)) { ev.preventDefault(); row.click(); }
+          else if (ev.key === "F2" && !isVirtualRoot) {
+            ev.preventDefault();
+            startInlineRename(wsObj.id, { path, name, is_dir: isDir }, row);
+          } else if (ev.key === "Delete" && !isVirtualRoot) {
+            ev.preventDefault();
+            const r = row.getBoundingClientRect();
+            openFsContextMenu(Math.max(8, r.right - 160), r.bottom + 2, wsObj.id, { path, name, is_dir: isDir }, false, row);
+          }
+        }
+      });
+    })();
 
     // --- Center Monaco Editor + NavigationContext Tabs ---
     function langFromPath(p) {
@@ -4736,6 +5294,7 @@
 
     document.addEventListener("click", () => {
       closeTabContextMenu();
+      closeFsContextMenu();
       const p2Menu = document.getElementById("pane2-file-menu");
       if (p2Menu) p2Menu.classList.remove("open");
     });
@@ -6356,6 +6915,7 @@
     const KEYBINDING_DEFS = [
       { id: "shortcuts.toggle", label: "Toggle Cockpit Shortcuts (ON/OFF)", scope: "always", defaultChord: "Alt+Shift+K", run: () => toggleShortcutsEnabled() },
       { id: "shortcuts.open", label: "Open Keyboard Shortcuts", scope: "global", defaultChord: "Ctrl+Alt+K", run: () => openShortcutsModal() },
+      { id: "editor.quickOpen", label: "Quick Open File (Fuzzy)", scope: "global", defaultChord: "Ctrl+P", run: () => openQuickOpenModal() },
       { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState) { if (!pane2FileState.previewMode) savePane2File(); } else if (activeSketchCtx) { activeSketchCtx.saveSketch(false); } else { saveCurrentFile(); } } },
       { id: "editor.sendPathToTerminal", label: "Paste Active File Path to Terminal", scope: "global", defaultChord: "Alt+Shift+T", run: () => sendActiveFilePathToTerminal() },
       { id: "editor.split", label: "Toggle Split Editor", scope: "global", defaultChord: "Ctrl+\\", run: () => toggleEditorSplit() },

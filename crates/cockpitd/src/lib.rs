@@ -41,6 +41,19 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/workspaces/{id}/tree", get(api::get_workspace_tree))
         .route(
+            "/api/v1/workspaces/{id}/files/index",
+            get(api::get_workspace_file_index),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/fs/duplicate",
+            post(api::duplicate_workspace_file),
+        )
+        .route(
+            "/api/v1/workspaces/{id}/fs/upload",
+            post(api::upload_workspace_file)
+                .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route(
             "/api/v1/workspaces/{id}/file",
             get(api::get_workspace_file).put(api::save_workspace_file),
         )

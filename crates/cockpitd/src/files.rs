@@ -12,6 +12,17 @@ use uuid::Uuid;
 const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for text/code viewing
 const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB safety cap for images & PDFs
 const MAX_MEDIA_WRITE_BYTES: usize = 10 * 1024 * 1024; // 10 MiB cap for saved PNG sketches/annotations
+const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024; // 25 MiB cap for OS drag-and-drop uploads
+const MAX_INDEX_FILES: usize = 5000;
+const MAX_INDEX_DIRS: usize = 5000;
+const INDEX_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".cargo-cache",
+    ".venv",
+    "__pycache__",
+];
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const HIDDEN_DIRS: &[&str] = &[".git"];
 
@@ -808,6 +819,300 @@ pub fn write_raw_png_multi(
     let named = named_roots(roots);
     let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
     write_raw_png_atomic(root_dir, &inner, bytes)
+}
+
+fn collect_index_recursive(
+    canonical_root: &Path,
+    dir: &Path,
+    prefix: Option<&str>,
+    depth: usize,
+    visited_dirs: &mut usize,
+    out: &mut Vec<String>,
+) {
+    if depth > 10 || out.len() >= MAX_INDEX_FILES || *visited_dirs >= MAX_INDEX_DIRS {
+        return;
+    }
+    *visited_dirs = visited_dirs.saturating_add(1);
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs = Vec::new();
+    for entry_res in read_dir {
+        if out.len() >= MAX_INDEX_FILES {
+            return;
+        }
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if INDEX_SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(meta) = entry.file_type() else {
+            continue;
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if meta.is_dir() {
+            if subdirs.len() < MAX_INDEX_DIRS {
+                subdirs.push(path);
+            }
+        } else if meta.is_file() {
+            if let Ok(rel) = path.strip_prefix(canonical_root) {
+                let rel_str = rel.to_string_lossy().into_owned();
+                let display = match prefix {
+                    Some(slug) => format!("{slug}/{rel_str}"),
+                    None => rel_str,
+                };
+                out.push(display);
+            }
+        }
+    }
+    for sub in subdirs {
+        if out.len() >= MAX_INDEX_FILES || *visited_dirs >= MAX_INDEX_DIRS {
+            break;
+        }
+        collect_index_recursive(
+            canonical_root,
+            &sub,
+            prefix,
+            depth.saturating_add(1),
+            visited_dirs,
+            out,
+        );
+    }
+}
+
+/// Returns a bounded, sorted list of relative file paths across all workspace roots for Quick Open (`Ctrl+P`).
+pub fn list_workspace_file_index(roots: &[PathBuf]) -> Result<Vec<String>, FileApiError> {
+    let mut out = Vec::new();
+    let mut visited_dirs = 0_usize;
+    if let [single] = roots {
+        let canonical = fs::canonicalize(single)?;
+        collect_index_recursive(&canonical, &canonical, None, 0, &mut visited_dirs, &mut out);
+    } else {
+        for (slug, root) in named_roots(roots) {
+            if let Ok(canonical) = fs::canonicalize(&root) {
+                collect_index_recursive(
+                    &canonical,
+                    &canonical,
+                    Some(&slug),
+                    0,
+                    &mut visited_dirs,
+                    &mut out,
+                );
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Atomically duplicates an existing file inside `workspace_root` to `<stem> copy[ N][.<ext>]`
+/// without overwriting existing files (hard-link commit + bounded single-fd copy + `sync_all`).
+pub fn duplicate_file(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry, FileApiError> {
+    let canonical_root = fs::canonicalize(workspace_root)?;
+    let src = resolve_contained_path(&canonical_root, rel_path)?;
+    let src_file = File::open(&src)?;
+    let src_meta = src_file.metadata()?;
+    if !src_meta.is_file() {
+        return Err(FileApiError::InvalidPath(
+            "only regular files can be duplicated".to_owned(),
+        ));
+    }
+    if src_meta.len() > MAX_MEDIA_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| FileApiError::InvalidPath(rel_path.to_owned()))?;
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| FileApiError::InvalidPath(rel_path.to_owned()))?;
+    let ext = src.extension().and_then(|e| e.to_str());
+
+    let tmp_path = parent.join(format!(".cockpit-dup-{}.tmp", Uuid::new_v4()));
+    let max_plus_one = MAX_MEDIA_BYTES.saturating_add(1);
+    let copied_bytes = (|| -> Result<u64, std::io::Error> {
+        let mut tmp_file = File::create(&tmp_path)?;
+        let n = std::io::copy(&mut src_file.take(max_plus_one), &mut tmp_file)?;
+        tmp_file.sync_all()?;
+        Ok(n)
+    })();
+    let copied_len = match copied_bytes {
+        Ok(n) if n > MAX_MEDIA_BYTES => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+        }
+        Ok(n) => n,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(FileApiError::Io(err));
+        }
+    };
+
+    for idx in 1_u32..=99 {
+        let candidate_name = match (idx, ext) {
+            (1, Some(e)) => format!("{stem} copy.{e}"),
+            (1, None) => format!("{stem} copy"),
+            (n, Some(e)) => format!("{stem} copy {n}.{e}"),
+            (n, None) => format!("{stem} copy {n}"),
+        };
+        let dest_rel = parent
+            .strip_prefix(&canonical_root)
+            .ok()
+            .and_then(|p| {
+                let s = p.to_string_lossy();
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(format!("{s}/{candidate_name}"))
+                }
+            })
+            .unwrap_or_else(|| candidate_name.clone());
+
+        let (_root, dest_path, normalized) =
+            resolve_new_contained_path(&canonical_root, &dest_rel)?;
+        reject_protected_config_write(&dest_path, &normalized)?;
+        match fs::hard_link(&tmp_path, &dest_path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                let final_name = dest_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or(candidate_name);
+                return Ok(TreeEntry {
+                    name: final_name,
+                    path: normalized,
+                    is_dir: false,
+                    size_bytes: copied_len,
+                    ..TreeEntry::default()
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(FileApiError::Io(err));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp_path);
+    Err(FileApiError::AlreadyExists(rel_path.to_owned()))
+}
+
+pub fn duplicate_file_multi(roots: &[PathBuf], rel_path: &str) -> Result<TreeEntry, FileApiError> {
+    if let [single] = roots {
+        return duplicate_file(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    let mut entry = duplicate_file(root_dir, &inner)?;
+    entry.path = format!("{slug}/{}", entry.path);
+    Ok(entry)
+}
+
+/// Atomically writes an uploaded file (<= 25 MiB) strictly inside `workspace_root`.
+/// Auto-suffixes (`name (1).ext`) on collision so OS drag-and-drop never silently overwrites existing files.
+pub fn upload_file_atomic(
+    workspace_root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<TreeEntry, FileApiError> {
+    if bytes.len() > MAX_UPLOAD_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    let (canonical_root, initial_target, initial_norm) =
+        resolve_new_contained_path(workspace_root, rel_path)?;
+    reject_protected_config_write(&initial_target, &initial_norm)?;
+    let parent = initial_target
+        .parent()
+        .ok_or_else(|| FileApiError::InvalidPath(initial_norm.clone()))?;
+    fs::create_dir_all(parent)?;
+
+    let tmp_path = parent.join(format!(".cockpit-upload-{}.tmp", Uuid::new_v4()));
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(FileApiError::Io(err));
+    }
+
+    let stem = initial_target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("upload");
+    let ext = initial_target.extension().and_then(|e| e.to_str());
+    let parent_rel = parent
+        .strip_prefix(&canonical_root)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    for idx in 0_u32..=99 {
+        let candidate_rel = if idx == 0 {
+            initial_norm.clone()
+        } else {
+            let suffixed = match ext {
+                Some(e) => format!("{stem} ({idx}).{e}"),
+                None => format!("{stem} ({idx})"),
+            };
+            if parent_rel.is_empty() {
+                suffixed
+            } else {
+                format!("{parent_rel}/{suffixed}")
+            }
+        };
+        let (_root, target, normalized) =
+            resolve_new_contained_path(&canonical_root, &candidate_rel)?;
+        reject_protected_config_write(&target, &normalized)?;
+        match fs::hard_link(&tmp_path, &target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp_path);
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| normalized.clone());
+                return Ok(TreeEntry {
+                    name,
+                    path: normalized,
+                    is_dir: false,
+                    size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                    ..TreeEntry::default()
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(FileApiError::Io(err));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(&tmp_path);
+    Err(FileApiError::AlreadyExists(initial_norm))
+}
+
+pub fn upload_file_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<TreeEntry, FileApiError> {
+    if let [single] = roots {
+        return upload_file_atomic(single, rel_path, bytes);
+    }
+    let named = named_roots(roots);
+    let (slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    let mut entry = upload_file_atomic(root_dir, &inner, bytes)?;
+    entry.path = format!("{slug}/{}", entry.path);
+    Ok(entry)
 }
 
 pub fn write_file_atomic_multi(
