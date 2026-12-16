@@ -1,10 +1,17 @@
-//! Lightweight, lock-safe Git awareness for nested repositories and `.gitignore` dimming.
+//! Lightweight, lock-safe, bounded Git awareness for nested repositories and `.gitignore` dimming.
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_GIT_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
+/// Cap how many nested `.git` repo summaries we inspect in a single directory listing.
+pub const MAX_REPO_SUMMARIES_PER_DIR: usize = 32;
 
 /// Compact status summary for a dedicated `.git` repository folder.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -14,19 +21,88 @@ pub struct GitRepoSummary {
     pub dirty: bool,
 }
 
-/// Returns `true` if `dir` directly owns a `.git` directory or `.git` file (worktree/submodule).
-pub fn has_git_marker(dir: &Path) -> bool {
-    fs::symlink_metadata(dir.join(".git")).is_ok()
+fn verify_gitdir_pointer_contained(
+    pointer_file: &Path,
+    base_dir: &Path,
+    canonical_root: &Path,
+) -> bool {
+    let Ok(meta) = fs::metadata(pointer_file) else {
+        return false;
+    };
+    if meta.len() > 4096 {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(pointer_file) else {
+        return false;
+    };
+    let Some(gitdir_raw) = raw
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    let candidate = Path::new(gitdir_raw);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base_dir.join(candidate)
+    };
+    fs::canonicalize(resolved)
+        .map(|target| target.starts_with(canonical_root))
+        .unwrap_or(false)
 }
 
-/// Walks upward from `start_dir` (stopping at `boundary_root`) to find the nearest enclosing `.git` root.
-pub fn find_enclosing_git_repo(start_dir: &Path, boundary_root: &Path) -> Option<PathBuf> {
+/// Returns `true` if `dir` is strictly inside `canonical_root` and directly owns a `.git`
+/// directory or `.git` file/symlink whose resolved target also stays strictly inside `canonical_root`.
+pub fn has_contained_git_marker(dir: &Path, canonical_root: &Path) -> bool {
+    let Ok(canonical_dir) = fs::canonicalize(dir) else {
+        return false;
+    };
+    if !canonical_dir.starts_with(canonical_root) {
+        return false;
+    }
+    let dot_git = canonical_dir.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&dot_git) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        let Ok(target) = fs::canonicalize(&dot_git) else {
+            return false;
+        };
+        if !target.starts_with(canonical_root) {
+            return false;
+        }
+        let Ok(target_meta) = fs::metadata(&target) else {
+            return false;
+        };
+        if target_meta.is_dir() {
+            return true;
+        }
+        if target_meta.is_file() {
+            return verify_gitdir_pointer_contained(&target, &canonical_dir, canonical_root);
+        }
+        return false;
+    }
+    if meta.is_dir() {
+        return true;
+    }
+    if meta.is_file() {
+        return verify_gitdir_pointer_contained(&dot_git, &canonical_dir, canonical_root);
+    }
+    false
+}
+
+/// Walks upward from `start_dir` (stopping at `canonical_root`) to find the nearest enclosing
+/// workspace-contained `.git` root.
+pub fn find_enclosing_git_repo(start_dir: &Path, canonical_root: &Path) -> Option<PathBuf> {
     let mut current = Some(start_dir);
     while let Some(dir) = current {
-        if has_git_marker(dir) {
+        if has_contained_git_marker(dir, canonical_root) {
             return Some(dir.to_path_buf());
         }
-        if dir == boundary_root {
+        if dir == canonical_root {
             break;
         }
         current = dir.parent();
@@ -87,6 +163,7 @@ fn base_git_command(repo_dir: &Path) -> Command {
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("LC_ALL", "C")
         .arg("-C")
         .arg(repo_dir)
@@ -97,25 +174,87 @@ fn base_git_command(repo_dir: &Path) -> Command {
     cmd
 }
 
-/// Inspects a dedicated `.git` repo's branch, ahead count, and dirty flag without acquiring index locks.
-pub fn inspect_repo_summary(repo_dir: &Path) -> Option<GitRepoSummary> {
-    let output = base_git_command(repo_dir)
-        .args([
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=normal",
-        ])
-        .stdin(Stdio::null())
+/// Runs a `git` subprocess with concurrent stdin write + bounded stdout drain and a hard timeout.
+/// Prevents classic Unix pipe deadlocks and runaway/hung `git` processes.
+fn run_git_bounded(
+    mut cmd: Command,
+    stdin_payload: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Option<(i32, Vec<u8>)> {
+    let stdin_cfg = if stdin_payload.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = cmd
+        .stdin(stdin_cfg)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    if !output.status.success() {
+
+    let writer_handle = stdin_payload.and_then(|payload| {
+        child.stdin.take().map(|mut stdin| {
+            thread::spawn(move || {
+                let _ = stdin.write_all(&payload);
+            })
+        })
+    });
+
+    let reader_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.take(MAX_GIT_STDOUT_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now().checked_add(timeout);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    if let Some(handle) = writer_handle {
+        let _ = handle.join();
+    }
+    let stdout_bytes = reader_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let code = status?.code()?;
+    Some((code, stdout_bytes))
+}
+
+/// Inspects a dedicated `.git` repo's branch, ahead count, and dirty flag without acquiring index locks.
+pub fn inspect_repo_summary(repo_dir: &Path) -> Option<GitRepoSummary> {
+    let mut cmd = base_git_command(repo_dir);
+    cmd.args([
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=normal",
+    ]);
+    let (code, stdout) = run_git_bounded(cmd, None, GIT_TIMEOUT)?;
+    if code != 0 {
         return None;
     }
-    Some(parse_status_v2_z(&output.stdout))
+    Some(parse_status_v2_z(&stdout))
 }
 
 /// Runs a single batched `git check-ignore --stdin -z` for immediate children of `target_dir`
@@ -147,28 +286,17 @@ pub fn batch_check_ignored(
         payload.push(0);
     }
 
-    let Ok(mut child) = base_git_command(repo_root)
-        .args(["check-ignore", "--stdin", "-z"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return HashSet::new();
-    };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&payload);
-    }
-    let Ok(output) = child.wait_with_output() else {
+    let mut cmd = base_git_command(repo_root);
+    cmd.args(["check-ignore", "--stdin", "-z"]);
+    let Some((code, stdout)) = run_git_bounded(cmd, Some(payload), GIT_TIMEOUT) else {
         return HashSet::new();
     };
     // `git check-ignore` exits 0 when matches found, 1 when none matched, 128 on fatal error.
-    if !matches!(output.status.code(), Some(0 | 1)) {
+    if !matches!(code, 0 | 1) {
         return HashSet::new();
     }
 
-    let ignored_paths = parse_check_ignore_z(&output.stdout);
+    let ignored_paths = parse_check_ignore_z(&stdout);
     let mut ignored_names = HashSet::new();
     for name in entry_names {
         let candidate = match &rel_prefix {

@@ -599,5 +599,39 @@ fn nested_git_repos_and_gitignore_dimming_work() -> Result<(), Box<dyn std::erro
     assert!(multi_nested.is_git_repo);
     assert_eq!(multi_nested.git_branch.as_deref(), Some("feat-git"));
 
+    // Security regression: symlinked external repo & escaping `.git` gitdir pointer MUST NOT be inspected
+    let outside = dir.0.join("outside-secret-repo");
+    fs::create_dir_all(&outside)?;
+    run_git(&outside, &["init", "-b", "secret-branch"])?;
+
+    let escaped_gitdir = outer.join("fake-worktree");
+    fs::create_dir_all(&escaped_gitdir)?;
+    fs::write(
+        escaped_gitdir.join(".git"),
+        format!("gitdir: {}\n", outside.join(".git").display()),
+    )?;
+    let canonical_outer = fs::canonicalize(&outer)?;
+    assert!(!cockpitd::git::has_contained_git_marker(
+        &escaped_gitdir,
+        &canonical_outer
+    ));
+
+    #[cfg(unix)]
+    {
+        let sym_repo = outer.join("symlinked-outside");
+        std::os::unix::fs::symlink(&outside, &sym_repo)?;
+        assert!(!cockpitd::git::has_contained_git_marker(
+            &sym_repo,
+            &canonical_outer
+        ));
+    }
+
+    // Deadlock regression: >2,200 ignored filenames (~75+ KiB stdout) MUST NOT deadlock Unix pipes
+    let many_names: Vec<String> = (0..2200)
+        .map(|i| format!("very_long_ignored_artifact_file_number_{i:05}.log"))
+        .collect();
+    let ignored_many = cockpitd::git::batch_check_ignored(&outer, &outer, &many_names);
+    assert_eq!(ignored_many.len(), 2200);
+
     Ok(())
 }

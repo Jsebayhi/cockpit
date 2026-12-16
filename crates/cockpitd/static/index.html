@@ -190,7 +190,9 @@
     .git-branch-pill .git-dirty-dot {
       width: 6px; height: 6px; border-radius: 50%; background: #d29922; flex-shrink: 0;
     }
-    .tree-node:hover .git-branch-pill { display: none; }
+    @media (hover: hover) and (min-width: 769px) {
+      .tree-node:hover .git-branch-pill { display: none; }
+    }
 
     /* All Workspaces Overview */
     .all-ws-hdr {
@@ -941,6 +943,7 @@
                 <div id="pane2-file-menu" class="subpane-file-menu"></div>
               </div>
               <div class="subpane-actions">
+                <button type="button" id="btn-pane2-save" class="xs-btn primary" style="display:none" onclick="savePane2File()">Save</button>
                 <button type="button" id="btn-scroll-sync" class="xs-btn" style="display:none" onclick="toggleScrollSyncLock()" title="Lock scroll between Raw Markdown and Preview">🔓 Sync</button>
                 <button type="button" id="btn-pane2-md-preview" class="xs-btn" style="display:none" onclick="togglePane2MarkdownPreview()">Preview</button>
                 <button type="button" id="btn-split-orient" class="xs-btn" onclick="toggleSplitOrientation()" title="Toggle vertical / horizontal split">⬍</button>
@@ -1011,7 +1014,7 @@
         <button type="button" id="btn-shortcuts-toggle" class="xs-btn keys-pill enabled" onclick="toggleShortcutsEnabled()" title="Toggle Cockpit keyboard shortcuts (Alt+Shift+K)">
           <span id="keys-dot" class="dot ok"></span><span id="keys-label">Keys: ON</span>
         </button>
-        <button type="button" id="btn-shortcuts-modal" class="icon-btn" onclick="openShortcutsModal()" title="Customize keyboard shortcuts (Ctrl+Shift+K)">⌨️</button>
+        <button type="button" id="btn-shortcuts-modal" class="icon-btn" onclick="openShortcutsModal()" title="Customize keyboard shortcuts (Ctrl+Alt+K)">⌨️</button>
         <span id="status-text">Ready</span>
         <span id="term-dims">80 × 24</span>
       </div>
@@ -1313,6 +1316,16 @@
           lineNumbersMinChars: mob ? 3 : 5,
         });
       }
+      if (typeof monacoEditor2 !== "undefined" && monacoEditor2) {
+        monacoEditor2.updateOptions({
+          wordWrap: (mob || editorWordWrap) ? "on" : "off",
+        });
+      }
+      if (mob && typeof isEditorSplit !== "undefined" && isEditorSplit) {
+        closeEditorSplit();
+      } else if (!mob && typeof applySavedDesktopSizes === "function") {
+        applySavedDesktopSizes();
+      }
       if (typeof term !== "undefined" && term) {
         term.options.fontSize = mob ? getSavedMobileFontSize() : 13;
         term.options.lineHeight = mob ? 1.18 : 1.0;
@@ -1403,7 +1416,11 @@
     if (window.WebLinksAddon && window.WebLinksAddon.WebLinksAddon) {
       term.loadAddon(new window.WebLinksAddon.WebLinksAddon((ev, uri) => {
         if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
-        window.open(uri, "_blank", "noopener,noreferrer");
+        try {
+          const parsed = new URL(uri);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+          window.open(parsed.href, "_blank", "noopener,noreferrer");
+        } catch (_) {}
       }));
     }
     term.open(document.getElementById("xterm-container"));
@@ -1423,6 +1440,9 @@
       if (!rel || rel.startsWith("/") || rel.includes("..")) return false;
       const title = rel.split("/").pop() || rel;
       try {
+        // Verify file exists inside workspace before creating a tab (prevents orphaned tabs on false positives like application/json)
+        const probe = await fetch(`/api/v1/workspaces/${wsObj.id}/file?path=${encodeURIComponent(rel)}`, { cache: "no-store" });
+        if (!probe.ok) return false;
         await openFileInSession(wsObj.id, rel, title);
         if (lineNum > 0 && monacoReady && monacoEditor) {
           monacoEditor.revealLineInCenter(lineNum);
@@ -2681,7 +2701,12 @@
 
     async function syncEditorToCurrentNav(wsId, nav) {
       renderTabs(nav, wsId);
-      const activeTab = nav && nav.tabs ? nav.tabs.find((t) => t.id === nav.active_tab) : null;
+      const tabs = (nav && nav.tabs) || [];
+      if (isEditorSplit && pane2FileState) {
+        const stillPresent = pane2FileState.wsId === wsId && tabs.some((t) => t.payload && t.payload.path === pane2FileState.path);
+        if (!stillPresent) closeEditorSplit();
+      }
+      const activeTab = tabs.find((t) => t.id === nav?.active_tab) || null;
       if (activeTab && activeTab.payload && activeTab.payload.path && wsId) {
         if (!openFileState || openFileState.wsId !== wsId || openFileState.path !== activeTab.payload.path) {
           await loadFileIntoEditor(wsId, activeTab.payload.path).catch(() => clearEditor());
@@ -2713,13 +2738,14 @@
     function sanitizeMarkdownHtml(html) {
       return String(html)
         .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+        .replace(/<(?:meta|base|iframe|object|embed|link)\b[^>]*>/gi, "")
         .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
         .replace(/javascript:/gi, "blocked:");
     }
 
     function buildSandboxedMarkdownDoc(bodyHtml) {
       const safeHtml = sanitizeMarkdownHtml(bodyHtml);
-      return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+      return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
         html, body { margin: 0; padding: 0; background: #0d1117; color: #e6edf3; }
         body { padding: 16px 18px 64px 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
         h1, h2, h3 { border-bottom: 1px solid #30363d; padding-bottom: 6px; }
@@ -2795,18 +2821,23 @@
     let pane2FileState = null;
     let monaco2LoadedFileKey = null;
     let scrollSyncLocked = false;
-    let isScrollSyncing = false;
+    let ignoreScrollPane = 0;
+    let scrollSyncUnlockTimer = null;
     let liveMdRenderTimer = null;
+    let pane2LoadSeq = 0;
 
-    function isSameSplitMarkdownFile() {
+    function isSameSplitFile() {
       return Boolean(
         isEditorSplit &&
         openFileState &&
         pane2FileState &&
         openFileState.wsId === pane2FileState.wsId &&
-        openFileState.path === pane2FileState.path &&
-        openFileState.isMarkdown
+        openFileState.path === pane2FileState.path
       );
+    }
+
+    function isSameSplitMarkdownFile() {
+      return Boolean(isSameSplitFile() && openFileState.isMarkdown);
     }
 
     function canSyncSplitScroll() {
@@ -2834,11 +2865,13 @@
         theme: "vs-dark",
         automaticLayout: true,
         minimap: { enabled: false },
+        wordWrap: editorWordWrap ? "on" : "off",
         fontSize: 13,
         lineNumbers: "on",
         scrollBeyondLastLine: false,
       });
       monacoEditor2.onDidChangeModelContent(() => {
+        updatePane2DirtyIndicator();
         scheduleLiveMarkdownSyncFromPane(2);
       });
       monacoEditor2.onDidScrollChange(() => {
@@ -2921,14 +2954,14 @@
     }
 
     function syncSplitScrollFrom(sourcePane) {
-      if (!scrollSyncLocked || isScrollSyncing || !canSyncSplitScroll()) return;
+      if (!scrollSyncLocked || ignoreScrollPane === sourcePane || !canSyncSplitScroll()) return;
       const sourceIsPreview = sourcePane === 1 ? Boolean(openFileState?.previewMode) : Boolean(pane2FileState?.previewMode);
       const srcEditor = sourcePane === 1 ? monacoEditor : monacoEditor2;
       const dstEditor = sourcePane === 1 ? monacoEditor2 : monacoEditor;
       const srcIframe = document.getElementById(sourcePane === 1 ? "md-preview" : "md-preview-2");
       const dstIframe = document.getElementById(sourcePane === 1 ? "md-preview-2" : "md-preview");
 
-      isScrollSyncing = true;
+      ignoreScrollPane = sourcePane === 1 ? 2 : 1;
       try {
         if (!sourceIsPreview && srcEditor && dstIframe) {
           const maxEditor = Math.max(0, srcEditor.getScrollHeight() - srcEditor.getLayoutInfo().height);
@@ -2948,7 +2981,11 @@
           }
         }
       } catch (_) {}
-      requestAnimationFrame(() => { isScrollSyncing = false; });
+      if (scrollSyncUnlockTimer) clearTimeout(scrollSyncUnlockTimer);
+      scrollSyncUnlockTimer = setTimeout(() => {
+        ignoreScrollPane = 0;
+        scrollSyncUnlockTimer = null;
+      }, 60);
     }
 
     function applySplitOrientation() {
@@ -2991,17 +3028,23 @@
     }
 
     async function loadFileIntoPane2(wsId, filePath, forcePreview = null) {
+      const seq = ++pane2LoadSeq;
       let data;
-      if (openFileState && openFileState.wsId === wsId && openFileState.path === filePath) {
-        const currentText = (monacoReady && monacoEditor) ? monacoEditor.getValue() : openFileState.originalContent;
-        data = {
-          etag: openFileState.etag,
-          content: currentText,
-          is_binary: openFileState.isBinary,
-        };
-      } else {
-        data = await api(`/api/v1/workspaces/${wsId}/file?path=${encodeURIComponent(filePath)}`);
+      try {
+        if (openFileState && openFileState.wsId === wsId && openFileState.path === filePath) {
+          data = {
+            etag: openFileState.etag,
+            content: openFileState.originalContent,
+            is_binary: openFileState.isBinary,
+          };
+        } else {
+          data = await api(`/api/v1/workspaces/${wsId}/file?path=${encodeURIComponent(filePath)}`);
+        }
+      } catch (e) {
+        if (seq === pane2LoadSeq && isEditorSplit) alert("Failed to open file in split pane: " + e.message);
+        return;
       }
+      if (seq !== pane2LoadSeq || !isEditorSplit) return;
       const isMd = filePath.toLowerCase().endsWith(".md");
       pane2FileState = {
         wsId,
@@ -3013,6 +3056,18 @@
         previewMode: forcePreview !== null ? (isMd && forcePreview) : false,
       };
       applyPane2ToEditor();
+    }
+
+    function updatePane2DirtyIndicator() {
+      const btn = document.getElementById("btn-pane2-save");
+      if (!btn) return;
+      if (!pane2FileState || pane2FileState.isBinary || pane2FileState.previewMode || !monacoEditor2) {
+        btn.style.display = "none";
+        return;
+      }
+      btn.style.display = "inline-block";
+      const dirty = monacoEditor2.getValue() !== pane2FileState.originalContent;
+      btn.textContent = dirty ? "Save ●" : "Saved";
     }
 
     function applyPane2ToEditor() {
@@ -3036,6 +3091,7 @@
           ? monacoEditor.getValue()
           : (monacoEditor2 && monaco2LoadedFileKey === fileKey ? monacoEditor2.getValue() : pane2FileState.originalContent);
         renderMarkdownIntoIframe(md2, src, 2);
+        updatePane2DirtyIndicator();
         updateScrollSyncButton();
         return;
       }
@@ -3051,6 +3107,7 @@
         monaco2LoadedFileKey = fileKey;
       }
       if (ed2) ed2.layout();
+      updatePane2DirtyIndicator();
       updateScrollSyncButton();
     }
 
@@ -3061,28 +3118,40 @@
     }
 
     async function savePane2File() {
-      if (!pane2FileState || !monacoEditor2 || pane2FileState.isBinary) return;
+      if (!pane2FileState || !monacoEditor2 || pane2FileState.isBinary || pane2FileState.previewMode) return;
+      const expectedKey = `${pane2FileState.wsId}:${pane2FileState.path}:${pane2FileState.etag}`;
+      if (monaco2LoadedFileKey !== expectedKey) return;
       const content = monacoEditor2.getValue();
-      const updated = await api(`/api/v1/workspaces/${pane2FileState.wsId}/file`, {
-        method: "PUT",
-        body: JSON.stringify({ path: pane2FileState.path, etag: pane2FileState.etag, content }),
-      });
-      pane2FileState.etag = updated.etag;
-      pane2FileState.originalContent = updated.content;
-      monaco2LoadedFileKey = `${pane2FileState.wsId}:${pane2FileState.path}:${updated.etag}`;
-      if (isSameSplitMarkdownFile() && openFileState) {
-        openFileState.etag = updated.etag;
-        openFileState.originalContent = updated.content;
-        if (monacoReady && monacoEditor) {
-          monacoEditor.setValue(updated.content);
-          monacoLoadedFileKey = monaco2LoadedFileKey;
+      try {
+        const updated = await api(`/api/v1/workspaces/${pane2FileState.wsId}/file`, {
+          method: "PUT",
+          body: JSON.stringify({ path: pane2FileState.path, etag: pane2FileState.etag, content }),
+        });
+        pane2FileState.etag = updated.etag;
+        pane2FileState.originalContent = updated.content;
+        monaco2LoadedFileKey = `${pane2FileState.wsId}:${pane2FileState.path}:${updated.etag}`;
+        updatePane2DirtyIndicator();
+        if (isSameSplitFile() && openFileState) {
+          const pos = (monacoReady && monacoEditor) ? monacoEditor.getPosition() : null;
+          const top = (monacoReady && monacoEditor) ? monacoEditor.getScrollTop() : null;
+          openFileState.etag = updated.etag;
+          openFileState.originalContent = updated.content;
+          if (monacoReady && monacoEditor) {
+            monacoEditor.setValue(updated.content);
+            monacoLoadedFileKey = monaco2LoadedFileKey;
+            if (pos) monacoEditor.setPosition(pos);
+            if (top !== null) monacoEditor.setScrollTop(top);
+          }
+          applyOpenFileToEditor();
         }
-        applyOpenFileToEditor();
+      } catch (e) {
+        alert("Split pane save failed (possible concurrent edit): " + e.message);
       }
     }
 
     async function openEditorSplit(targetWsId = null, targetPath = null) {
       if (!openFileState && !targetPath) return;
+      const wasAlreadySplit = isEditorSplit;
       const wsId = targetWsId || openFileState.wsId;
       let filePath = targetPath;
       let autoMdSync = false;
@@ -3106,10 +3175,12 @@
       if (p2) p2.classList.remove("hidden");
       if (btnSplit) btnSplit.classList.add("active");
 
-      const termVisible = !document.getElementById("pane-terminal").classList.contains("hidden");
-      splitOrientation = termVisible ? "horizontal" : "vertical";
-      autoReflowedSplit = termVisible;
-      applySplitOrientation();
+      if (!wasAlreadySplit) {
+        const termVisible = !document.getElementById("pane-terminal").classList.contains("hidden");
+        splitOrientation = termVisible ? "horizontal" : "vertical";
+        autoReflowedSplit = termVisible;
+        applySplitOrientation();
+      }
 
       if (autoMdSync && openFileState) {
         openFileState.previewMode = false;
@@ -3117,16 +3188,18 @@
       }
 
       await loadFileIntoPane2(wsId, filePath, autoMdSync ? true : null);
+      if (!isEditorSplit) return;
       if (autoMdSync) {
         scrollSyncLocked = true;
         updateScrollSyncButton();
       }
-      setActiveEditorSubpane(2);
+      setActiveEditorSubpane(autoMdSync ? 1 : 2);
       if (monacoEditor) monacoEditor.layout();
       if (monacoEditor2) monacoEditor2.layout();
     }
 
     function closeEditorSplit() {
+      pane2LoadSeq++;
       isEditorSplit = false;
       pane2FileState = null;
       monaco2LoadedFileKey = null;
@@ -3146,7 +3219,9 @@
       if (menu) menu.classList.remove("open");
       const md2 = document.getElementById("md-preview-2");
       if (md2) { md2.style.display = "none"; md2.srcdoc = ""; }
+      if (monacoEditor2) monacoEditor2.setValue("");
       setActiveEditorSubpane(1);
+      updatePane2DirtyIndicator();
       updateScrollSyncButton();
       if (monacoEditor) monacoEditor.layout();
     }
@@ -3210,6 +3285,11 @@
         pendingExternalFile = null;
         const banner = document.getElementById("file-sync-banner");
         if (banner) banner.classList.remove("open");
+        if (isSameSplitFile() && pane2FileState) {
+          pane2FileState.etag = updated.etag;
+          pane2FileState.originalContent = updated.content;
+          applyPane2ToEditor();
+        }
         updateDirtyIndicator();
       } catch (e) {
         alert("Save failed (possible concurrent agent edit): " + e.message);
@@ -3319,12 +3399,35 @@
               }
               if (
                 msg.kind === "deleted"
+                && isEditorSplit
+                && pane2FileState
+                && msg.workspace_id === pane2FileState.wsId
+                && (msg.path === pane2FileState.path || pane2FileState.path.startsWith(msg.path + "/"))
+              ) {
+                closeEditorSplit();
+              }
+              if (
+                msg.kind === "deleted"
                 && openFileState
                 && msg.workspace_id === openFileState.wsId
                 && (msg.path === openFileState.path || openFileState.path.startsWith(msg.path + "/"))
               ) {
                 clearEditor();
                 return;
+              }
+              if (
+                msg.kind === "saved"
+                && isEditorSplit
+                && pane2FileState
+                && msg.workspace_id === pane2FileState.wsId
+                && msg.path === pane2FileState.path
+                && msg.etag !== pane2FileState.etag
+                && !isSameSplitFile()
+              ) {
+                const p2Dirty = monacoEditor2 && !pane2FileState.previewMode && monacoEditor2.getValue() !== pane2FileState.originalContent;
+                if (!p2Dirty) {
+                  loadFileIntoPane2(pane2FileState.wsId, pane2FileState.path, pane2FileState.previewMode);
+                }
               }
               if (
                 msg.kind === "saved"
@@ -3387,14 +3490,17 @@
       if (!tabIds || !tabIds.length) return;
       const ambient = isAmbientActive();
       const active = getActiveSession();
-      for (const id of tabIds) {
-        if (ambient) {
-          await api(`/api/v1/ambient/tabs/${id}`, { method: "DELETE" });
-        } else if (active) {
-          await api(`/api/v1/sessions/${active.id}/tabs/${id}`, { method: "DELETE" });
+      try {
+        for (const id of tabIds) {
+          if (ambient) {
+            await api(`/api/v1/ambient/tabs/${id}`, { method: "DELETE" }).catch(() => {});
+          } else if (active) {
+            await api(`/api/v1/sessions/${active.id}/tabs/${id}`, { method: "DELETE" }).catch(() => {});
+          }
         }
+      } finally {
+        await refreshState();
       }
-      await refreshState();
     }
 
     document.getElementById("tab-context-menu").addEventListener("click", async (ev) => {
@@ -3641,7 +3747,7 @@
     });
 
     // --- Panel Toggles & Desktop Resizers ---
-    const DEFAULT_FILES_WIDTH = 240;
+    const DEFAULT_FILES_WIDTH = 270;
     const DEFAULT_EDITOR_RATIO = 0.465;
 
     function syncPanelResizers() {
@@ -3665,8 +3771,8 @@
       }
       const savedRatio = parseFloat(localStorage.getItem("cockpit_editor_ratio") || "");
       if (!Number.isNaN(savedRatio) && savedRatio >= 0.2 && savedRatio <= 0.8) {
-        paneEditor.style.flex = `${savedRatio} 1 0`;
-        paneTerm.style.flex = `${1 - savedRatio} 1 0`;
+        paneEditor.style.flex = `${(savedRatio * 100).toFixed(2)} 1 0`;
+        paneTerm.style.flex = `${((1 - savedRatio) * 100).toFixed(2)} 1 0`;
       }
       syncPanelResizers();
     }
@@ -3692,7 +3798,7 @@
 
       if (rFiles) {
         rFiles.addEventListener("dblclick", () => {
-          paneFiles.style.width = `${DEFAULT_FILES_WIDTH}px`;
+          paneFiles.style.width = "";
           localStorage.removeItem("cockpit_files_width");
           scheduleReflow();
         });
@@ -3739,8 +3845,8 @@
           document.body.classList.add("resizing-col");
           const onMove = (e) => {
             const ratio = Math.max(0.2, Math.min(0.8, (startEdW + (e.clientX - startX)) / totalW));
-            paneEditor.style.flex = `${ratio.toFixed(4)} 1 0`;
-            paneTerm.style.flex = `${(1 - ratio).toFixed(4)} 1 0`;
+            paneEditor.style.flex = `${(ratio * 100).toFixed(2)} 1 0`;
+            paneTerm.style.flex = `${((1 - ratio) * 100).toFixed(2)} 1 0`;
             localStorage.setItem("cockpit_editor_ratio", ratio.toFixed(4));
             scheduleReflow();
           };
@@ -3779,8 +3885,8 @@
           const onMove = (e) => {
             const delta = (horiz ? e.clientY : e.clientX) - startPos;
             const ratio = Math.max(0.2, Math.min(0.8, (startSize + delta) / total));
-            p1.style.flex = `${ratio.toFixed(4)} 1 0`;
-            p2.style.flex = `${(1 - ratio).toFixed(4)} 1 0`;
+            p1.style.flex = `${(ratio * 100).toFixed(2)} 1 0`;
+            p2.style.flex = `${((1 - ratio) * 100).toFixed(2)} 1 0`;
             if (monacoEditor) monacoEditor.layout();
             if (monacoEditor2) monacoEditor2.layout();
           };
@@ -5029,17 +5135,17 @@
     }
 
     async function pasteIntoTerminal() {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      if (!term || !navigator.clipboard || !navigator.clipboard.readText) return;
       try {
         const txt = await navigator.clipboard.readText();
-        if (txt) ws.send(txt);
+        if (txt) term.paste(txt);
       } catch (_) {}
     }
 
     const KEYBINDING_DEFS = [
       { id: "shortcuts.toggle", label: "Toggle Cockpit Shortcuts (ON/OFF)", scope: "always", defaultChord: "Alt+Shift+K", run: () => toggleShortcutsEnabled() },
-      { id: "shortcuts.open", label: "Open Keyboard Shortcuts", scope: "global", defaultChord: "Ctrl+Shift+K", run: () => openShortcutsModal() },
-      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit) savePane2File(); else saveCurrentFile(); } },
+      { id: "shortcuts.open", label: "Open Keyboard Shortcuts", scope: "global", defaultChord: "Ctrl+Alt+K", run: () => openShortcutsModal() },
+      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState && !pane2FileState.previewMode) savePane2File(); else saveCurrentFile(); } },
       { id: "editor.split", label: "Toggle Split Editor", scope: "global", defaultChord: "Ctrl+\\", run: () => toggleEditorSplit() },
       { id: "editor.togglePreview", label: "Toggle Markdown Preview", scope: "global", defaultChord: "Ctrl+Shift+M", run: () => { if (activeEditorSubpane === 2 && isEditorSplit) togglePane2MarkdownPreview(); else toggleMarkdownPreview(); } },
       { id: "editor.toggleScrollSync", label: "Toggle Markdown Scroll Sync", scope: "global", defaultChord: "Alt+Shift+S", run: () => toggleScrollSyncLock() },
@@ -5085,13 +5191,17 @@
 
     function normalizeKeyEventToChord(ev) {
       const k = ev.key;
-      if (!k || k === "Control" || k === "Shift" || k === "Alt" || k === "Meta") return null;
+      if (!k || k === "Control" || k === "Shift" || k === "Alt" || k === "Meta" || k === "AltGraph" || k === "Dead" || k === "Process" || k === "Unidentified") return null;
       const parts = [];
       if (ev.ctrlKey) parts.push("Ctrl");
       if (ev.altKey) parts.push("Alt");
       if (ev.shiftKey) parts.push("Shift");
       if (ev.metaKey) parts.push("Meta");
       let keyName = k;
+      if (ev.altKey && ev.code) {
+        if (/^Key[A-Z]$/.test(ev.code)) keyName = ev.code.slice(3);
+        else if (/^Digit[0-9]$/.test(ev.code)) keyName = ev.code.slice(5);
+      }
       if (keyName === " ") keyName = "Space";
       else if (keyName.length === 1) keyName = keyName.toUpperCase();
       else if (keyName.startsWith("Arrow")) keyName = keyName.slice(5);
@@ -5267,6 +5377,8 @@
         }
         const chord = normalizeKeyEventToChord(ev);
         if (!chord) return;
+        // Require at least one modifier (Ctrl, Alt, or Meta) so bare keys never hijack typing
+        if (!ev.ctrlKey && !ev.altKey && !ev.metaKey) return;
         ev.preventDefault();
         ev.stopPropagation();
         shortcutsConfig.overrides[recordingShortcutId] = chord;
@@ -5292,15 +5404,19 @@
       // 3. When shortcuts are OFF, leave 100% of shortcuts to the browser
       if (!shortcutsConfig.enabled) return;
 
-      // 4. Do not hijack plain text input typing (unless Ctrl/Alt/Meta modifier is held)
-      if (isFocusInsideTextInput() && !ev.ctrlKey && !ev.altKey && !ev.metaKey) return;
+      // 4. Never fire background shortcuts while any modal is open or a text input has focus
+      if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput()) return;
 
       const inTerm = isFocusInsideTerminal();
       for (const def of KEYBINDING_DEFS) {
         if (def.id === "shortcuts.toggle") continue;
         const bound = getChordForCommand(def.id);
         if (!bound || bound !== chord) continue;
-        if (def.scope === "terminal" && !inTerm) continue;
+        // When terminal has focus, only fire terminal-scoped bindings (never hijack Ctrl+B tmux prefix, Ctrl+J, Ctrl+\, etc.)
+        if (inTerm && def.scope !== "terminal") continue;
+        if (!inTerm && def.scope === "terminal") continue;
+        // On non-HTTPS LAN where Clipboard API is unavailable, let native browser paste handle Ctrl+Shift+V
+        if (def.id === "term.paste" && (!navigator.clipboard || !navigator.clipboard.readText)) return;
         ev.preventDefault();
         ev.stopPropagation();
         def.run();

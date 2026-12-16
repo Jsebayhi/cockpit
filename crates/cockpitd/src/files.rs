@@ -121,6 +121,7 @@ pub fn list_directory(
     }
 
     let mut entries = Vec::new();
+    let mut inspected_repos: usize = 0;
     for entry_res in fs::read_dir(&target_dir)? {
         let entry = entry_res?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -138,8 +139,10 @@ pub fn list_directory(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| name.clone());
 
-        let is_git_repo = is_dir && crate::git::has_git_marker(&entry_path);
-        let summary = if is_git_repo {
+        let is_git_repo =
+            is_dir && crate::git::has_contained_git_marker(&entry_path, &canonical_root);
+        let summary = if is_git_repo && inspected_repos < crate::git::MAX_REPO_SUMMARIES_PER_DIR {
+            inspected_repos = inspected_repos.saturating_add(1);
             crate::git::inspect_repo_summary(&entry_path)
         } else {
             None
@@ -567,9 +570,13 @@ pub fn list_directory_multi(
     if trimmed.is_empty() {
         return Ok(named
             .into_iter()
-            .map(|(slug, root_path)| {
-                let is_git_repo = crate::git::has_git_marker(&root_path);
-                let summary = if is_git_repo {
+            .enumerate()
+            .map(|(idx, (slug, root_path))| {
+                let canonical_root = fs::canonicalize(&root_path).ok();
+                let is_git_repo = canonical_root
+                    .as_deref()
+                    .is_some_and(|cr| crate::git::has_contained_git_marker(cr, cr));
+                let summary = if is_git_repo && idx < crate::git::MAX_REPO_SUMMARIES_PER_DIR {
                     crate::git::inspect_repo_summary(&root_path)
                 } else {
                     None

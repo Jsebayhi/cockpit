@@ -1753,7 +1753,9 @@ pub async fn get_workspace_tree(
 
     let roots = workspace_roots(&app, raw_ws_id)?;
     let rel = query.path.unwrap_or_default();
-    let entries = list_directory_multi(&roots, &rel)?;
+    let entries = tokio::task::spawn_blocking(move || list_directory_multi(&roots, &rel))
+        .await
+        .map_err(|_| ApiError::internal("directory listing task failed"))??;
     Ok(Json(entries))
 }
 

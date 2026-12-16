@@ -641,6 +641,8 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
     sandbox_attr = iframe.get_attribute("sandbox") or ""
     assert sandbox_attr == "allow-same-origin"
     assert "allow-scripts" not in sandbox_attr
+    srcdoc = iframe.get_attribute("srcdoc") or ""
+    assert "Content-Security-Policy" in srcdoc and "default-src 'none'" in srcdoc
     assert pg.evaluate("Boolean(window.__xss_pwned)") is False
     ctx.close()
 
@@ -828,11 +830,18 @@ def test_desktop_layout_resizers_split_markdown_sync_and_tab_actions(browser: Br
     assert files_box_reloaded is not None
     assert abs(files_box_reloaded["width"] - files_box_after["width"]) < 5
 
-    # Double-click resets Files panel to default 240px
+    # Regression: hiding Terminal after dragging Editor/Terminal resizer MUST NOT collapse Editor (< 1 flex-grow)
+    pg.locator("#tog-terminal").click()
+    ed_box_solo = pg.locator("#pane-editor").bounding_box()
+    assert ed_box_solo is not None
+    assert ed_box_solo["width"] > 900
+    pg.locator("#tog-terminal").click()
+
+    # Double-click resets Files panel to default 270px
     pg.locator("#resizer-files-editor").dblclick()
     files_box_reset = pg.locator("#pane-files").bounding_box()
     assert files_box_reset is not None
-    assert abs(files_box_reset["width"] - 240) < 5
+    assert abs(files_box_reset["width"] - 270) < 5
 
     # 3. Split Editor + Synchronized Markdown Raw <-> Preview Lock
     pg.locator("#tab-btn-files").click()
@@ -872,6 +881,14 @@ def test_desktop_layout_resizers_split_markdown_sync_and_tab_actions(browser: Br
         timeout=4000,
     )
 
+    # Regression (Pass 2 CRITICAL-1): Ctrl+S while Pane 2 is in Markdown Preview MUST NOT truncate the file
+    pg.locator("#pane2-file-btn").click()
+    pg.keyboard.press("Control+s")
+    pg.wait_for_timeout(200)
+    saved_check = pg.request.get(f"{live_daemon}/api/v1/workspaces/{ws_id}/file?path=long-sync.md")
+    assert saved_check.status == 200
+    assert "Section 69" in saved_check.json()["content"]
+
     # Toggle split orientation and close split
     orient_before = pg.evaluate("window.__cockpitDebug.getSplitState().splitOrientation")
     pg.locator("#btn-split-orient").click()
@@ -903,9 +920,15 @@ def test_keyboard_shortcuts_toggle_override_and_customization(browser: Browser, 
     pg = ctx.new_page()
     pg.goto(live_daemon, wait_until="networkidle")
 
-    # 1. Enabled by default -> Ctrl+B toggles Files panel
+    # 1. Enabled by default -> Ctrl+B MUST NOT hijack terminal when terminal has focus (tmux prefix),
+    #    and DOES toggle Files panel once focus is outside the terminal.
     expect(pg.locator("#btn-shortcuts-toggle")).to_contain_text("Keys: ON")
     expect(pg.locator("#pane-files")).to_be_visible()
+    pg.locator("#xterm-container").click()
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).to_be_visible()
+
+    pg.locator("#pane-editor").click()
     pg.keyboard.press("Control+b")
     expect(pg.locator("#pane-files")).not_to_be_visible()
     pg.keyboard.press("Control+b")
@@ -917,15 +940,23 @@ def test_keyboard_shortcuts_toggle_override_and_customization(browser: Browser, 
     pg.keyboard.press("Control+b")
     expect(pg.locator("#pane-files")).to_be_visible()
 
+    # 2b. Regression: text inputs & open modals MUST NOT fire background shortcuts
+    pg.locator("#file-filter").click()
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).to_be_visible()
+    pg.locator("body").click(position={"x": 5, "y": 5})
+
     # 3. Alt+Shift+K re-enables Cockpit shortcuts even while OFF
     pg.keyboard.press("Alt+Shift+K")
     expect(pg.locator("#btn-shortcuts-toggle")).to_contain_text("Keys: ON")
 
-    # 4. Customize panel.files shortcut via Shortcuts Modal -> rebind to Alt+Shift+F
+    # 4. Customize panel.files shortcut via Shortcuts Modal -> bare key 'a' rejected, Alt+Shift+F accepted
     pg.locator("#btn-shortcuts-modal").click()
     expect(pg.locator("#shortcuts-modal")).to_be_visible()
     rec_btn = pg.locator('#shortcuts-list button[data-record-id="panel.files"]')
     rec_btn.click()
+    expect(rec_btn).to_have_text("Press keys…")
+    pg.keyboard.press("a")
     expect(rec_btn).to_have_text("Press keys…")
     pg.keyboard.press("Alt+Shift+F")
     expect(rec_btn).to_have_text("Alt+Shift+F")
@@ -942,6 +973,7 @@ def test_keyboard_shortcuts_toggle_override_and_customization(browser: Browser, 
 
     # Custom shortcut persists across reload, and Reset All Defaults restores Ctrl+B
     pg.reload(wait_until="networkidle")
+    pg.locator("#pane-editor").click()
     pg.keyboard.press("Alt+Shift+F")
     expect(pg.locator("#pane-files")).not_to_be_visible()
     pg.keyboard.press("Alt+Shift+F")
@@ -993,6 +1025,12 @@ def test_file_tree_nested_git_repos_gitignore_and_terminal_file_links(browser: B
     expect(tracked_row).to_be_visible()
     assert ignored_row.get_attribute("data-git-ignored") == "1"
     assert tracked_row.get_attribute("data-git-ignored") is None
+
+    # False-positive terminal token (e.g. application/json) MUST NOT create an orphaned tab
+    tabs_before = pg.locator("#tab-bar .tab").count()
+    bogus = pg.evaluate("window.__cockpitDebug.openTerminalFileLink('application/json')")
+    assert bogus is False
+    assert pg.locator("#tab-bar .tab").count() == tabs_before
 
     # Terminal workspace file:line link opens tracked.txt in Monaco and jumps to line 3
     opened = pg.evaluate("window.__cockpitDebug.openTerminalFileLink('tracked.txt:3')")
