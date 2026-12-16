@@ -130,7 +130,7 @@
     .sidebar-tabs { display: flex; gap: 4px; }
     .sidebar-tab-btn {
       background: transparent; border: 1px solid transparent; color: var(--muted);
-      padding: 4px 8px; border-radius: 5px; font-size: 12px; font-weight: 600; cursor: pointer;
+      padding: 4px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
     }
     .sidebar-tab-btn.active { background: var(--surface-2); color: var(--text); border-color: var(--border); }
     .sidebar-view { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -194,8 +194,9 @@
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--text);
     }
+    .quick-open-item > span:first-child { flex-shrink: 0; max-width: 55%; }
     .quick-open-item:hover, .quick-open-item.selected { background: #1f6feb2b; color: #79c0ff; }
-    .quick-open-path { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .quick-open-path { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; text-align: right; }
     .fs-inline-bar {
       display: none; flex-direction: column; gap: 6px; padding: 8px;
       border-bottom: 1px solid var(--border); background: var(--surface-2); flex-shrink: 0;
@@ -267,7 +268,7 @@
     .tab.active { background: var(--bg); color: var(--text); border-color: var(--accent); }
     .tab-close { opacity: 0.65; font-size: 13px; padding: 0 2px; }
     .tab-close:hover { opacity: 1; color: var(--red); }
-    .editor-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+    .editor-actions { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
     .ctx-badge {
       font-size: 11px; color: var(--muted); background: var(--surface-2);
       border: 1px solid var(--border); border-radius: 99px; padding: 2px 8px; white-space: nowrap;
@@ -4362,7 +4363,7 @@
       const sendBtn = document.getElementById("btn-send-path-term");
       if (sendBtn) sendBtn.style.display = "inline-block";
       const canTogglePreview = Boolean(openFileState.isMarkdown || openFileState.isSvg || openFileState.isSketch);
-      document.getElementById("btn-md-preview").style.display = canTogglePreview ? "inline-block" : "none";
+      document.getElementById("btn-md-preview").style.display = (canTogglePreview && !isEditorSplit) ? "inline-block" : "none";
       document.getElementById("btn-save-file").style.display = (openFileState.isBinary || (openFileState.mediaKind && !openFileState.isSvg) || (openFileState.isSketch && openFileState.previewMode)) ? "none" : "inline-block";
       const p1Title = document.getElementById("pane1-title");
       if (p1Title) p1Title.textContent = openFileState.path.split("/").pop() || openFileState.path;
@@ -7220,6 +7221,17 @@
       getSketchElementsCount: () => activeSketchCtx ? activeSketchCtx.state.elements.length : 0,
       getAppState: () => appState,
     };
+
+    function updateMonacoMinimapForWidth() {
+      if (!monacoReady || !monacoEditor) return;
+      const paneEd = document.getElementById("pane-editor");
+      const w = paneEd ? paneEd.getBoundingClientRect().width : 0;
+      monacoEditor.updateOptions({ minimap: { enabled: !isMobileViewport() && w >= 680 } });
+    }
+    if (typeof ResizeObserver !== "undefined") {
+      const paneEdObs = document.getElementById("pane-editor");
+      if (paneEdObs) new ResizeObserver(() => updateMonacoMinimapForWidth()).observe(paneEdObs);
+    }
 
     initDesktopPanelResizers();
     updateShortcutsPillUi();

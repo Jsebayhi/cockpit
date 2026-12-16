@@ -17,11 +17,16 @@ const MAX_INDEX_FILES: usize = 5000;
 const MAX_INDEX_DIRS: usize = 5000;
 const INDEX_SKIP_DIRS: &[&str] = &[
     ".git",
+    ".docker-cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
     "node_modules",
     "target",
     ".cargo-cache",
     ".venv",
     "__pycache__",
+    "dist",
 ];
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const HIDDEN_DIRS: &[&str] = &[".git"];
