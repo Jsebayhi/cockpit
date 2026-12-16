@@ -14,9 +14,9 @@ When you delegate coding to CLI agents (`claude`, `codex`, `gemini`, `aider`, cu
 
 - **What Cockpit deliberately does *not* try to be:** No LSP/IntelliSense, no built-in debugger, no extension marketplace, and no heavy Git staging/commit GUI. When you are hand-refactoring 50 files, VS Code or Neovim is still the right tool.
 - **What Cockpit gives you instead:**
-  - **Per-Session File Context:** Each `tmux` session remembers its own open files and tabs. Switch between 4 parallel agent sessions and your editor tabs switch with you—or toggle **Ambient Mode** to browse freely without changing any session's tabs.
+  - **Per-Session File Context:** Each `tmux` session remembers its own open files and tabs. Switch between 4 parallel agent sessions and your editor tabs switch with you—or switch to **Global** scope in the header to browse freely without changing any session's tabs.
   - **Safe Concurrent Editing Alongside Agents:** Every save uses `blake3` ETags and atomic file swaps, paired with live SSE cross-device sync. If an agent modifies a file on disk while you're viewing it, your editor refreshes in place—or shows a non-destructive Reload/Keep banner if you have unsaved edits.
-  - **Built for Architects:** Includes a zero-dependency **Architect Sketchpad** (Box, Tube/Cylinder, Oval, Arrow, Text, and graphics-tablet pen-pressure freehand drawing) that saves both editable `.sketch.json` and a crisp `.png` sidecar, plus a 1-click **`📤 To Term`** button (`Alt+Shift+T`) to paste any file path (or `path:L1-L2` selection) straight into your active `tmux` prompt.
+  - **Communicate Visually with Your Agents:** When a quick sketch or diagram explains an idea faster than paragraphs of text, open the built-in zero-dependency **Sketchpad** (boxes, tubes/cylinders, ovals, arrows, text, and graphics-tablet pen-pressure freehand drawing) to save both an editable `.sketch.json` and a crisp `.png` sidecar—then press `Alt+Shift+T` (or `⋯ → Send Path to Term`) to drop the image or any `file:L1-L2` reference straight into your active `tmux` prompt.
   - **Nested `.git` Repo & `.gitignore` Awareness:** Marks nested `.git` repositories with a blue repo icon and branch/dirty pill, and dims `.gitignore`d files without cluttering the sidebar.
   - **Multi-Device Access (Not Screen Mirroring):** Open Cockpit on your desk computer, another machine on your home Wi-Fi, and your phone at the same time—each browser keeps its own independent active session and open files.
 
@@ -51,10 +51,10 @@ When you delegate coding to CLI agents (`claude`, `codex`, `gemini`, `aider`, cu
 
 ## Visual Tour
 
-### Native Architect Sketchpad & Image Annotator
-Sketch boxes, tubes (databases/queues), ovals, arrows, or freehand notes with a graphics tablet, save as `.png` + `.sketch.json`, and drop the path straight into your agent session. Also works as an **`✏️ Annotate`** overlay on any `.png`/`.jpg` screenshot.
+### Built-In Sketchpad & Image Annotator
+When words aren't the fastest way to explain an idea to an agent, sketch boxes, tubes (databases/queues), ovals, arrows, or freehand notes with a graphics tablet, save as `.png` + `.sketch.json`, and drop the path straight into your session. Also works as an **`✏️ Annotate`** overlay on any `.png`/`.jpg` screenshot.
 
-![Cockpit Architect Sketchpad](docs/assets/sketchpad.png)
+![Cockpit Sketchpad](docs/assets/sketchpad.png)
 
 ### Content-First Mobile PWA (`<= 768px`)
 Installable as a PWA on your phone with a 4-tab bottom dock, raw tmux key bar (`Esc`, `Tab`, `^C`, arrows, sticky `Ctrl`), optional prompt composer, 60fps scrollback reader, and resilient wake-up reconnect.

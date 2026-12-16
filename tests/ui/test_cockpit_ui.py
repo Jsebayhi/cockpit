@@ -417,7 +417,7 @@ def test_named_persistent_and_shared_navigation_contexts_and_ambient_mode(page: 
     for s in state["sessions"]:
         page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
     page.reload(wait_until="networkidle")
-    expect(page.locator("#nav-ctx-badge")).to_contain_text("Ambient")
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Global")
 
     # Open notes.md in Ambient mode and verify persistence across full page reload
     page.locator('#file-tree .tree-node[data-path="notes.md"]').click()
@@ -437,14 +437,16 @@ def test_named_persistent_and_shared_navigation_contexts_and_ambient_mode(page: 
     page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
 
-    # 3. Toggle into Persistent Ambient Mode while Session A is active -> sees notes.md
-    page.locator("#btn-toggle-ambient").click()
-    expect(page.locator("#nav-ctx-badge")).to_contain_text("Ambient")
+    # 3. Switch into Global scope via unified header dropdown while Session A is active -> sees notes.md
+    page.locator("#nav-ctx-badge").click()
+    page.locator('#nav-ctx-dropdown [data-ctx-mode="ambient"]').click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Global")
     expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_count(0)
 
-    # Toggle back to Session A context -> sees file_a.txt again
-    page.locator("#btn-toggle-ambient").click()
+    # Switch back to Session A scope via unified header dropdown -> sees file_a.txt again
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="ctx-alpha").click()
     expect(page.locator("#nav-ctx-badge")).to_contain_text("ctx-alpha")
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
 
@@ -660,7 +662,7 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
     )
     pg.locator('#file-tree .tree-node[data-path="xss-test.md"]').click()
     # Markdown opens in Preview mode by default
-    expect(pg.locator("#btn-md-preview")).to_have_text("Source")
+    expect(pg.locator("#btn-md-preview")).to_have_attribute("aria-label", "Source")
 
     iframe = pg.locator("#md-preview")
     expect(iframe).to_be_visible()
@@ -1122,7 +1124,7 @@ def test_image_svg_and_pdf_viewer_with_zoom_and_split(browser: Browser, live_dae
     expect(pg.locator("#media-viewer img")).to_be_visible()
     pg.wait_for_function("() => document.querySelector('#media-viewer img')?.naturalWidth === 40", timeout=4000)
     assert pg.evaluate("Boolean(window.__svg_xss)") is False
-    expect(pg.locator("#btn-md-preview")).to_have_text("Source")
+    expect(pg.locator("#btn-md-preview")).to_have_attribute("aria-label", "Source")
     pg.locator("#btn-md-preview").click()
     expect(pg.locator("#monaco-host")).to_be_visible()
     expect(pg.locator("#media-viewer")).not_to_be_visible()
@@ -1157,13 +1159,14 @@ def test_architect_sketchpad_and_send_path_to_terminal(browser: Browser, live_da
     state = pg.evaluate("window.__cockpitDebug.getAppState()")
     ws_root = Path(state["workspaces"][0]["root_path"])
 
-    # 1. Universal Send Path to Terminal button appears for regular files (with line range when selected)
+    # 1. Universal Send Path to Terminal action inside unified ⋯ overflow menu
     pg.locator("#tab-btn-files").click()
     pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(pg.locator('#tab-bar .tab.active[data-path="file_a.txt"]')).to_be_visible()
     pg.wait_for_function("() => window.__cockpitDebug.getActiveFileTerminalRef() === 'file_a.txt'", timeout=4000)
-    expect(pg.locator("#btn-send-path-term")).to_be_visible()
-    pg.locator("#btn-send-path-term").click()
+    pg.locator("#btn-tab-more").click()
+    expect(pg.locator('#tab-context-menu [data-tab-act="send-term"]')).to_be_visible()
+    pg.locator('#tab-context-menu [data-tab-act="send-term"]').click()
 
     # 2. Create a new Architecture Sketch via +🎨 button
     pg.locator("#btn-new-sketch").click()
