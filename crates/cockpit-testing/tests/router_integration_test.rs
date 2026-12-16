@@ -1274,3 +1274,164 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn raw_media_endpoint_serves_images_and_pdfs_with_strict_security_headers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let ws_root = dir.0.join("ws");
+    fs::create_dir_all(&ws_root)?;
+
+    // Minimal valid 1x1 PNG, SVG, PDF, and disallowed HTML
+    let png_bytes: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    fs::write(ws_root.join("shot.png"), png_bytes)?;
+    fs::write(
+        ws_root.join("icon.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#,
+    )?;
+    fs::write(ws_root.join("doc.pdf"), b"%PDF-1.4\n%%EOF\n")?;
+    fs::write(
+        ws_root.join("evil.html"),
+        "<html><script>alert(1)</script></html>",
+    )?;
+
+    let app = make_app(&dir, AuthConfig::default());
+    let router = build_router(app).layer(Extension(IngressChannel::Loopback));
+    let (st, ws_val) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(serde_json::json!({ "name": "media-ws", "root_path": ws_root.to_string_lossy() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ws_id = ws_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ws id")?;
+
+    // 1. PNG returns 200 image/png + nosniff + ETag, and 304 on If-None-Match
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=shot.png"))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp = router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing etag")?
+        .to_owned();
+
+    let req304 = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=shot.png"))
+        .header("Host", "127.0.0.1:7000")
+        .header("If-None-Match", &etag)
+        .body(Body::empty())?;
+    let resp304 = router.clone().oneshot(req304).await?;
+    assert_eq!(resp304.status(), StatusCode::NOT_MODIFIED);
+
+    // 1b. HEAD returns zero-allocation metadata + Content-Length + 304 on If-None-Match
+    let req_head = Request::builder()
+        .method(Method::HEAD)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=shot.png"))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_head = router.clone().oneshot(req_head).await?;
+    assert_eq!(resp_head.status(), StatusCode::OK);
+    assert_eq!(
+        resp_head
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some("33")
+    );
+    let req_head304 = Request::builder()
+        .method(Method::HEAD)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=shot.png"))
+        .header("Host", "127.0.0.1:7000")
+        .header("If-None-Match", &etag)
+        .body(Body::empty())?;
+    let resp_head304 = router.clone().oneshot(req_head304).await?;
+    assert_eq!(resp_head304.status(), StatusCode::NOT_MODIFIED);
+
+    // 2. SVG returns image/svg+xml with sandboxed CSP
+    let req_svg = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=icon.svg"))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_svg = router.clone().oneshot(req_svg).await?;
+    assert_eq!(resp_svg.status(), StatusCode::OK);
+    assert_eq!(
+        resp_svg
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+    let svg_csp = resp_svg
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(svg_csp.contains("sandbox"));
+
+    // 3. PDF returns application/pdf + inline disposition
+    let req_pdf = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/v1/workspaces/{ws_id}/file/raw?path=doc.pdf"))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_pdf = router.clone().oneshot(req_pdf).await?;
+    assert_eq!(resp_pdf.status(), StatusCode::OK);
+    assert_eq!(
+        resp_pdf
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+
+    // 4. Disallowed HTML returns 415 Unsupported Media Type; path traversal returns 403
+    let req_html = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=evil.html"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_html = router.clone().oneshot(req_html).await?;
+    assert_eq!(resp_html.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    let req_trav = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=../outside.png"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_trav = router.clone().oneshot(req_trav).await?;
+    assert_eq!(resp_trav.status(), StatusCode::FORBIDDEN);
+
+    Ok(())
+}

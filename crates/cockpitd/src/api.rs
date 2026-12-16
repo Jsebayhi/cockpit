@@ -23,8 +23,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::files::{
-    create_directory_multi, create_file_multi, delete_path_multi, list_directory_multi,
-    read_file_view_multi, rename_path_multi, write_file_atomic_multi, FileApiError,
+    create_directory_multi, create_file_multi, delete_path_multi, head_raw_media_multi,
+    list_directory_multi, read_file_view_multi, read_raw_media_multi, rename_path_multi,
+    write_file_atomic_multi, FileApiError,
 };
 use crate::state::{AppState, IngressChannel};
 
@@ -72,6 +73,7 @@ impl From<FileApiError> for ApiError {
             FileApiError::InvalidPath(_) => StatusCode::BAD_REQUEST,
             FileApiError::AlreadyExists(_) => StatusCode::CONFLICT,
             FileApiError::FileTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+            FileApiError::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             FileApiError::Conflict { .. } => StatusCode::CONFLICT,
             FileApiError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -1819,6 +1821,128 @@ pub async fn get_workspace_file(
         resp.headers_mut()
             .insert(axum::http::header::ETAG, etag_val);
     }
+    Ok(resp)
+}
+
+fn apply_raw_media_headers(hdrs: &mut HeaderMap, mime: &'static str, etag: &str, size_bytes: u64) {
+    let (csp, xfo) = match mime {
+        "image/svg+xml" => (
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox",
+            "DENY",
+        ),
+        "application/pdf" => (
+            "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+            "SAMEORIGIN",
+        ),
+        _ => ("default-src 'none'; frame-ancestors 'none'", "DENY"),
+    };
+    hdrs.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(mime),
+    );
+    hdrs.insert(
+        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    hdrs.insert(
+        axum::http::header::X_FRAME_OPTIONS,
+        axum::http::HeaderValue::from_static(xfo),
+    );
+    hdrs.insert(
+        axum::http::header::CONTENT_DISPOSITION,
+        axum::http::HeaderValue::from_static("inline"),
+    );
+    hdrs.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-cache"),
+    );
+    hdrs.insert(
+        axum::http::header::HeaderName::from_static("cross-origin-resource-policy"),
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
+    hdrs.insert(
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(csp),
+    );
+    if let Ok(len_val) = axum::http::HeaderValue::from_str(&size_bytes.to_string()) {
+        hdrs.insert(axum::http::header::CONTENT_LENGTH, len_val);
+    }
+    if let Ok(etag_val) = axum::http::HeaderValue::from_str(&format!("\"{etag}\"")) {
+        hdrs.insert(axum::http::header::ETAG, etag_val);
+    }
+}
+
+fn raw_not_modified_response(etag: &str) -> Response {
+    let mut resp = StatusCode::NOT_MODIFIED.into_response();
+    let hdrs = resp.headers_mut();
+    hdrs.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-cache"),
+    );
+    if let Ok(etag_val) = axum::http::HeaderValue::from_str(&format!("\"{etag}\"")) {
+        hdrs.insert(axum::http::header::ETAG, etag_val);
+    }
+    resp
+}
+
+pub async fn head_workspace_file_raw(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Query(query): Query<PathQuery>,
+) -> Result<Response, ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let rel = query
+        .path
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
+    let meta = tokio::task::spawn_blocking(move || head_raw_media_multi(&roots, &rel))
+        .await
+        .map_err(|_| ApiError::internal("media stat task failed"))??;
+
+    if let Some(inm) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim().trim_matches('"') == meta.etag {
+            return Ok(raw_not_modified_response(&meta.etag));
+        }
+    }
+
+    let mut resp = StatusCode::OK.into_response();
+    apply_raw_media_headers(resp.headers_mut(), meta.mime, &meta.etag, meta.size_bytes);
+    Ok(resp)
+}
+
+pub async fn get_workspace_file_raw(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Query(query): Query<PathQuery>,
+) -> Result<Response, ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let rel = query
+        .path
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
+    let media = tokio::task::spawn_blocking(move || read_raw_media_multi(&roots, &rel))
+        .await
+        .map_err(|_| ApiError::internal("media read task failed"))??;
+
+    if let Some(inm) = headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if inm.trim().trim_matches('"') == media.etag {
+            return Ok(raw_not_modified_response(&media.etag));
+        }
+    }
+
+    let mut resp = media.bytes.into_response();
+    apply_raw_media_headers(
+        resp.headers_mut(),
+        media.mime,
+        &media.etag,
+        media.size_bytes,
+    );
     Ok(resp)
 }
 

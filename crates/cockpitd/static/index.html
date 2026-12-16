@@ -273,6 +273,43 @@
     #md-preview, #md-preview-2 {
       flex: 1; min-height: 0; width: 100%; border: none; background: var(--bg); display: none;
     }
+    .media-viewer {
+      flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
+    }
+    .media-toolbar {
+      height: 32px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11.5px; color: var(--muted); flex-shrink: 0; overflow-x: auto;
+    }
+    .media-toolbar-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .media-stage {
+      flex: 1; min-height: 0; overflow: auto; display: flex;
+      padding: 16px; position: relative; touch-action: pan-x pan-y pinch-zoom;
+    }
+    .media-stage.bg-dark { background: #0d1117; }
+    .media-stage.bg-light { background: #f3f4f6; }
+    .media-stage.bg-checker {
+      background-color: #161b22;
+      background-image:
+        linear-gradient(45deg, #21262d 25%, transparent 25%),
+        linear-gradient(-45deg, #21262d 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #21262d 75%),
+        linear-gradient(-45deg, transparent 75%, #21262d 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    }
+    .media-stage img {
+      display: block; margin: auto; box-shadow: 0 4px 20px #0006; border-radius: 2px;
+    }
+    .media-stage:not(.fit-mode) img {
+      flex-shrink: 0;
+    }
+    .media-stage.fit-mode img {
+      max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain;
+    }
+    .pdf-frame {
+      flex: 1; min-height: 0; width: 100%; height: 100%; border: none; background: #1c2128;
+    }
     .editor-empty {
       flex: 1; display: flex; align-items: center; justify-content: center;
       color: var(--muted); font-size: 13px; padding: 24px; text-align: center;
@@ -685,6 +722,8 @@
       .mob-icon-btn.primary { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
       .sidebar, .editor-pane, .terminal-pane { width: 100% !important; flex: 1 !important; border-right: none; display: none; }
       .pane-resizer, .split-resizer, #btn-split-editor, #editor-pane-2, #btn-tab-more { display: none !important; }
+      .media-toolbar { height: 40px; padding: 0 8px; }
+      .media-toolbar .xs-btn { min-height: 30px; padding: 4px 9px; font-size: 12px; display: inline-flex; align-items: center; }
       .pane.mobile-active { display: flex; }
 
       /* Files pane mobile ergonomics */
@@ -934,6 +973,7 @@
             </div>
             <div id="monaco-host" style="display:none"></div>
             <iframe id="md-preview" sandbox="allow-same-origin" title="Markdown Preview"></iframe>
+            <div id="media-viewer" class="media-viewer" style="display:none"></div>
           </div>
           <div id="resizer-editor-split" class="split-resizer" title="Drag to resize split panes (double-click to reset)"></div>
           <div id="editor-pane-2" class="editor-subpane hidden" onmousedown="setActiveEditorSubpane(2)">
@@ -952,6 +992,7 @@
             </div>
             <div id="monaco-host-2" style="display:none"></div>
             <iframe id="md-preview-2" sandbox="allow-same-origin" title="Markdown Preview Split"></iframe>
+            <div id="media-viewer-2" class="media-viewer" style="display:none"></div>
           </div>
         </div>
       </section>
@@ -1441,7 +1482,10 @@
       const title = rel.split("/").pop() || rel;
       try {
         // Verify file exists inside workspace before creating a tab (prevents orphaned tabs on false positives like application/json)
-        const probe = await fetch(`/api/v1/workspaces/${wsObj.id}/file?path=${encodeURIComponent(rel)}`, { cache: "no-store" });
+        const probeUrl = isMediaPath(rel)
+          ? `/api/v1/workspaces/${wsObj.id}/file/raw?path=${encodeURIComponent(rel)}`
+          : `/api/v1/workspaces/${wsObj.id}/file?path=${encodeURIComponent(rel)}`;
+        const probe = await fetch(probeUrl, { method: isMediaPath(rel) ? "HEAD" : "GET", cache: "no-store" });
         if (!probe.ok) return false;
         await openFileInSession(wsObj.id, rel, title);
         if (lineNum > 0 && monacoReady && monacoEditor) {
@@ -1456,7 +1500,7 @@
     }
 
     if (typeof term.registerLinkProvider === "function") {
-      const FILE_LINK_RE = /(?<![A-Za-z0-9_:/.-])(?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+(?::\d+(?::\d+)?)?|(?<![A-Za-z0-9_:/.-])[A-Za-z0-9_.-]+\.(?:rs|ts|tsx|js|jsx|py|md|toml|json|ya?ml|html|css|sh|txt|go|sql)(?::\d+(?::\d+)?)?/g;
+      const FILE_LINK_RE = /(?<![A-Za-z0-9_:/.-])(?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+(?::\d+(?::\d+)?)?|(?<![A-Za-z0-9_:/.-])[A-Za-z0-9_.-]+\.(?:rs|ts|tsx|js|jsx|py|md|toml|json|ya?ml|html|css|sh|txt|go|sql|png|jpe?g|gif|webp|svg|bmp|ico|avif|pdf)(?::\d+(?::\d+)?)?/g;
       term.registerLinkProvider({
         provideLinks(bufferLineNumber, callback) {
           const line = term.buffer.active.getLine(bufferLineNumber - 1);
@@ -2502,12 +2546,34 @@
       }
     }
 
+    const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg"]);
+    function getFileExt(p) {
+      const idx = String(p || "").lastIndexOf(".");
+      return idx >= 0 ? String(p).slice(idx + 1).toLowerCase() : "";
+    }
+    function isImagePath(p) { return IMAGE_EXTS.has(getFileExt(p)); }
+    function isSvgPath(p) { return getFileExt(p) === "svg"; }
+    function isPdfPath(p) { return getFileExt(p) === "pdf"; }
+    function isMediaPath(p) { return isImagePath(p) || isPdfPath(p); }
+    function formatBytes(n) {
+      const num = Number(n) || 0;
+      if (num < 1024) return `${num} B`;
+      if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+      return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    function mediaRawUrl(wsId, filePath, etag) {
+      return `/api/v1/workspaces/${wsId}/file/raw?path=${encodeURIComponent(filePath)}&v=${encodeURIComponent(etag || "")}`;
+    }
+
     function fileIcon(name) {
-      if (name.endsWith(".rs")) return "🦀";
-      if (name.endsWith(".md")) return "📝";
-      if (name.endsWith(".toml") || name.endsWith(".json") || name.endsWith(".yml") || name.endsWith(".yaml")) return "⚙️";
-      if (name.endsWith(".sh")) return "📜";
-      if (name.endsWith(".html") || name.endsWith(".ts") || name.endsWith(".js")) return "🌐";
+      const ext = getFileExt(name);
+      if (IMAGE_EXTS.has(ext)) return "🖼️";
+      if (ext === "pdf") return "📕";
+      if (ext === "rs") return "🦀";
+      if (ext === "md") return "📝";
+      if (ext === "toml" || ext === "json" || ext === "yml" || ext === "yaml") return "⚙️";
+      if (ext === "sh") return "📜";
+      if (ext === "html" || ext === "ts" || ext === "js") return "🌐";
       return "📄";
     }
 
@@ -2617,7 +2683,7 @@
     // --- Center Monaco Editor + NavigationContext Tabs ---
     function langFromPath(p) {
       const ext = p.split(".").pop()?.toLowerCase() || "";
-      const map = { rs: "rust", md: "markdown", toml: "ini", json: "json", yml: "yaml", yaml: "yaml", sh: "shell", html: "html", css: "css", js: "javascript", ts: "typescript", py: "python" };
+      const map = { rs: "rust", md: "markdown", toml: "ini", json: "json", yml: "yaml", yaml: "yaml", sh: "shell", html: "html", css: "css", js: "javascript", ts: "typescript", py: "python", svg: "xml" };
       return map[ext] || "plaintext";
     }
 
@@ -2638,6 +2704,8 @@
       const md = document.getElementById("md-preview");
       md.style.display = "none";
       md.srcdoc = "";
+      const mv = document.getElementById("media-viewer");
+      if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
       document.getElementById("btn-md-preview").style.display = "none";
       document.getElementById("btn-save-file").style.display = "none";
       updateMobileChrome();
@@ -2717,19 +2785,177 @@
       renderTree();
     }
 
+    async function fetchMediaMetadata(wsId, filePath) {
+      const res = await fetch(`/api/v1/workspaces/${wsId}/file/raw?path=${encodeURIComponent(filePath)}`, {
+        method: "HEAD",
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return {
+        etag: (res.headers.get("etag") || "").replace(/^"|"$/g, ""),
+        size_bytes: parseInt(res.headers.get("content-length") || "0", 10) || 0,
+      };
+    }
+
+    function renderMediaViewer(containerId, fileState) {
+      const el = document.getElementById(containerId);
+      if (!el || !fileState) return;
+      const url = mediaRawUrl(fileState.wsId, fileState.path, fileState.etag);
+      const fileName = fileState.path.split("/").pop() || fileState.path;
+      const sizeStr = fileState.sizeBytes ? formatBytes(fileState.sizeBytes) : "";
+
+      if (fileState.mediaKind === "pdf") {
+        el.innerHTML = "";
+        const tb = document.createElement("div");
+        tb.className = "media-toolbar";
+        tb.innerHTML = `
+          <div class="media-toolbar-group">
+            <span>📕 PDF</span>
+            ${sizeStr ? `<span>· ${escapeHtml(sizeStr)}</span>` : ""}
+          </div>
+          <div class="media-toolbar-group">
+            <a class="xs-btn" style="text-decoration:none;color:var(--text)" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">↗ Open in Tab</a>
+            <a class="xs-btn" style="text-decoration:none;color:var(--text)" href="${escapeHtml(url)}" download="${escapeHtml(fileName)}">⬇ Download</a>
+          </div>
+        `;
+        const frame = document.createElement("iframe");
+        frame.className = "pdf-frame";
+        frame.title = `PDF: ${fileName}`;
+        frame.src = url;
+        el.appendChild(tb);
+        el.appendChild(frame);
+        el.style.display = "flex";
+        return;
+      }
+
+      // Image viewer with Zoom / Fit / Checkerboard-Light-Dark background
+      if (!fileState.imgZoom) fileState.imgZoom = 100;
+      if (typeof fileState.imgFit !== "boolean") fileState.imgFit = true;
+      if (!fileState.imgBg) fileState.imgBg = "checker";
+
+      el.innerHTML = "";
+      const tb = document.createElement("div");
+      tb.className = "media-toolbar";
+      const dimSpan = document.createElement("span");
+      dimSpan.className = "media-dims";
+      dimSpan.textContent = sizeStr || "Loading…";
+
+      const leftGroup = document.createElement("div");
+      leftGroup.className = "media-toolbar-group";
+      leftGroup.innerHTML = `<span>🖼️</span>`;
+      leftGroup.appendChild(dimSpan);
+
+      const rightGroup = document.createElement("div");
+      rightGroup.className = "media-toolbar-group";
+
+      const btnOut = document.createElement("button");
+      btnOut.type = "button"; btnOut.className = "xs-btn"; btnOut.textContent = "−"; btnOut.title = "Zoom out";
+      const btnPct = document.createElement("button");
+      btnPct.type = "button"; btnPct.className = "xs-btn"; btnPct.title = "Reset to 100%";
+      const btnIn = document.createElement("button");
+      btnIn.type = "button"; btnIn.className = "xs-btn"; btnIn.textContent = "+"; btnIn.title = "Zoom in";
+      const btnFit = document.createElement("button");
+      btnFit.type = "button"; btnFit.className = "xs-btn"; btnFit.textContent = "Fit"; btnFit.title = "Toggle Fit to Pane";
+      const btnBg = document.createElement("button");
+      btnBg.type = "button"; btnBg.className = "xs-btn"; btnBg.textContent = "▦ Bg"; btnBg.title = "Cycle background (checker / dark / light)";
+      const openLink = document.createElement("a");
+      openLink.className = "xs-btn"; openLink.style.textDecoration = "none"; openLink.style.color = "var(--text)";
+      openLink.href = url; openLink.target = "_blank"; openLink.rel = "noopener noreferrer"; openLink.textContent = "↗ Open";
+
+      rightGroup.append(btnOut, btnPct, btnIn, btnFit, btnBg, openLink);
+      tb.append(leftGroup, rightGroup);
+
+      const stage = document.createElement("div");
+      stage.className = `media-stage bg-${fileState.imgBg}` + (fileState.imgFit ? " fit-mode" : "");
+      const img = document.createElement("img");
+      img.alt = fileName;
+      img.src = url;
+
+      const applyImgScale = () => {
+        stage.className = `media-stage bg-${fileState.imgBg}` + (fileState.imgFit ? " fit-mode" : "");
+        btnFit.classList.toggle("active", fileState.imgFit);
+        btnPct.textContent = `${fileState.imgZoom}%`;
+        if (fileState.imgFit) {
+          img.style.width = "";
+          img.style.height = "";
+        } else if (img.naturalWidth > 0) {
+          img.style.width = `${Math.round((img.naturalWidth * fileState.imgZoom) / 100)}px`;
+          img.style.height = "auto";
+        }
+      };
+
+      img.onload = () => {
+        const dims = `${img.naturalWidth} × ${img.naturalHeight}`;
+        dimSpan.textContent = sizeStr ? `${dims} · ${sizeStr}` : dims;
+        applyImgScale();
+      };
+      img.onerror = () => {
+        dimSpan.textContent = "Failed to load image";
+      };
+
+      btnOut.onclick = () => { fileState.imgFit = false; fileState.imgZoom = Math.max(25, fileState.imgZoom - 25); applyImgScale(); };
+      btnIn.onclick = () => { fileState.imgFit = false; fileState.imgZoom = Math.min(400, fileState.imgZoom + 25); applyImgScale(); };
+      btnPct.onclick = () => { fileState.imgFit = false; fileState.imgZoom = 100; applyImgScale(); };
+      btnFit.onclick = () => { fileState.imgFit = !fileState.imgFit; applyImgScale(); };
+      btnBg.onclick = () => {
+        const order = ["checker", "dark", "light"];
+        fileState.imgBg = order[(order.indexOf(fileState.imgBg) + 1) % order.length];
+        applyImgScale();
+      };
+      stage.addEventListener("wheel", (ev) => {
+        if (!ev.ctrlKey) return;
+        ev.preventDefault();
+        fileState.imgFit = false;
+        fileState.imgZoom = Math.max(25, Math.min(400, fileState.imgZoom + (ev.deltaY < 0 ? 25 : -25)));
+        applyImgScale();
+      }, { passive: false });
+
+      applyImgScale();
+      stage.appendChild(img);
+      el.append(tb, stage);
+      el.style.display = "flex";
+    }
+
     async function loadFileIntoEditor(wsId, filePath) {
       const seq = ++fileLoadSeq;
+      const isMd = filePath.toLowerCase().endsWith(".md");
+      const isImg = isImagePath(filePath);
+      const isSvg = isSvgPath(filePath);
+      const isPdf = isPdfPath(filePath);
+
+      if ((isImg && !isSvg) || isPdf) {
+        const meta = await fetchMediaMetadata(wsId, filePath);
+        if (seq !== fileLoadSeq) return;
+        openFileState = {
+          wsId,
+          path: filePath,
+          etag: meta.etag,
+          sizeBytes: meta.size_bytes,
+          originalContent: "",
+          isBinary: true,
+          isMarkdown: false,
+          isSvg: false,
+          mediaKind: isPdf ? "pdf" : "image",
+          previewMode: true,
+        };
+        applyOpenFileToEditor();
+        updateMobileChrome();
+        return;
+      }
+
       const data = await api(`/api/v1/workspaces/${wsId}/file?path=${encodeURIComponent(filePath)}`);
       if (seq !== fileLoadSeq) return;
-      const isMd = filePath.toLowerCase().endsWith(".md");
       openFileState = {
         wsId,
         path: filePath,
         etag: data.etag,
+        sizeBytes: data.size_bytes,
         originalContent: data.content,
         isBinary: data.is_binary,
         isMarkdown: isMd,
-        previewMode: isMd && isMobileViewport(),
+        isSvg,
+        mediaKind: isSvg ? "image" : null,
+        previewMode: isSvg ? true : (isMd && isMobileViewport()),
       };
       applyOpenFileToEditor();
       updateMobileChrome();
@@ -2763,22 +2989,45 @@
       document.getElementById("editor-empty").style.display = "none";
       const stage = document.getElementById("editor-stage");
       if (stage) stage.style.display = "flex";
-      document.getElementById("btn-md-preview").style.display = openFileState.isMarkdown ? "inline-block" : "none";
-      document.getElementById("btn-save-file").style.display = openFileState.isBinary ? "none" : "inline-block";
+      const canTogglePreview = Boolean(openFileState.isMarkdown || openFileState.isSvg);
+      document.getElementById("btn-md-preview").style.display = canTogglePreview ? "inline-block" : "none";
+      document.getElementById("btn-save-file").style.display = (openFileState.isBinary || (openFileState.mediaKind && !openFileState.isSvg)) ? "none" : "inline-block";
       const p1Title = document.getElementById("pane1-title");
       if (p1Title) p1Title.textContent = openFileState.path.split("/").pop() || openFileState.path;
       const p1MdBtn = document.getElementById("btn-pane1-md-preview");
       if (p1MdBtn) {
-        p1MdBtn.style.display = openFileState.isMarkdown ? "inline-block" : "none";
+        p1MdBtn.style.display = canTogglePreview ? "inline-block" : "none";
         p1MdBtn.textContent = openFileState.previewMode ? "Source" : "Preview";
       }
+
+      const mv = document.getElementById("media-viewer");
+      // Image / PDF viewer mode (for raster images, PDFs, and SVGs in Preview mode)
+      if (openFileState.mediaKind && (!openFileState.isSvg || openFileState.previewMode)) {
+        document.getElementById("monaco-host").style.display = "none";
+        document.getElementById("md-preview").style.display = "none";
+        if (openFileState.isSvg) {
+          const fileKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
+          if (monacoReady && monacoEditor && monacoLoadedFileKey !== fileKey) {
+            const model = monacoEditor.getModel();
+            window.monaco.editor.setModelLanguage(model, "xml");
+            monacoEditor.setValue(openFileState.originalContent);
+            monacoEditor.updateOptions({ readOnly: false });
+            monacoLoadedFileKey = fileKey;
+          }
+          document.getElementById("btn-md-preview").textContent = "Source";
+        }
+        renderMediaViewer("media-viewer", openFileState);
+        updateScrollSyncButton();
+        return;
+      }
+      if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
 
       // Always sync Monaco when switching to a different file (even if opening directly in mobile Markdown Preview)
       // so stale content from a previous session can never bleed into the preview.
       const fileKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
       if (monacoReady && monacoEditor && monacoLoadedFileKey !== fileKey) {
         const model = monacoEditor.getModel();
-        window.monaco.editor.setModelLanguage(model, langFromPath(openFileState.path));
+        window.monaco.editor.setModelLanguage(model, openFileState.isSvg ? "xml" : langFromPath(openFileState.path));
         monacoEditor.setValue(openFileState.isBinary ? `[Binary file: ${openFileState.path}]` : openFileState.originalContent);
         monacoEditor.updateOptions({ readOnly: openFileState.isBinary });
         monacoLoadedFileKey = fileKey;
@@ -2807,7 +3056,7 @@
     }
 
     function toggleMarkdownPreview() {
-      if (!openFileState || !openFileState.isMarkdown) return;
+      if (!openFileState || (!openFileState.isMarkdown && !openFileState.isSvg)) return;
       openFileState.previewMode = !openFileState.previewMode;
       applyOpenFileToEditor();
     }
@@ -3029,11 +3278,42 @@
 
     async function loadFileIntoPane2(wsId, filePath, forcePreview = null) {
       const seq = ++pane2LoadSeq;
+      const isMd = filePath.toLowerCase().endsWith(".md");
+      const isImg = isImagePath(filePath);
+      const isSvg = isSvgPath(filePath);
+      const isPdf = isPdfPath(filePath);
+
+      if ((isImg && !isSvg) || isPdf) {
+        let meta;
+        try {
+          meta = await fetchMediaMetadata(wsId, filePath);
+        } catch (e) {
+          if (seq === pane2LoadSeq && isEditorSplit) alert("Failed to open media in split pane: " + e.message);
+          return;
+        }
+        if (seq !== pane2LoadSeq || !isEditorSplit) return;
+        pane2FileState = {
+          wsId,
+          path: filePath,
+          etag: meta.etag,
+          sizeBytes: meta.size_bytes,
+          originalContent: "",
+          isBinary: true,
+          isMarkdown: false,
+          isSvg: false,
+          mediaKind: isPdf ? "pdf" : "image",
+          previewMode: true,
+        };
+        applyPane2ToEditor();
+        return;
+      }
+
       let data;
       try {
         if (openFileState && openFileState.wsId === wsId && openFileState.path === filePath) {
           data = {
             etag: openFileState.etag,
+            size_bytes: openFileState.sizeBytes,
             content: openFileState.originalContent,
             is_binary: openFileState.isBinary,
           };
@@ -3045,15 +3325,17 @@
         return;
       }
       if (seq !== pane2LoadSeq || !isEditorSplit) return;
-      const isMd = filePath.toLowerCase().endsWith(".md");
       pane2FileState = {
         wsId,
         path: filePath,
         etag: data.etag,
+        sizeBytes: data.size_bytes,
         originalContent: data.content,
         isBinary: data.is_binary,
         isMarkdown: isMd,
-        previewMode: forcePreview !== null ? (isMd && forcePreview) : false,
+        isSvg,
+        mediaKind: isSvg ? "image" : null,
+        previewMode: forcePreview !== null ? ((isMd || isSvg) && forcePreview) : isSvg,
       };
       applyPane2ToEditor();
     }
@@ -3074,15 +3356,26 @@
       if (!pane2FileState) return;
       const btnFile = document.getElementById("pane2-file-btn");
       if (btnFile) btnFile.textContent = `${pane2FileState.path.split("/").pop() || pane2FileState.path} ▾`;
-      const btnMd = document.getElementById("btn-pane2-md-preview");
-      if (btnMd) {
-        btnMd.style.display = pane2FileState.isMarkdown ? "inline-block" : "none";
-        btnMd.textContent = pane2FileState.previewMode ? "Source" : "Preview";
-      }
-
       const host2 = document.getElementById("monaco-host-2");
       const md2 = document.getElementById("md-preview-2");
+      const mv2 = document.getElementById("media-viewer-2");
+      const btnMd = document.getElementById("btn-pane2-md-preview");
+      const canToggleP2 = Boolean(pane2FileState.isMarkdown || pane2FileState.isSvg);
+      if (btnMd) {
+        btnMd.style.display = canToggleP2 ? "inline-block" : "none";
+        btnMd.textContent = pane2FileState.previewMode ? "Source" : "Preview";
+      }
       const fileKey = `${pane2FileState.wsId}:${pane2FileState.path}:${pane2FileState.etag}`;
+
+      if (pane2FileState.mediaKind && (!pane2FileState.isSvg || pane2FileState.previewMode)) {
+        host2.style.display = "none";
+        md2.style.display = "none";
+        renderMediaViewer("media-viewer-2", pane2FileState);
+        updatePane2DirtyIndicator();
+        updateScrollSyncButton();
+        return;
+      }
+      if (mv2) { mv2.style.display = "none"; mv2.innerHTML = ""; }
 
       if (pane2FileState.previewMode && pane2FileState.isMarkdown) {
         host2.style.display = "none";
@@ -3112,7 +3405,7 @@
     }
 
     function togglePane2MarkdownPreview() {
-      if (!pane2FileState || !pane2FileState.isMarkdown) return;
+      if (!pane2FileState || (!pane2FileState.isMarkdown && !pane2FileState.isSvg)) return;
       pane2FileState.previewMode = !pane2FileState.previewMode;
       applyPane2ToEditor();
     }
@@ -3219,6 +3512,8 @@
       if (menu) menu.classList.remove("open");
       const md2 = document.getElementById("md-preview-2");
       if (md2) { md2.style.display = "none"; md2.srcdoc = ""; }
+      const mv2 = document.getElementById("media-viewer-2");
+      if (mv2) { mv2.style.display = "none"; mv2.innerHTML = ""; }
       if (monacoEditor2) monacoEditor2.setValue("");
       setActiveEditorSubpane(1);
       updatePane2DirtyIndicator();
@@ -3273,6 +3568,8 @@
 
     async function saveCurrentFile() {
       if (!openFileState || !monacoEditor || openFileState.isBinary) return;
+      const expectedKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
+      if (monacoLoadedFileKey !== expectedKey) return;
       const content = monacoEditor.getValue();
       try {
         const updated = await api(`/api/v1/workspaces/${openFileState.wsId}/file`, {
@@ -3280,13 +3577,18 @@
           body: JSON.stringify({ path: openFileState.path, etag: openFileState.etag, content }),
         });
         openFileState.etag = updated.etag;
+        openFileState.sizeBytes = updated.size_bytes;
         openFileState.originalContent = updated.content;
         monacoLoadedFileKey = `${openFileState.wsId}:${openFileState.path}:${updated.etag}`;
         pendingExternalFile = null;
         const banner = document.getElementById("file-sync-banner");
         if (banner) banner.classList.remove("open");
+        if (openFileState.isSvg && openFileState.previewMode) {
+          applyOpenFileToEditor();
+        }
         if (isSameSplitFile() && pane2FileState) {
           pane2FileState.etag = updated.etag;
+          pane2FileState.sizeBytes = updated.size_bytes;
           pane2FileState.originalContent = updated.content;
           applyPane2ToEditor();
         }
@@ -3354,6 +3656,29 @@
       const snapEtag = openFileState.etag;
       fileSyncInFlight = true;
       try {
+        if (openFileState.mediaKind && !openFileState.isSvg) {
+          const res = await fetch(
+            `/api/v1/workspaces/${snapWsId}/file/raw?path=${encodeURIComponent(snapPath)}`,
+            { method: "HEAD", headers: { "If-None-Match": snapEtag }, cache: "no-store" }
+          );
+          if (res.status === 404) {
+            if (openFileState && openFileState.wsId === snapWsId && openFileState.path === snapPath) clearEditor();
+            return;
+          }
+          if (res.status === 304 || !res.ok) return;
+          const nextEtag = (res.headers.get("etag") || "").replace(/^"|"$/g, "");
+          if (!openFileState || openFileState.wsId !== snapWsId || openFileState.path !== snapPath) return;
+          if (!nextEtag || nextEtag === openFileState.etag) return;
+          openFileState.etag = nextEtag;
+          openFileState.sizeBytes = parseInt(res.headers.get("content-length") || "0", 10) || openFileState.sizeBytes;
+          applyOpenFileToEditor();
+          if (isSameSplitFile() && pane2FileState) {
+            pane2FileState.etag = nextEtag;
+            pane2FileState.sizeBytes = openFileState.sizeBytes;
+            applyPane2ToEditor();
+          }
+          return;
+        }
         const res = await fetch(
           `/api/v1/workspaces/${snapWsId}/file?path=${encodeURIComponent(snapPath)}`,
           { headers: { "If-None-Match": snapEtag }, cache: "no-store" }
@@ -3442,9 +3767,34 @@
           };
         } catch (_) {}
       }
+      async function checkPane2MediaSync() {
+        if (!isEditorSplit || !pane2FileState || !pane2FileState.mediaKind || pane2FileState.isSvg || isSameSplitFile()) return;
+        const p2Ws = pane2FileState.wsId;
+        const p2Path = pane2FileState.path;
+        const p2Etag = pane2FileState.etag;
+        try {
+          const res = await fetch(
+            `/api/v1/workspaces/${p2Ws}/file/raw?path=${encodeURIComponent(p2Path)}`,
+            { method: "HEAD", headers: { "If-None-Match": p2Etag }, cache: "no-store" }
+          );
+          if (res.status === 404) {
+            if (isEditorSplit && pane2FileState && pane2FileState.wsId === p2Ws && pane2FileState.path === p2Path) closeEditorSplit();
+            return;
+          }
+          if (res.status === 304 || !res.ok) return;
+          const nextEtag = (res.headers.get("etag") || "").replace(/^"|"$/g, "");
+          if (!isEditorSplit || !pane2FileState || pane2FileState.wsId !== p2Ws || pane2FileState.path !== p2Path) return;
+          if (!nextEtag || nextEtag === pane2FileState.etag) return;
+          pane2FileState.etag = nextEtag;
+          pane2FileState.sizeBytes = parseInt(res.headers.get("content-length") || "0", 10) || pane2FileState.sizeBytes;
+          applyPane2ToEditor();
+        } catch (_) {}
+      }
+
       setInterval(() => {
-        if (document.visibilityState === "visible" && openFileState) {
-          checkOpenFileSync(false);
+        if (document.visibilityState === "visible") {
+          if (openFileState) checkOpenFileSync(false);
+          checkPane2MediaSync();
         }
       }, 2500);
     })();
@@ -3967,7 +4317,7 @@
           actBtn.style.display = "inline-flex";
           actBtn.className = "mob-icon-btn primary";
           actBtn.textContent = "Save";
-        } else if (openFileState && openFileState.isMarkdown) {
+        } else if (openFileState && (openFileState.isMarkdown || openFileState.isSvg)) {
           actBtn.style.display = "inline-flex";
           actBtn.textContent = openFileState.previewMode ? "Edit" : "Preview";
         } else {
@@ -3989,7 +4339,7 @@
       } else if (currentMobilePane === "editor") {
         const dirty = openFileState && monacoEditor && !openFileState.isBinary && monacoEditor.getValue() !== openFileState.originalContent;
         if (dirty) saveCurrentFile();
-        else if (openFileState && openFileState.isMarkdown) {
+        else if (openFileState && (openFileState.isMarkdown || openFileState.isSvg)) {
           toggleMarkdownPreview();
           updateMobileChrome();
         }
@@ -5145,7 +5495,7 @@
     const KEYBINDING_DEFS = [
       { id: "shortcuts.toggle", label: "Toggle Cockpit Shortcuts (ON/OFF)", scope: "always", defaultChord: "Alt+Shift+K", run: () => toggleShortcutsEnabled() },
       { id: "shortcuts.open", label: "Open Keyboard Shortcuts", scope: "global", defaultChord: "Ctrl+Alt+K", run: () => openShortcutsModal() },
-      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState && !pane2FileState.previewMode) savePane2File(); else saveCurrentFile(); } },
+      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState) { if (!pane2FileState.previewMode) savePane2File(); } else { saveCurrentFile(); } } },
       { id: "editor.split", label: "Toggle Split Editor", scope: "global", defaultChord: "Ctrl+\\", run: () => toggleEditorSplit() },
       { id: "editor.togglePreview", label: "Toggle Markdown Preview", scope: "global", defaultChord: "Ctrl+Shift+M", run: () => { if (activeEditorSubpane === 2 && isEditorSplit) togglePane2MarkdownPreview(); else toggleMarkdownPreview(); } },
       { id: "editor.toggleScrollSync", label: "Toggle Markdown Scroll Sync", scope: "global", defaultChord: "Alt+Shift+S", run: () => toggleScrollSyncLock() },

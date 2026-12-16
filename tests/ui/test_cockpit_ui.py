@@ -1041,3 +1041,74 @@ def test_file_tree_nested_git_repos_gitignore_and_terminal_file_links(browser: B
         timeout=4000,
     )
     ctx.close()
+
+
+def test_image_svg_and_pdf_viewer_with_zoom_and_split(browser: Browser, live_daemon: str) -> None:
+    """Verify PNG image display (dimensions, zoom, fit, bg), safe SVG preview/source toggle, PDF viewer, and split pane."""
+    import base64
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws_root = Path(state["workspaces"][0]["root_path"])
+
+    # Write a valid 1x1 red PNG, an SVG containing a script tag, and a minimal valid PDF
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    (ws_root / "preview.png").write_bytes(base64.b64decode(png_b64))
+    (ws_root / "diagram.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">'
+        '<script>window.top.__svg_xss=1</script>'
+        '<rect width="40" height="20" fill="#58a6ff"/></svg>'
+    )
+    minimal_pdf = (
+        b"%PDF-1.4\n"
+        b"1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n"
+        b"2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n"
+        b"3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>endobj\n"
+        b"xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n"
+        b"trailer<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n"
+    )
+    (ws_root / "report.pdf").write_bytes(minimal_pdf)
+
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#pane-files button[title="Refresh"]').click()
+
+    # 1. PNG opens in Image Viewer, loads natural dimensions, and zoom/bg controls work
+    pg.locator('#file-tree .tree-node[data-path="preview.png"]').click()
+    expect(pg.locator("#media-viewer")).to_be_visible()
+    expect(pg.locator("#media-viewer img")).to_be_visible()
+    pg.wait_for_function("() => document.querySelector('#media-viewer img')?.naturalWidth === 1", timeout=4000)
+    expect(pg.locator("#media-viewer .media-dims")).to_contain_text("1 × 1")
+    pg.locator('#media-viewer button[title="Zoom in"]').click()
+    expect(pg.locator('#media-viewer button[title="Reset to 100%"]')).to_have_text("125%")
+    pg.locator('#media-viewer button[title="Cycle background (checker / dark / light)"]').click()
+    expect(pg.locator("#media-viewer .media-stage")).to_have_class(re.compile(r"bg-dark"))
+
+    # 2. SVG renders safely via <img> (zero script execution) and can toggle to Source in Monaco
+    pg.locator('#file-tree .tree-node[data-path="diagram.svg"]').click()
+    expect(pg.locator("#media-viewer img")).to_be_visible()
+    pg.wait_for_function("() => document.querySelector('#media-viewer img')?.naturalWidth === 40", timeout=4000)
+    assert pg.evaluate("Boolean(window.__svg_xss)") is False
+    expect(pg.locator("#btn-md-preview")).to_have_text("Source")
+    pg.locator("#btn-md-preview").click()
+    expect(pg.locator("#monaco-host")).to_be_visible()
+    expect(pg.locator("#media-viewer")).not_to_be_visible()
+
+    # 3. PDF opens in PDF Viewer iframe with Open in Tab & Download controls
+    pg.locator('#file-tree .tree-node[data-path="report.pdf"]').click()
+    expect(pg.locator("#media-viewer")).to_be_visible()
+    pdf_frame = pg.locator("#media-viewer iframe.pdf-frame")
+    expect(pdf_frame).to_be_visible()
+    pdf_src = pdf_frame.get_attribute("src") or ""
+    assert "/file/raw?path=report.pdf" in pdf_src
+    expect(pg.locator('#media-viewer a:has-text("Open in Tab")')).to_be_visible()
+    expect(pg.locator('#media-viewer a:has-text("Download")')).to_be_visible()
+
+    # 4. Split Editor can display an image in Pane 2 alongside PDF in Pane 1
+    pg.locator('#tab-bar .tab[data-path="preview.png"]').click(button="right")
+    pg.locator('#tab-context-menu [data-tab-act="split"]').click()
+    expect(pg.locator("#editor-pane-2")).to_be_visible()
+    expect(pg.locator("#media-viewer-2 img")).to_be_visible()
+    ctx.close()

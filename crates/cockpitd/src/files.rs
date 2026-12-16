@@ -1,14 +1,16 @@
 //! Canonical path-contained workspace file tree and read-only file viewer.
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
-const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for mobile/web viewing
+const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for text/code viewing
+const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB safety cap for images & PDFs
 const HIDDEN_DIRS: &[&str] = &[".git"];
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -23,8 +25,11 @@ pub enum FileApiError {
     #[error("file or directory not found: '{0}'")]
     NotFound(String),
 
-    #[error("file '{0}' exceeds maximum viewable size (2 MiB)")]
+    #[error("file '{0}' exceeds maximum viewable size")]
     FileTooLarge(String),
+
+    #[error("unsupported media type for raw viewing: '{0}'")]
+    UnsupportedMediaType(String),
 
     #[error("invalid path: '{0}'")]
     InvalidPath(String),
@@ -68,6 +73,100 @@ pub struct FileViewResponse {
     pub size_bytes: u64,
     pub is_binary: bool,
     pub content: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawMediaMeta {
+    pub mime: &'static str,
+    pub etag: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawMediaResponse {
+    pub mime: &'static str,
+    pub etag: String,
+    pub size_bytes: u64,
+    pub bytes: Vec<u8>,
+}
+
+fn stat_etag(meta: &fs::Metadata) -> String {
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0_u128, |d| d.as_nanos());
+    format!("{:x}-{:x}", meta.len(), mtime_nanos)
+}
+
+/// Strict allowlist of safe image and PDF MIME types for `/file/raw`.
+pub fn media_mime_from_path(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        "pdf" => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+/// Zero-allocation metadata probe for `HEAD /api/v1/workspaces/{id}/file/raw`.
+pub fn head_raw_media(workspace_root: &Path, rel_path: &str) -> Result<RawMediaMeta, FileApiError> {
+    let target = resolve_contained_path(workspace_root, rel_path)?;
+    let mime = media_mime_from_path(&target)
+        .ok_or_else(|| FileApiError::UnsupportedMediaType(rel_path.to_owned()))?;
+    let file = File::open(&target)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FileApiError::NotFound(rel_path.to_owned()));
+    }
+    if meta.len() > MAX_MEDIA_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    Ok(RawMediaMeta {
+        mime,
+        etag: stat_etag(&meta),
+        size_bytes: meta.len(),
+    })
+}
+
+/// Reads an allowlisted image or PDF file strictly inside `workspace_root` using a single open fd
+/// and a hard `25 MiB` read cap (immune to TOCTOU growing-file OOM).
+pub fn read_raw_media(
+    workspace_root: &Path,
+    rel_path: &str,
+) -> Result<RawMediaResponse, FileApiError> {
+    let target = resolve_contained_path(workspace_root, rel_path)?;
+    let mime = media_mime_from_path(&target)
+        .ok_or_else(|| FileApiError::UnsupportedMediaType(rel_path.to_owned()))?;
+    let file = File::open(&target)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FileApiError::NotFound(rel_path.to_owned()));
+    }
+    if meta.len() > MAX_MEDIA_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    let etag = stat_etag(&meta);
+    let mut bytes = Vec::new();
+    let max_plus_one = MAX_MEDIA_BYTES.saturating_add(1);
+    file.take(max_plus_one).read_to_end(&mut bytes)?;
+    let read_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read_len > MAX_MEDIA_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    Ok(RawMediaResponse {
+        mime,
+        etag,
+        size_bytes: read_len,
+        bytes,
+    })
 }
 
 /// Resolves `rel_path` strictly inside `workspace_root`, rejecting `..` escapes and symlinks out.
@@ -615,6 +714,30 @@ pub fn read_file_view_multi(
     let mut view = read_file_view(root_dir, &inner)?;
     view.path = format!("{slug}/{}", view.path);
     Ok(view)
+}
+
+pub fn head_raw_media_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+) -> Result<RawMediaMeta, FileApiError> {
+    if let [single] = roots {
+        return head_raw_media(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    head_raw_media(root_dir, &inner)
+}
+
+pub fn read_raw_media_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+) -> Result<RawMediaResponse, FileApiError> {
+    if let [single] = roots {
+        return read_raw_media(single, rel_path);
+    }
+    let named = named_roots(roots);
+    let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    read_raw_media(root_dir, &inner)
 }
 
 pub fn write_file_atomic_multi(

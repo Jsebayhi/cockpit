@@ -45,6 +45,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             get(api::get_workspace_file).put(api::save_workspace_file),
         )
         .route(
+            "/api/v1/workspaces/{id}/file/raw",
+            get(api::get_workspace_file_raw).head(api::head_workspace_file_raw),
+        )
+        .route(
             "/api/v1/workspaces/{id}/fs/file",
             post(api::create_workspace_file),
         )
