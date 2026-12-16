@@ -895,3 +895,59 @@ def test_desktop_layout_resizers_split_markdown_sync_and_tab_actions(browser: Br
     expect(pg.locator('#tab-bar .tab[data-path="tab_c.txt"]')).to_have_count(0)
 
     ctx.close()
+
+
+def test_keyboard_shortcuts_toggle_override_and_customization(browser: Browser, live_daemon: str) -> None:
+    """Verify Cockpit shortcut ON/OFF toggle (button + chord), browser pass-through when OFF, and custom rebinding."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    # 1. Enabled by default -> Ctrl+B toggles Files panel
+    expect(pg.locator("#btn-shortcuts-toggle")).to_contain_text("Keys: ON")
+    expect(pg.locator("#pane-files")).to_be_visible()
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).not_to_be_visible()
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).to_be_visible()
+
+    # 2. Alt+Shift+K disables Cockpit shortcuts -> Ctrl+B no longer hijacks browser
+    pg.keyboard.press("Alt+Shift+K")
+    expect(pg.locator("#btn-shortcuts-toggle")).to_contain_text("Keys: OFF")
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).to_be_visible()
+
+    # 3. Alt+Shift+K re-enables Cockpit shortcuts even while OFF
+    pg.keyboard.press("Alt+Shift+K")
+    expect(pg.locator("#btn-shortcuts-toggle")).to_contain_text("Keys: ON")
+
+    # 4. Customize panel.files shortcut via Shortcuts Modal -> rebind to Alt+Shift+F
+    pg.locator("#btn-shortcuts-modal").click()
+    expect(pg.locator("#shortcuts-modal")).to_be_visible()
+    rec_btn = pg.locator('#shortcuts-list button[data-record-id="panel.files"]')
+    rec_btn.click()
+    expect(rec_btn).to_have_text("Press keys…")
+    pg.keyboard.press("Alt+Shift+F")
+    expect(rec_btn).to_have_text("Alt+Shift+F")
+    pg.locator("#shortcuts-modal .modal-ftr button.primary").click()
+    expect(pg.locator("#shortcuts-modal")).not_to_be_visible()
+
+    # Old Ctrl+B does nothing; new Alt+Shift+F toggles Files panel
+    pg.keyboard.press("Control+b")
+    expect(pg.locator("#pane-files")).to_be_visible()
+    pg.keyboard.press("Alt+Shift+F")
+    expect(pg.locator("#pane-files")).not_to_be_visible()
+    pg.keyboard.press("Alt+Shift+F")
+    expect(pg.locator("#pane-files")).to_be_visible()
+
+    # Custom shortcut persists across reload, and Reset All Defaults restores Ctrl+B
+    pg.reload(wait_until="networkidle")
+    pg.keyboard.press("Alt+Shift+F")
+    expect(pg.locator("#pane-files")).not_to_be_visible()
+    pg.keyboard.press("Alt+Shift+F")
+    expect(pg.locator("#pane-files")).to_be_visible()
+
+    pg.locator("#btn-shortcuts-modal").click()
+    pg.locator("#btn-reset-all-shortcuts").click()
+    expect(pg.locator('#shortcuts-list button[data-record-id="panel.files"]')).to_have_text("Ctrl+B")
+    ctx.close()
