@@ -123,7 +123,7 @@ Cockpit is structured as a modular Rust workspace with strict verification gates
 - **`tests/ui/`:** 21 blocking Playwright end-to-end tests covering desktop, multi-client sync, mobile PWA, XSS sandboxing, sketchpad, and file management.
 - **Compiler & Supply-Chain Policy:** `#![forbid(unsafe_code)]`, Clippy `-D warnings` (zero `unwrap`/`expect`/`panic`/unchecked indexing), and `cargo-deny` license/advisory checks.
 
-See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for security boundaries, threat-model trade-offs, and contributor workflows. *(Early design notes and historical specs live under `docs/`.)*
+See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [docs/plugins/plugin-contract.md](docs/plugins/plugin-contract.md), and [docs/standards/agent_native_engineering_standard.md](docs/standards/agent_native_engineering_standard.md) for security boundaries, plugin authoring, and contributor workflows.
 
 ---
 

@@ -12,7 +12,7 @@ First-party plugins live under a dedicated top-level `plugins/` directory (sibli
 cockpit/
 ├── Cargo.toml                  # Rust workspace (ONLY crates/* — zero plugin deps)
 ├── crates/                     # Pure Cockpit daemon & domain crates
-├── docs/spec/07-plugins/       # Plugin specification & authoring guide
+├── docs/plugins/               # Plugin specification & authoring guide
 ├── plugins/                    # First-party opt-in plugins (versioned with repo)
 │   └── tailscale/
 │       ├── README.md           # Prerequisites, setup, and troubleshooting

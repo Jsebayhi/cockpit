@@ -1,5 +1,5 @@
 # Cockpit - Pure Docker Dev Factory Command Runner
-# Governed by docs/NORTH_STAR.md and docs/standards/agent_native_engineering_standard.md
+# Governed by docs/standards/agent_native_engineering_standard.md
 
 image := "cockpit-dev:latest"
 ws_hash := `pwd | sha256sum | cut -c1-8`
@@ -126,10 +126,6 @@ plugin-install name:
 
 plugin-uninstall name:
     ./plugins/{{name}}/uninstall.sh
-
-# Hermetic Playwright desktop + mobile visual exploration (isolated port 18766 & temp XDG)
-explore python="python3": release
-    {{python}} scripts/explore.py
 
 # Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
 test-ui python="": release
