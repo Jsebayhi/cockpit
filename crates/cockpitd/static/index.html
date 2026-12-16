@@ -924,7 +924,7 @@
                 </div>
               </div>
             </div>
-            <div id="lan-readonly-note" style="display:none;font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>
+            <div id="lan-readonly-note" style="display:none;font-size:11px;color:var(--muted)">ℹ️ Controlled from the host (<code>127.0.0.1:7000</code>) or authenticated VPN UI.</div>
             <button id="btn-toggle-lan" class="primary" onclick="toggleLanFromUi()">Enable LAN</button>
           </div>
         </div>
@@ -3059,6 +3059,11 @@
           moreBtn.title = "File actions";
           moreBtn.onclick = (ev) => {
             ev.stopPropagation();
+            const menu = document.getElementById("fs-context-menu");
+            if (menu && menu.classList.contains("open") && fsCtxTarget && fsCtxTarget.wsId === wsObj.id && fsCtxTarget.entry.path === entryObj.path) {
+              closeFsContextMenu();
+              return;
+            }
             const r = moreBtn.getBoundingClientRect();
             openFsContextMenu(r.right, r.bottom + 4, wsObj.id, entryObj, false, row);
           };
@@ -3168,6 +3173,11 @@
           moreBtn.title = "File actions";
           moreBtn.onclick = (ev) => {
             ev.stopPropagation();
+            const menu = document.getElementById("fs-context-menu");
+            if (menu && menu.classList.contains("open") && fsCtxTarget && fsCtxTarget.wsId === wsId && fsCtxTarget.entry.path === e.path) {
+              closeFsContextMenu();
+              return;
+            }
             const r = moreBtn.getBoundingClientRect();
             openFsContextMenu(r.right, r.bottom + 4, wsId, e, isVirtualRoot, row);
           };
@@ -4326,7 +4336,7 @@
         isSvg,
         isSketch,
         mediaKind: isSvg ? "image" : null,
-        previewMode: (isSvg || isSketch) ? true : (isMd && isMobileViewport()),
+        previewMode: isMd || isSvg || isSketch,
       };
       applyOpenFileToEditor();
       updateMobileChrome();
@@ -4340,13 +4350,57 @@
         .replace(/javascript:/gi, "blocked:");
     }
 
-    function buildSandboxedMarkdownDoc(bodyHtml) {
-      const safeHtml = sanitizeMarkdownHtml(bodyHtml);
-      return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+    function resolveRelativeWorkspacePath(baseFilePath, relHref) {
+      let cleanHref = String(relHref || "").split("#")[0].split("?")[0].trim();
+      if (!cleanHref || /^(?:https?:|data:|blob:|\/|#)/i.test(cleanHref)) return null;
+      try {
+        cleanHref = decodeURIComponent(cleanHref).trim();
+      } catch {
+        return null;
+      }
+      if (!cleanHref || /^(?:https?:|data:|blob:|\/|#)/i.test(cleanHref)) return null;
+      const baseParts = String(baseFilePath || "").split("/").slice(0, -1).filter(Boolean);
+      const hrefParts = cleanHref.split("/");
+      for (const seg of hrefParts) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") {
+          if (baseParts.length === 0) return null;
+          baseParts.pop();
+        } else {
+          baseParts.push(seg);
+        }
+      }
+      return baseParts.length ? baseParts.join("/") : null;
+    }
+
+    function rewriteMarkdownImageUrls(html, wsId, mdPath) {
+      if (!wsId || !mdPath) return html;
+      return String(html).replace(
+        /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi,
+        (full, prefix, _quote, srcVal) => {
+          const trimmed = String(srcVal || "").trim();
+          if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+            return `${prefix}""`;
+          }
+          const resolved = resolveRelativeWorkspacePath(mdPath, trimmed);
+          if (!resolved) return full;
+          const rawUrl = `/api/v1/workspaces/${encodeURIComponent(wsId)}/file/raw?path=${encodeURIComponent(resolved)}`;
+          return `${prefix}"${rawUrl}"`;
+        }
+      );
+    }
+
+    function buildSandboxedMarkdownDoc(bodyHtml, wsId, mdPath) {
+      const safeHtml = rewriteMarkdownImageUrls(sanitizeMarkdownHtml(bodyHtml), wsId, mdPath);
+      const imgSrcCsp = wsId
+        ? `${window.location.origin}/api/v1/workspaces/${encodeURIComponent(wsId)}/file/raw data:`
+        : "data:";
+      return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${imgSrcCsp}; base-uri 'none'; form-action 'none';"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
         html, body { margin: 0; padding: 0; background: #0d1117; color: #e6edf3; }
         body { padding: 16px 18px 64px 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
         h1, h2, h3 { border-bottom: 1px solid #30363d; padding-bottom: 6px; }
         a { color: #58a6ff; }
+        img { max-width: 100%; height: auto; border-radius: 6px; }
         code { background: #1c2128; padding: 2px 5px; border-radius: 4px; font-size: 13px; }
         pre { background: #161b22; padding: 12px; border-radius: 6px; overflow-x: auto; border: 1px solid #30363d; font-size: 12.5px; }
         pre code { background: transparent; padding: 0; }
@@ -4582,7 +4636,8 @@
           }, { passive: true });
         } catch (_) {}
       };
-      iframeEl.srcdoc = buildSandboxedMarkdownDoc(rendered);
+      const fileState = paneNum === 1 ? openFileState : pane2FileState;
+      iframeEl.srcdoc = buildSandboxedMarkdownDoc(rendered, fileState?.wsId, fileState?.path);
     }
 
     function scheduleLiveMarkdownSyncFromPane(sourcePane) {
@@ -5293,12 +5348,46 @@
       }
     });
 
-    document.addEventListener("click", () => {
+    function closeAllFloatingMenus() {
       closeTabContextMenu();
       closeFsContextMenu();
       const p2Menu = document.getElementById("pane2-file-menu");
       if (p2Menu) p2Menu.classList.remove("open");
+    }
+
+    document.addEventListener("pointerdown", (ev) => {
+      const t = ev.target;
+      if (t && t.closest) {
+        if (!t.closest("#fs-context-menu, .tree-more-btn")) closeFsContextMenu();
+        if (!t.closest("#tab-context-menu, #btn-tab-more")) closeTabContextMenu();
+        if (!t.closest("#pane2-file-menu, #btn-pane2-picker")) {
+          const p2Menu = document.getElementById("pane2-file-menu");
+          if (p2Menu) p2Menu.classList.remove("open");
+        }
+      } else {
+        closeAllFloatingMenus();
+      }
+    }, true);
+
+    document.addEventListener("click", (ev) => {
+      const t = ev.target;
+      if (!t || !t.closest) {
+        closeAllFloatingMenus();
+        return;
+      }
+      if (!t.closest("#fs-context-menu, .tree-more-btn")) closeFsContextMenu();
+      if (!t.closest("#tab-context-menu, #btn-tab-more")) closeTabContextMenu();
+      if (!t.closest("#pane2-file-menu, #btn-pane2-picker")) {
+        const p2Menu = document.getElementById("pane2-file-menu");
+        if (p2Menu) p2Menu.classList.remove("open");
+      }
     });
+
+    window.addEventListener("blur", closeAllFloatingMenus);
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeAllFloatingMenus();
+    }, true);
 
     function renderTabs(nav, wsId) {
       const bar = document.getElementById("tab-bar");

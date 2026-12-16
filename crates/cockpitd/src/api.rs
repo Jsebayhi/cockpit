@@ -348,7 +348,10 @@ pub struct IngressStatusResponse {
 
 fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatusResponse {
     let auth = app.auth_snapshot();
-    let can_manage = channel == IngressChannel::Loopback;
+    let can_manage = matches!(
+        channel,
+        IngressChannel::Loopback | IngressChannel::RemoteProxy
+    );
     let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     let lan_url = if lan_enabled { auth.lan_url } else { None };
     let lan_pairing_url = if can_manage && lan_enabled {
@@ -374,7 +377,7 @@ pub async fn get_ingress_status(
 ) -> Json<IngressStatusResponse> {
     let ch = channel
         .map(|Extension(c)| c)
-        .unwrap_or(IngressChannel::Loopback);
+        .unwrap_or(IngressChannel::HomeLan);
     Json(build_ingress_status(&app, ch))
 }
 
@@ -389,13 +392,16 @@ pub async fn toggle_lan_ingress(
     State(app): State<Arc<AppState>>,
     Json(req): Json<ToggleLanRequest>,
 ) -> Result<Json<IngressStatusResponse>, ApiError> {
-    let ch = channel
-        .map(|Extension(c)| c)
-        .unwrap_or(IngressChannel::Loopback);
-    if ch != IngressChannel::Loopback {
+    let Some(Extension(ch)) = channel else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Network ingress settings can only be changed from the host/loopback UI",
+            "Network ingress settings can only be changed from the host or authenticated VPN UI",
+        ));
+    };
+    if !matches!(ch, IngressChannel::Loopback | IngressChannel::RemoteProxy) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Network ingress settings can only be changed from the host or authenticated VPN UI",
         ));
     }
 

@@ -537,8 +537,22 @@ def test_file_and_folder_crud_in_files_pane(page: Page) -> None:
     expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_be_visible()
     expect(page.locator('#tab-bar .tab[data-path="docs-new/plan.md"]')).to_be_visible()
 
-    # Rename file docs-new/plan.md -> docs-new/roadmap.md via right-click context menu + inline input (zero prompt())
+    # Verify clicking the file's ⋯ button opens #fs-context-menu, clicking away (even into MD preview iframe) closes it,
+    # and clicking the same ⋯ button again toggles it closed.
     file_row = page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')
+    more_btn = file_row.locator('.tree-more-btn')
+    file_row.hover()
+    more_btn.click()
+    expect(page.locator('#fs-context-menu.open')).to_be_visible()
+    page.locator('#md-preview').click(position={"x": 20, "y": 20})
+    expect(page.locator('#fs-context-menu.open')).to_have_count(0)
+    file_row.hover()
+    more_btn.click()
+    expect(page.locator('#fs-context-menu.open')).to_be_visible()
+    more_btn.click()
+    expect(page.locator('#fs-context-menu.open')).to_have_count(0)
+
+    # Rename file docs-new/plan.md -> docs-new/roadmap.md via right-click context menu + inline input (zero prompt())
     file_row.click(button="right")
     page.locator('#fs-context-menu [data-fs-act="rename"]').click()
     rename_inp = page.locator('#file-tree input.tree-rename-input')
@@ -629,23 +643,32 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(browser: Browser, l
     pg.locator("#btn-fs-inline-submit").click()
     expect(pg.locator('#tab-bar .tab[data-path="xss-test.md"]')).to_be_visible()
 
+    import base64
+
     ws_id = pg.evaluate("window.__cockpitDebug.getOpenFileState().wsId")
     etag = pg.evaluate("window.__cockpitDebug.getOpenFileState().etag")
+    ws_root = Path(pg.evaluate("window.__cockpitDebug.getAppState().workspaces[0].root_path"))
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    (ws_root / "md-pic.png").write_bytes(base64.b64decode(png_b64))
     pg.request.put(
         f"{live_daemon}/api/v1/workspaces/{ws_id}/file",
         data={
             "path": "xss-test.md",
             "etag": etag,
-            "content": '# Safe Heading\n\n<script>window.top.__xss_pwned=2</script><img src=x onerror="window.top.__xss_pwned=3">',
+            "content": '# Safe Heading\n\n![Embedded Pic](md-pic.png)\n\n<script>window.top.__xss_pwned=2</script><img src=x onerror="window.top.__xss_pwned=3">',
         },
     )
     pg.locator('#file-tree .tree-node[data-path="xss-test.md"]').click()
-    expect(pg.locator("#btn-md-preview")).to_be_visible()
-    pg.locator("#btn-md-preview").click()
+    # Markdown opens in Preview mode by default
+    expect(pg.locator("#btn-md-preview")).to_have_text("Source")
 
     iframe = pg.locator("#md-preview")
     expect(iframe).to_be_visible()
     expect(pg.frame_locator("#md-preview").locator("h1")).to_have_text("Safe Heading")
+    pg.wait_for_function(
+        "() => document.getElementById('md-preview')?.contentDocument?.querySelector('img[alt=\"Embedded Pic\"]')?.naturalWidth === 1",
+        timeout=4000,
+    )
     sandbox_attr = iframe.get_attribute("sandbox") or ""
     assert sandbox_attr == "allow-same-origin"
     assert "allow-scripts" not in sandbox_attr

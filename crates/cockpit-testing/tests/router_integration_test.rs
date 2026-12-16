@@ -190,6 +190,15 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
     let (st, _, _) = send_req(&lan, req_plugin_start).await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
+    let req_lan_toggle = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/ingress/lan")
+        .header(header::COOKIE, &cookie_val)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "enabled": false }).to_string()))?;
+    let (st, _, _) = send_req(&lan, req_lan_toggle).await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
     let req_plugin_logs = Request::builder()
         .method(Method::GET)
         .uri("/api/v1/plugins/tailscale/logs")
@@ -198,7 +207,7 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
     let (st, _, _) = send_req(&lan, req_plugin_logs).await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 4. RemoteProxy channel enforces Tailscale-User-Login strictly
+    // 4. RemoteProxy channel enforces Tailscale-User-Login strictly and permits LAN ingress management
     let remote = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::RemoteProxy));
     let (st, _) = json_req(&remote, Method::GET, "/api/v1/state", None).await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -209,6 +218,28 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
         .header("Tailscale-User-Login", "owner@example.com")
         .body(Body::empty())?;
     let (st, _, _) = send_req(&remote, req_ts).await?;
+    assert_eq!(st, StatusCode::OK);
+
+    let req_ts_ing = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/ingress")
+        .header("Tailscale-User-Login", "owner@example.com")
+        .body(Body::empty())?;
+    let (st, _, ts_ing_txt) = send_req(&remote, req_ts_ing).await?;
+    assert_eq!(st, StatusCode::OK);
+    let ts_ing_json: Value = serde_json::from_str(&ts_ing_txt)?;
+    assert_eq!(
+        ts_ing_json.get("can_manage").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let req_ts_lan = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/ingress/lan")
+        .header("Tailscale-User-Login", "owner@example.com")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "enabled": false }).to_string()))?;
+    let (st, _, _) = send_req(&remote, req_ts_lan).await?;
     assert_eq!(st, StatusCode::OK);
 
     Ok(())

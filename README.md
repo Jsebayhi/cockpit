@@ -107,7 +107,7 @@ See [plugins/tailscale/README.md](plugins/tailscale/README.md) to install the is
 - **Linux-first, source build today:** Relies on `tmux` and (for background service & plugins) `systemd --user`; macOS/Windows and prebuilt static musl release binaries are not shipped yet.
 - **CDN frontend libraries:** Monaco Editor, `xterm.js`, and `marked` are currently loaded from `cdn.jsdelivr.net` rather than bundled offline, keeping the `cockpitd` binary small (~5 MB) at the cost of a third-party CDN trust boundary (documented transparently in [SECURITY.md](SECURITY.md)) and requiring internet access on first load.
 - **Single-file web client:** The frontend currently lives in a single embedded `crates/cockpitd/static/index.html` with zero build step (easy to ship inside a single Rust binary, though it will benefit from modular splitting as features grow).
-- **Single-user workstation daemon (`v0.22`):** Built and used daily by the author as a personal studio, not a multi-tenant cloud IDE.
+- **Single-user only:** Designed strictly for one developer on their own workstation (not a multi-tenant or team server).
 
 ---
 
