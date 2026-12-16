@@ -1433,5 +1433,54 @@ async fn raw_media_endpoint_serves_images_and_pdfs_with_strict_security_headers(
     let resp_trav = router.clone().oneshot(req_trav).await?;
     assert_eq!(resp_trav.status(), StatusCode::FORBIDDEN);
 
+    // 5. PUT /file/raw saves validated PNG atomically and rejects non-PNG magic, non-PNG ext, and traversal
+    let req_put_ok = Request::builder()
+        .method(Method::PUT)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=sketches/arch.png"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .header("Content-Type", "image/png")
+        .body(Body::from(png_bytes.to_vec()))?;
+    let resp_put_ok = router.clone().oneshot(req_put_ok).await?;
+    assert_eq!(resp_put_ok.status(), StatusCode::OK);
+    assert!(ws_root.join("sketches/arch.png").is_file());
+
+    let req_put_bad_magic = Request::builder()
+        .method(Method::PUT)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=sketches/fake.png"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::from(b"not-a-png".to_vec()))?;
+    assert_eq!(
+        router.clone().oneshot(req_put_bad_magic).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let req_put_bad_ext = Request::builder()
+        .method(Method::PUT)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=sketches/bad.svg"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::from(png_bytes.to_vec()))?;
+    assert_eq!(
+        router.clone().oneshot(req_put_bad_ext).await?.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+
+    let req_put_trav = Request::builder()
+        .method(Method::PUT)
+        .uri(format!(
+            "/api/v1/workspaces/{ws_id}/file/raw?path=../escape.png"
+        ))
+        .header("Host", "127.0.0.1:7000")
+        .body(Body::from(png_bytes.to_vec()))?;
+    assert_eq!(
+        router.clone().oneshot(req_put_trav).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+
     Ok(())
 }

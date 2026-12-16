@@ -46,7 +46,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/v1/workspaces/{id}/file/raw",
-            get(api::get_workspace_file_raw).head(api::head_workspace_file_raw),
+            get(api::get_workspace_file_raw)
+                .head(api::head_workspace_file_raw)
+                .put(api::put_workspace_file_raw)
+                .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
         )
         .route(
             "/api/v1/workspaces/{id}/fs/file",

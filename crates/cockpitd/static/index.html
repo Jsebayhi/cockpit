@@ -310,6 +310,38 @@
     .pdf-frame {
       flex: 1; min-height: 0; width: 100%; height: 100%; border: none; background: #1c2128;
     }
+
+    /* Native Architect Sketchpad */
+    .sketch-viewer {
+      flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
+    }
+    .sketch-toolbar {
+      padding: 4px 8px; background: var(--surface); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px; flex-shrink: 0;
+    }
+    .sketch-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+    .sketch-color-btn {
+      width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--border);
+      padding: 0; cursor: pointer; flex-shrink: 0;
+    }
+    .sketch-color-btn.active { border-color: var(--accent); transform: scale(1.15); }
+    .sketch-canvas-wrap {
+      flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden;
+      background: #0d1117;
+    }
+    .sketch-canvas-wrap.paper-light { background: #ffffff; }
+    .sketch-canvas {
+      display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair;
+    }
+    .sketch-canvas.tool-select { cursor: default; }
+    .sketch-canvas.tool-erase { cursor: not-allowed; }
+    .sketch-canvas.tool-text { cursor: text; }
+    .sketch-text-input {
+      position: absolute; z-index: 20; min-width: 120px; padding: 3px 6px;
+      background: var(--surface); color: var(--text); border: 1.5px solid var(--accent);
+      border-radius: 4px; font-size: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      outline: none; box-shadow: 0 4px 16px #0008;
+    }
     .editor-empty {
       flex: 1; display: flex; align-items: center; justify-content: center;
       color: var(--muted); font-size: 13px; padding: 24px; text-align: center;
@@ -905,6 +937,7 @@
             <div style="display:flex;gap:3px;flex-shrink:0">
               <button id="btn-new-file" class="icon-btn" title="New File" onclick="openInlineCreate('file', '')">+📄</button>
               <button id="btn-new-folder" class="icon-btn" title="New Folder" onclick="openInlineCreate('dir', '')">+📁</button>
+              <button id="btn-new-sketch" class="icon-btn" title="New Architecture Sketch" onclick="createNewSketch()">+🎨</button>
               <button id="btn-remove-active-ws" class="icon-btn danger" style="display:none" title="Remove workspace" onclick="removeActiveWorkspace()">✕</button>
             </div>
           </div>
@@ -948,6 +981,7 @@
               <button id="nav-ctx-badge" class="ctx-btn" onclick="toggleNavCtxDropdown()" title="Manage & Switch Navigation Context">🌐 Ambient ▾</button>
               <div id="nav-ctx-dropdown" class="nav-ctx-dropdown"></div>
             </div>
+            <button id="btn-send-path-term" class="xs-btn" style="display:none" onclick="sendActiveFilePathToTerminal()" title="Paste active file path (with line range if selected) into active terminal (Alt+Shift+T)">📤 To Term</button>
             <button id="btn-split-editor" class="xs-btn" onclick="toggleEditorSplit()" title="Split Editor (for Markdown: Raw + Synced Preview)">◫ Split</button>
             <button id="btn-md-preview" style="display:none;padding:3px 8px;font-size:11.5px" onclick="toggleMarkdownPreview()">Preview</button>
             <button id="btn-save-file" style="display:none;padding:3px 8px;font-size:11.5px" class="primary" onclick="saveCurrentFile()">Save</button>
@@ -974,6 +1008,7 @@
             <div id="monaco-host" style="display:none"></div>
             <iframe id="md-preview" sandbox="allow-same-origin" title="Markdown Preview"></iframe>
             <div id="media-viewer" class="media-viewer" style="display:none"></div>
+            <div id="sketch-viewer" class="sketch-viewer" style="display:none"></div>
           </div>
           <div id="resizer-editor-split" class="split-resizer" title="Drag to resize split panes (double-click to reset)"></div>
           <div id="editor-pane-2" class="editor-subpane hidden" onmousedown="setActiveEditorSubpane(2)">
@@ -2554,6 +2589,7 @@
     function isImagePath(p) { return IMAGE_EXTS.has(getFileExt(p)); }
     function isSvgPath(p) { return getFileExt(p) === "svg"; }
     function isPdfPath(p) { return getFileExt(p) === "pdf"; }
+    function isSketchPath(p) { return String(p || "").toLowerCase().endsWith(".sketch.json"); }
     function isMediaPath(p) { return isImagePath(p) || isPdfPath(p); }
     function formatBytes(n) {
       const num = Number(n) || 0;
@@ -2566,6 +2602,7 @@
     }
 
     function fileIcon(name) {
+      if (isSketchPath(name)) return "🎨";
       const ext = getFileExt(name);
       if (IMAGE_EXTS.has(ext)) return "🖼️";
       if (ext === "pdf") return "📕";
@@ -2706,8 +2743,13 @@
       md.srcdoc = "";
       const mv = document.getElementById("media-viewer");
       if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
+      const sv = document.getElementById("sketch-viewer");
+      if (sv) { sv.style.display = "none"; sv.innerHTML = ""; }
+      destroyActiveSketch();
       document.getElementById("btn-md-preview").style.display = "none";
       document.getElementById("btn-save-file").style.display = "none";
+      const sendBtn = document.getElementById("btn-send-path-term");
+      if (sendBtn) sendBtn.style.display = "none";
       updateMobileChrome();
     }
 
@@ -2862,7 +2904,15 @@
       openLink.className = "xs-btn"; openLink.style.textDecoration = "none"; openLink.style.color = "var(--text)";
       openLink.href = url; openLink.target = "_blank"; openLink.rel = "noopener noreferrer"; openLink.textContent = "↗ Open";
 
-      rightGroup.append(btnOut, btnPct, btnIn, btnFit, btnBg, openLink);
+      if (containerId === "media-viewer" && !fileState.isSvg) {
+        const btnAnnotate = document.createElement("button");
+        btnAnnotate.type = "button"; btnAnnotate.className = "xs-btn"; btnAnnotate.textContent = "✏️ Annotate";
+        btnAnnotate.title = "Draw arrows, boxes, or freehand notes on this image";
+        btnAnnotate.onclick = () => openImageInSketchpad(fileState);
+        rightGroup.append(btnOut, btnPct, btnIn, btnFit, btnBg, btnAnnotate, openLink);
+      } else {
+        rightGroup.append(btnOut, btnPct, btnIn, btnFit, btnBg, openLink);
+      }
       tb.append(leftGroup, rightGroup);
 
       const stage = document.createElement("div");
@@ -2916,12 +2966,772 @@
       el.style.display = "flex";
     }
 
+    // --- Universal Send File Path to Terminal ---
+    let sendPathToastTimer = null;
+    function flashSendPathBtn(label) {
+      const btn = document.getElementById("btn-send-path-term");
+      if (!btn) return;
+      btn.textContent = label;
+      if (sendPathToastTimer) clearTimeout(sendPathToastTimer);
+      sendPathToastTimer = setTimeout(() => {
+        btn.textContent = "📤 To Term";
+        sendPathToastTimer = null;
+      }, 1300);
+    }
+
+    function formatShellSafePath(token) {
+      const clean = String(token || "").replace(/[\r\n\x00-\x1f]/g, "");
+      if (!clean) return "";
+      if (/[\s"'`$\\;|&<>(){}*?~#!]/.test(clean)) {
+        return `'${clean.replace(/'/g, "'\\''")}'`;
+      }
+      return clean;
+    }
+
+    function sendPathToTerminal(token) {
+      const safe = formatShellSafePath(token);
+      if (!safe) return false;
+      const text = `${safe} `;
+      if (typeof term !== "undefined" && term && ws && ws.readyState === WebSocket.OPEN) {
+        term.paste(text);
+        term.focus();
+        flashSendPathBtn("✓ Sent");
+        return true;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(safe).catch(() => {});
+        flashSendPathBtn("📋 Copied");
+        return true;
+      }
+      return false;
+    }
+
+    function getActiveFileTerminalRef() {
+      const usePane2 = isEditorSplit && activeEditorSubpane === 2 && pane2FileState && pane2FileState.path;
+      const fsObj = usePane2 ? pane2FileState : openFileState;
+      const edObj = usePane2 ? monacoEditor2 : monacoEditor;
+      if (!fsObj || !fsObj.path) return null;
+      if (fsObj.isSketch && fsObj.previewMode) {
+        return fsObj.path.replace(/\.sketch\.json$/i, ".png");
+      }
+      let ref = fsObj.path;
+      if (!fsObj.isBinary && !fsObj.mediaKind && !fsObj.previewMode && monacoReady && edObj) {
+        const sel = edObj.getSelection();
+        if (sel && !sel.isEmpty()) {
+          ref += sel.startLineNumber === sel.endLineNumber
+            ? `:${sel.startLineNumber}`
+            : `:${sel.startLineNumber}-${sel.endLineNumber}`;
+        }
+      }
+      return ref;
+    }
+
+    function sendActiveFilePathToTerminal() {
+      const ref = getActiveFileTerminalRef();
+      if (!ref) return false;
+      return sendPathToTerminal(ref);
+    }
+
+    // --- Native Architect Sketchpad (Graphics Tablet Free Draw + Box/Tube/Oval/Arrow/Text + Image Annotator) ---
+    let activeSketchCtx = null;
+
+    function destroyActiveSketch() {
+      if (activeSketchCtx && activeSketchCtx.destroy) {
+        activeSketchCtx.destroy();
+      }
+      activeSketchCtx = null;
+    }
+
+    async function createNewSketch() {
+      const wsObj = getActiveWorkspace();
+      if (!wsObj) { alert("Select or add a workspace first."); return; }
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      let relPath = `sketches/sketch-${stamp}.sketch.json`;
+      if ((wsObj.extra_roots || []).length > 0) {
+        const firstSlug = (wsObj.root_path || "").split("/").filter(Boolean).pop() || "root";
+        relPath = `${firstSlug}/${relPath}`;
+      }
+      const initialDoc = JSON.stringify({ version: 1, paper: "dark", elements: [] }, null, 2);
+      try {
+        await api(`/api/v1/workspaces/${wsObj.id}/fs/file`, {
+          method: "POST",
+          body: JSON.stringify({ path: relPath, content: initialDoc }),
+        });
+        await reloadTree();
+        await openFileInSession(wsObj.id, relPath, relPath.split("/").pop());
+      } catch (e) {
+        alert("Failed to create sketch: " + e.message);
+      }
+    }
+
+    function openImageInSketchpad(fileState) {
+      if (!fileState || !fileState.wsId || !fileState.path) return;
+      const mv = document.getElementById("media-viewer");
+      if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
+      const sv = document.getElementById("sketch-viewer");
+      if (!sv) return;
+      const basePngPath = fileState.path.replace(/\.[^/.]+$/, "") + "-annotated.png";
+      mountArchitectSketchpad(sv, {
+        mode: "annotate",
+        wsId: fileState.wsId,
+        pngPath: basePngPath,
+        bgImageUrl: mediaRawUrl(fileState.wsId, fileState.path, fileState.etag),
+        initialDoc: { version: 1, paper: "dark", elements: [] },
+        onExitAnnotate: () => {
+          destroyActiveSketch();
+          sv.style.display = "none";
+          sv.innerHTML = "";
+          applyOpenFileToEditor();
+        },
+      });
+    }
+
+    function mountArchitectSketchpad(container, opts) {
+      destroyActiveSketch();
+      container.innerHTML = "";
+      container.style.display = "flex";
+
+      const doc = opts.initialDoc && Array.isArray(opts.initialDoc.elements)
+        ? { version: 1, paper: opts.initialDoc.paper === "light" ? "light" : "dark", elements: JSON.parse(JSON.stringify(opts.initialDoc.elements)) }
+        : { version: 1, paper: "dark", elements: [] };
+
+      const state = {
+        tool: "pen",
+        color: doc.paper === "light" ? "#1f2328" : "#e6edf3",
+        strokeWidth: 2.5,
+        paper: doc.paper,
+        elements: doc.elements,
+        selectedIdx: -1,
+        history: [JSON.stringify(doc.elements)],
+        historyPos: 0,
+        dirty: false,
+        bgImg: null,
+        bgLoaded: false,
+        opts,
+      };
+
+      const pushHistory = () => {
+        const snap = JSON.stringify(state.elements);
+        if (state.history[state.historyPos] === snap) return;
+        state.history = state.history.slice(0, state.historyPos + 1);
+        state.history.push(snap);
+        if (state.history.length > 60) state.history.shift();
+        state.historyPos = state.history.length - 1;
+        state.dirty = true;
+        updateSaveLabel();
+      };
+
+      const tb = document.createElement("div");
+      tb.className = "sketch-toolbar";
+
+      const tools = [
+        ["select", "↖", "Select / Move (Del removes)"],
+        ["pen", "✏️", "Free Draw (graphics tablet pen pressure)"],
+        ["box", "▭", "Box (Rectangle)"],
+        ["tube", "🛢️", "Tube (Cylinder / DB / Queue)"],
+        ["oval", "◯", "Oval / Circle (hold Shift for circle)"],
+        ["arrow", "➜", "Arrow"],
+        ["text", "T", "Text Label (or double-click shape)"],
+        ["erase", "⌫", "Erase element"],
+      ];
+      const toolBtns = {};
+      const setTool = (t) => {
+        state.tool = t;
+        if (t !== "select") state.selectedIdx = -1;
+        Object.entries(toolBtns).forEach(([k, b]) => b.classList.toggle("active", k === t));
+        canvas.className = `sketch-canvas tool-${t}`;
+        redraw();
+      };
+      for (const [id, icon, title] of tools) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "xs-btn" + (id === state.tool ? " active" : "");
+        b.dataset.sketchTool = id;
+        b.textContent = icon;
+        b.title = title;
+        b.onclick = () => setTool(id);
+        toolBtns[id] = b;
+        tb.appendChild(b);
+      }
+
+      const sep1 = document.createElement("span"); sep1.className = "sketch-sep"; tb.appendChild(sep1);
+
+      const palette = ["#e6edf3", "#58a6ff", "#f85149", "#d29922", "#3fb950"];
+      const colorBtns = [];
+      const updatePaletteColors = () => {
+        const primary = state.paper === "light" ? "#1f2328" : "#e6edf3";
+        palette[0] = primary;
+        if (colorBtns[0]) {
+          colorBtns[0].style.background = primary;
+          colorBtns[0].dataset.color = primary;
+        }
+        if (state.color === "#e6edf3" || state.color === "#1f2328") state.color = primary;
+        colorBtns.forEach((cb) => cb.classList.toggle("active", cb.dataset.color === state.color));
+      };
+      palette.forEach((col, i) => {
+        const cb = document.createElement("button");
+        cb.type = "button";
+        cb.className = "sketch-color-btn" + (i === 0 ? " active" : "");
+        cb.style.background = col;
+        cb.dataset.color = col;
+        cb.title = "Stroke color";
+        cb.onclick = () => {
+          state.color = cb.dataset.color;
+          colorBtns.forEach((x) => x.classList.toggle("active", x === cb));
+        };
+        colorBtns.push(cb);
+        tb.appendChild(cb);
+      });
+      updatePaletteColors();
+
+      const sep2 = document.createElement("span"); sep2.className = "sketch-sep"; tb.appendChild(sep2);
+
+      const widths = [["S", 1.8], ["M", 2.8], ["L", 5.0]];
+      const wBtns = [];
+      for (const [lbl, w] of widths) {
+        const wb = document.createElement("button");
+        wb.type = "button";
+        wb.className = "xs-btn" + (lbl === "M" ? " active" : "");
+        wb.textContent = lbl;
+        wb.title = `Stroke width ${lbl}`;
+        wb.onclick = () => {
+          state.strokeWidth = w;
+          wBtns.forEach((x) => x.classList.toggle("active", x === wb));
+        };
+        wBtns.push(wb);
+        tb.appendChild(wb);
+      }
+
+      const sep3 = document.createElement("span"); sep3.className = "sketch-sep"; tb.appendChild(sep3);
+
+      const btnUndo = document.createElement("button");
+      btnUndo.type = "button"; btnUndo.className = "xs-btn"; btnUndo.textContent = "↩"; btnUndo.title = "Undo";
+      const btnRedo = document.createElement("button");
+      btnRedo.type = "button"; btnRedo.className = "xs-btn"; btnRedo.textContent = "↪"; btnRedo.title = "Redo";
+      const btnPaper = document.createElement("button");
+      btnPaper.type = "button"; btnPaper.className = "xs-btn"; btnPaper.textContent = "🌗"; btnPaper.title = "Toggle Dark / Light canvas";
+      const btnClear = document.createElement("button");
+      btnClear.type = "button"; btnClear.className = "xs-btn"; btnClear.textContent = "🗑️"; btnClear.title = "Clear canvas";
+      const btnSave = document.createElement("button");
+      btnSave.type = "button"; btnSave.className = "xs-btn primary"; btnSave.dataset.sketchSave = "1"; btnSave.textContent = "💾 Save";
+      const btnSaveTerm = document.createElement("button");
+      btnSaveTerm.type = "button"; btnSaveTerm.className = "xs-btn"; btnSaveTerm.dataset.sketchSend = "1"; btnSaveTerm.textContent = "📤 Save & To Term";
+      btnSaveTerm.title = "Save PNG and paste its path into the active terminal";
+
+      tb.append(btnUndo, btnRedo, btnPaper, btnClear, btnSave, btnSaveTerm);
+      if (opts.onExitAnnotate) {
+        const btnBack = document.createElement("button");
+        btnBack.type = "button"; btnBack.className = "xs-btn"; btnBack.textContent = "✕ Done";
+        btnBack.onclick = () => opts.onExitAnnotate();
+        tb.appendChild(btnBack);
+      }
+
+      const wrap = document.createElement("div");
+      wrap.className = "sketch-canvas-wrap" + (state.paper === "light" ? " paper-light" : "");
+      const canvas = document.createElement("canvas");
+      canvas.className = "sketch-canvas tool-pen";
+      wrap.appendChild(canvas);
+      container.append(tb, wrap);
+
+      const ctx = canvas.getContext("2d");
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      const updateSaveLabel = () => {
+        btnSave.textContent = state.dirty ? "💾 Save ●" : "💾 Saved";
+      };
+      updateSaveLabel();
+
+      const resizeCanvas = () => {
+        const rect = wrap.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) return;
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+        redraw();
+      };
+
+      const drawElement = (g, el, isSelected) => {
+        g.save();
+        g.strokeStyle = el.color || "#e6edf3";
+        g.fillStyle = el.color || "#e6edf3";
+        g.lineWidth = el.width || 2.5;
+        g.lineCap = "round";
+        g.lineJoin = "round";
+
+        if (el.type === "pen" && Array.isArray(el.points) && el.points.length > 0) {
+          const pts = el.points;
+          if (pts.length === 1) {
+            g.beginPath();
+            g.arc(pts[0][0], pts[0][1], (el.width || 2.5) * 0.5, 0, Math.PI * 2);
+            g.fill();
+          } else {
+            for (let i = 1; i < pts.length; i++) {
+              const prev = pts[i - 1];
+              const curr = pts[i];
+              const p = curr[2] != null ? curr[2] : 0.5;
+              g.lineWidth = Math.max(1, (el.width || 2.5) * (0.55 + p * 1.15));
+              g.beginPath();
+              g.moveTo(prev[0], prev[1]);
+              g.lineTo(curr[0], curr[1]);
+              g.stroke();
+            }
+          }
+        } else if (el.type === "box") {
+          const x = Math.min(el.x, el.x + el.w), y = Math.min(el.y, el.y + el.h);
+          const w = Math.abs(el.w), h = Math.abs(el.h);
+          const r = Math.min(8, w / 4, h / 4);
+          g.beginPath();
+          g.moveTo(x + r, y);
+          g.arcTo(x + w, y, x + w, y + h, r);
+          g.arcTo(x + w, y + h, x, y + h, r);
+          g.arcTo(x, y + h, x, y, r);
+          g.arcTo(x, y, x + w, y, r);
+          g.closePath();
+          g.stroke();
+          if (el.label) drawCenteredLabel(g, el.label, x + w / 2, y + h / 2, el.color);
+        } else if (el.type === "tube") {
+          const x = Math.min(el.x, el.x + el.w), y = Math.min(el.y, el.y + el.h);
+          const w = Math.abs(el.w), h = Math.abs(el.h);
+          const rx = w / 2;
+          const ry = Math.min(Math.max(8, h * 0.16), h / 3, 28);
+          const cx = x + rx;
+          // Top ellipse
+          g.beginPath();
+          g.ellipse(cx, y + ry, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
+          g.stroke();
+          // Vertical walls
+          g.beginPath();
+          g.moveTo(x, y + ry);
+          g.lineTo(x, y + h - ry);
+          g.moveTo(x + w, y + ry);
+          g.lineTo(x + w, y + h - ry);
+          g.stroke();
+          // Bottom front arc
+          g.beginPath();
+          g.ellipse(cx, y + h - ry, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI);
+          g.stroke();
+          if (el.label) drawCenteredLabel(g, el.label, cx, y + h / 2 + ry * 0.2, el.color);
+        } else if (el.type === "oval") {
+          const x = Math.min(el.x, el.x + el.w), y = Math.min(el.y, el.y + el.h);
+          const w = Math.abs(el.w), h = Math.abs(el.h);
+          g.beginPath();
+          g.ellipse(x + w / 2, y + h / 2, Math.max(1, w / 2), Math.max(1, h / 2), 0, 0, Math.PI * 2);
+          g.stroke();
+          if (el.label) drawCenteredLabel(g, el.label, x + w / 2, y + h / 2, el.color);
+        } else if (el.type === "arrow") {
+          const { x1, y1, x2, y2 } = el;
+          g.beginPath();
+          g.moveTo(x1, y1);
+          g.lineTo(x2, y2);
+          g.stroke();
+          const ang = Math.atan2(y2 - y1, x2 - x1);
+          const headLen = Math.max(10, (el.width || 2.5) * 4.2);
+          g.beginPath();
+          g.moveTo(x2, y2);
+          g.lineTo(x2 - headLen * Math.cos(ang - Math.PI / 6), y2 - headLen * Math.sin(ang - Math.PI / 6));
+          g.moveTo(x2, y2);
+          g.lineTo(x2 - headLen * Math.cos(ang + Math.PI / 6), y2 - headLen * Math.sin(ang + Math.PI / 6));
+          g.stroke();
+        } else if (el.type === "text" && el.text) {
+          g.font = `600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+          g.textBaseline = "top";
+          g.fillText(el.text, el.x, el.y);
+        }
+
+        if (isSelected) {
+          const b = elementBounds(el);
+          if (b) {
+            g.strokeStyle = "#58a6ff";
+            g.lineWidth = 1.25;
+            g.setLineDash([4, 3]);
+            g.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+          }
+        }
+        g.restore();
+      };
+
+      const drawCenteredLabel = (g, text, cx, cy, color) => {
+        g.save();
+        g.fillStyle = color || "#e6edf3";
+        g.font = `600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+        g.textAlign = "center";
+        g.textBaseline = "middle";
+        g.fillText(text, cx, cy);
+        g.restore();
+      };
+
+      const elementBounds = (el) => {
+        if (el.type === "box" || el.type === "tube" || el.type === "oval") {
+          return { x: Math.min(el.x, el.x + el.w), y: Math.min(el.y, el.y + el.h), w: Math.abs(el.w), h: Math.abs(el.h) };
+        }
+        if (el.type === "arrow") {
+          const x = Math.min(el.x1, el.x2), y = Math.min(el.y1, el.y2);
+          return { x, y, w: Math.max(12, Math.abs(el.x2 - el.x1)), h: Math.max(12, Math.abs(el.y2 - el.y1)) };
+        }
+        if (el.type === "text") {
+          return { x: el.x, y: el.y, w: Math.max(24, (el.text || "").length * 9), h: 20 };
+        }
+        if (el.type === "pen" && el.points && el.points.length) {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          for (const pt of el.points) {
+            if (pt[0] < minX) minX = pt[0];
+            if (pt[1] < minY) minY = pt[1];
+            if (pt[0] > maxX) maxX = pt[0];
+            if (pt[1] > maxY) maxY = pt[1];
+          }
+          return { x: minX, y: minY, w: Math.max(10, maxX - minX), h: Math.max(10, maxY - minY) };
+        }
+        return null;
+      };
+
+      const hitTest = (px, py) => {
+        for (let i = state.elements.length - 1; i >= 0; i--) {
+          const b = elementBounds(state.elements[i]);
+          if (b && px >= b.x - 8 && px <= b.x + b.w + 8 && py >= b.y - 8 && py <= b.y + b.h + 8) {
+            return i;
+          }
+        }
+        return -1;
+      };
+
+      const moveElement = (el, dx, dy) => {
+        if (el.type === "box" || el.type === "tube" || el.type === "oval" || el.type === "text") {
+          el.x += dx; el.y += dy;
+        } else if (el.type === "arrow") {
+          el.x1 += dx; el.y1 += dy; el.x2 += dx; el.y2 += dy;
+        } else if (el.type === "pen" && el.points) {
+          for (const pt of el.points) { pt[0] += dx; pt[1] += dy; }
+        }
+      };
+
+      const renderScene = (g, widthCss, heightCss, showSelection) => {
+        g.fillStyle = state.paper === "light" ? "#ffffff" : "#0d1117";
+        g.fillRect(0, 0, widthCss, heightCss);
+        if (state.bgImg && state.bgLoaded) {
+          const scale = Math.min(widthCss / state.bgImg.naturalWidth, heightCss / state.bgImg.naturalHeight, 1);
+          const dw = state.bgImg.naturalWidth * scale;
+          const dh = state.bgImg.naturalHeight * scale;
+          g.drawImage(state.bgImg, (widthCss - dw) / 2, (heightCss - dh) / 2, dw, dh);
+        }
+        state.elements.forEach((el, idx) => drawElement(g, el, showSelection && idx === state.selectedIdx));
+        if (draftEl) drawElement(g, draftEl, false);
+      };
+
+      let draftEl = null;
+      let dragState = null;
+
+      const redraw = () => {
+        if (!ctx || canvas.width === 0 || canvas.height === 0) return;
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        renderScene(ctx, canvas.width / dpr, canvas.height / dpr, true);
+        ctx.restore();
+      };
+
+      const canvasCoords = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+      };
+
+      const openInlineTextInput = (x, y, initialVal, onCommit) => {
+        wrap.querySelectorAll(".sketch-text-input").forEach((n) => n.remove());
+        const inp = document.createElement("input");
+        inp.className = "sketch-text-input";
+        inp.value = initialVal || "";
+        inp.placeholder = "Label…";
+        inp.style.left = `${Math.max(4, Math.min(x, wrap.clientWidth - 140))}px`;
+        inp.style.top = `${Math.max(4, Math.min(y, wrap.clientHeight - 36))}px`;
+        let committed = false;
+        const finish = (save) => {
+          if (committed) return;
+          committed = true;
+          const val = inp.value.trim();
+          inp.remove();
+          if (save) onCommit(val);
+        };
+        inp.onkeydown = (e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") finish(true);
+          else if (e.key === "Escape") finish(false);
+        };
+        inp.onblur = () => finish(true);
+        wrap.appendChild(inp);
+        inp.focus();
+      };
+
+      canvas.addEventListener("dblclick", (ev) => {
+        const { x, y } = canvasCoords(ev);
+        const idx = hitTest(x, y);
+        if (idx >= 0) {
+          const el = state.elements[idx];
+          if (el.type === "box" || el.type === "tube" || el.type === "oval") {
+            openInlineTextInput(x, y, el.label || "", (val) => {
+              el.label = val;
+              pushHistory();
+              redraw();
+            });
+          } else if (el.type === "text") {
+            openInlineTextInput(el.x, el.y, el.text || "", (val) => {
+              if (val) el.text = val;
+              else state.elements.splice(idx, 1);
+              pushHistory();
+              redraw();
+            });
+          }
+        }
+      });
+
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 && ev.pointerType === "mouse") return;
+        if (dragState) return;
+        const { x, y } = canvasCoords(ev);
+        if (state.tool === "text") {
+          ev.preventDefault();
+          openInlineTextInput(x, y, "", (val) => {
+            if (!val) return;
+            state.elements.push({ type: "text", x, y, text: val, color: state.color, width: state.strokeWidth });
+            pushHistory();
+            redraw();
+          });
+          return;
+        }
+        if (state.tool === "erase") {
+          const idx = hitTest(x, y);
+          if (idx >= 0) {
+            state.elements.splice(idx, 1);
+            state.selectedIdx = -1;
+            pushHistory();
+            redraw();
+          }
+          dragState = { mode: "erase", pointerId: ev.pointerId };
+          canvas.setPointerCapture(ev.pointerId);
+          return;
+        }
+        if (state.tool === "select") {
+          const idx = hitTest(x, y);
+          state.selectedIdx = idx;
+          if (idx >= 0) {
+            dragState = { mode: "move", pointerId: ev.pointerId, idx, lastX: x, lastY: y, moved: false };
+            canvas.setPointerCapture(ev.pointerId);
+          }
+          redraw();
+          return;
+        }
+        const pressure = ev.pointerType === "pen" ? (ev.pressure || 0.5) : 0.5;
+        if (state.tool === "pen") {
+          draftEl = { type: "pen", color: state.color, width: state.strokeWidth, points: [[x, y, pressure]] };
+        } else if (state.tool === "box" || state.tool === "tube" || state.tool === "oval") {
+          draftEl = { type: state.tool, x, y, w: 0, h: 0, color: state.color, width: state.strokeWidth, label: "" };
+        } else if (state.tool === "arrow") {
+          draftEl = { type: "arrow", x1: x, y1: y, x2: x, y2: y, color: state.color, width: state.strokeWidth };
+        }
+        dragState = { mode: "draw", pointerId: ev.pointerId, startX: x, startY: y };
+        canvas.setPointerCapture(ev.pointerId);
+        redraw();
+      });
+
+      canvas.addEventListener("pointermove", (ev) => {
+        if (!dragState || ev.pointerId !== dragState.pointerId) return;
+        const { x, y } = canvasCoords(ev);
+        if (dragState.mode === "erase") {
+          const idx = hitTest(x, y);
+          if (idx >= 0) {
+            state.elements.splice(idx, 1);
+            pushHistory();
+            redraw();
+          }
+          return;
+        }
+        if (dragState.mode === "move") {
+          const dx = x - dragState.lastX, dy = y - dragState.lastY;
+          if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+            moveElement(state.elements[dragState.idx], dx, dy);
+            dragState.lastX = x; dragState.lastY = y; dragState.moved = true;
+            redraw();
+          }
+          return;
+        }
+        if (dragState.mode === "draw" && draftEl) {
+          if (draftEl.type === "pen") {
+            const pressure = ev.pointerType === "pen" ? (ev.pressure || 0.5) : 0.5;
+            draftEl.points.push([x, y, pressure]);
+          } else if (draftEl.type === "arrow") {
+            draftEl.x2 = x; draftEl.y2 = y;
+          } else {
+            let w = x - dragState.startX;
+            let h = y - dragState.startY;
+            if (ev.shiftKey && (draftEl.type === "oval" || draftEl.type === "box")) {
+              const side = Math.max(Math.abs(w), Math.abs(h));
+              w = Math.sign(w || 1) * side;
+              h = Math.sign(h || 1) * side;
+            }
+            draftEl.w = w; draftEl.h = h;
+          }
+          redraw();
+        }
+      });
+
+      const finishPointer = (ev) => {
+        if (!dragState || ev.pointerId !== dragState.pointerId) return;
+        try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+        if (dragState.mode === "move" && dragState.moved) {
+          pushHistory();
+        } else if (dragState.mode === "draw" && draftEl) {
+          const valid = draftEl.type === "pen"
+            ? draftEl.points.length >= 1
+            : draftEl.type === "arrow"
+              ? Math.hypot(draftEl.x2 - draftEl.x1, draftEl.y2 - draftEl.y1) >= 4
+              : (Math.abs(draftEl.w) >= 4 || Math.abs(draftEl.h) >= 4);
+          if (valid) {
+            state.elements.push(draftEl);
+            pushHistory();
+          }
+          draftEl = null;
+        }
+        dragState = null;
+        redraw();
+      };
+      canvas.addEventListener("pointerup", finishPointer);
+      canvas.addEventListener("pointercancel", finishPointer);
+
+      btnUndo.onclick = () => {
+        if (state.historyPos <= 0) return;
+        state.historyPos--;
+        state.elements = JSON.parse(state.history[state.historyPos]);
+        state.selectedIdx = -1;
+        state.dirty = true;
+        updateSaveLabel();
+        redraw();
+      };
+      btnRedo.onclick = () => {
+        if (state.historyPos >= state.history.length - 1) return;
+        state.historyPos++;
+        state.elements = JSON.parse(state.history[state.historyPos]);
+        state.selectedIdx = -1;
+        state.dirty = true;
+        updateSaveLabel();
+        redraw();
+      };
+      btnPaper.onclick = () => {
+        state.paper = state.paper === "dark" ? "light" : "dark";
+        wrap.classList.toggle("paper-light", state.paper === "light");
+        updatePaletteColors();
+        state.dirty = true;
+        updateSaveLabel();
+        redraw();
+      };
+      btnClear.onclick = () => {
+        if (!state.elements.length) return;
+        state.elements = [];
+        state.selectedIdx = -1;
+        pushHistory();
+        redraw();
+      };
+
+      const exportPngBlob = () => new Promise((resolve) => {
+        const exportCanvas = document.createElement("canvas");
+        const w = Math.max(1, Math.round(canvas.width / dpr));
+        const h = Math.max(1, Math.round(canvas.height / dpr));
+        exportCanvas.width = w * 2;
+        exportCanvas.height = h * 2;
+        const eg = exportCanvas.getContext("2d");
+        eg.setTransform(2, 0, 0, 2, 0, 0);
+        renderScene(eg, w, h, false);
+        exportCanvas.toBlob((blob) => resolve(blob), "image/png");
+      });
+
+      let isSaving = false;
+      const saveSketch = async (alsoSendToTerm = false) => {
+        if (isSaving) return null;
+        isSaving = true;
+        const targetWsId = opts.wsId;
+        const targetSketchPath = opts.sketchPath || null;
+        const targetEtag = opts.sketchEtag || (openFileState && openFileState.wsId === targetWsId && openFileState.path === targetSketchPath ? openFileState.etag : null);
+        try {
+          btnSave.textContent = "Saving…";
+          const pngBlob = await exportPngBlob();
+          if (!pngBlob) throw new Error("Failed to encode PNG");
+          const pngRes = await fetch(
+            `/api/v1/workspaces/${targetWsId}/file/raw?path=${encodeURIComponent(opts.pngPath)}`,
+            { method: "PUT", headers: { "Content-Type": "image/png" }, body: pngBlob }
+          );
+          if (!pngRes.ok) {
+            const errTxt = await pngRes.text().catch(() => `HTTP ${pngRes.status}`);
+            throw new Error(errTxt);
+          }
+
+          if (opts.mode === "sketch" && targetSketchPath && targetEtag) {
+            const jsonText = JSON.stringify({ version: 1, paper: state.paper, elements: state.elements }, null, 2);
+            const updated = await api(`/api/v1/workspaces/${targetWsId}/file`, {
+              method: "PUT",
+              body: JSON.stringify({ path: targetSketchPath, etag: targetEtag, content: jsonText }),
+            });
+            opts.sketchEtag = updated.etag;
+            if (openFileState && openFileState.wsId === targetWsId && openFileState.path === targetSketchPath) {
+              openFileState.etag = updated.etag;
+              openFileState.sizeBytes = updated.size_bytes;
+              openFileState.originalContent = updated.content;
+              if (monacoReady && monacoEditor) {
+                monacoEditor.setValue(updated.content);
+                monacoLoadedFileKey = `${openFileState.wsId}:${openFileState.path}:${updated.etag}`;
+              }
+            }
+          }
+
+          state.dirty = false;
+          updateSaveLabel();
+          await reloadTree();
+          if (alsoSendToTerm) {
+            sendPathToTerminal(opts.pngPath);
+          }
+          return opts.pngPath;
+        } catch (e) {
+          btnSave.textContent = "💾 Save ●";
+          alert("Sketch save failed: " + e.message);
+          return null;
+        } finally {
+          isSaving = false;
+        }
+      };
+
+      btnSave.onclick = () => saveSketch(false);
+      btnSaveTerm.onclick = () => saveSketch(true);
+
+      if (opts.bgImageUrl) {
+        const bg = new Image();
+        bg.onload = () => { state.bgImg = bg; state.bgLoaded = true; redraw(); };
+        bg.src = opts.bgImageUrl;
+      }
+
+      const ro = new ResizeObserver(() => resizeCanvas());
+      ro.observe(wrap);
+      requestAnimationFrame(() => resizeCanvas());
+
+      activeSketchCtx = {
+        state,
+        saveSketch,
+        deleteSelected: () => {
+          if (state.selectedIdx >= 0 && state.selectedIdx < state.elements.length) {
+            state.elements.splice(state.selectedIdx, 1);
+            state.selectedIdx = -1;
+            pushHistory();
+            redraw();
+          }
+        },
+        destroy: () => { ro.disconnect(); },
+      };
+      return activeSketchCtx;
+    }
+
     async function loadFileIntoEditor(wsId, filePath) {
       const seq = ++fileLoadSeq;
       const isMd = filePath.toLowerCase().endsWith(".md");
       const isImg = isImagePath(filePath);
       const isSvg = isSvgPath(filePath);
       const isPdf = isPdfPath(filePath);
+      const isSketch = isSketchPath(filePath);
 
       if ((isImg && !isSvg) || isPdf) {
         const meta = await fetchMediaMetadata(wsId, filePath);
@@ -2935,6 +3745,7 @@
           isBinary: true,
           isMarkdown: false,
           isSvg: false,
+          isSketch: false,
           mediaKind: isPdf ? "pdf" : "image",
           previewMode: true,
         };
@@ -2954,8 +3765,9 @@
         isBinary: data.is_binary,
         isMarkdown: isMd,
         isSvg,
+        isSketch,
         mediaKind: isSvg ? "image" : null,
-        previewMode: isSvg ? true : (isMd && isMobileViewport()),
+        previewMode: (isSvg || isSketch) ? true : (isMd && isMobileViewport()),
       };
       applyOpenFileToEditor();
       updateMobileChrome();
@@ -2989,15 +3801,62 @@
       document.getElementById("editor-empty").style.display = "none";
       const stage = document.getElementById("editor-stage");
       if (stage) stage.style.display = "flex";
-      const canTogglePreview = Boolean(openFileState.isMarkdown || openFileState.isSvg);
+      const sendBtn = document.getElementById("btn-send-path-term");
+      if (sendBtn) sendBtn.style.display = "inline-block";
+      const canTogglePreview = Boolean(openFileState.isMarkdown || openFileState.isSvg || openFileState.isSketch);
       document.getElementById("btn-md-preview").style.display = canTogglePreview ? "inline-block" : "none";
-      document.getElementById("btn-save-file").style.display = (openFileState.isBinary || (openFileState.mediaKind && !openFileState.isSvg)) ? "none" : "inline-block";
+      document.getElementById("btn-save-file").style.display = (openFileState.isBinary || (openFileState.mediaKind && !openFileState.isSvg) || (openFileState.isSketch && openFileState.previewMode)) ? "none" : "inline-block";
       const p1Title = document.getElementById("pane1-title");
       if (p1Title) p1Title.textContent = openFileState.path.split("/").pop() || openFileState.path;
       const p1MdBtn = document.getElementById("btn-pane1-md-preview");
       if (p1MdBtn) {
         p1MdBtn.style.display = canTogglePreview ? "inline-block" : "none";
         p1MdBtn.textContent = openFileState.previewMode ? "Source" : "Preview";
+      }
+
+      const sv = document.getElementById("sketch-viewer");
+      if (openFileState.isSketch && openFileState.previewMode) {
+        document.getElementById("monaco-host").style.display = "none";
+        document.getElementById("md-preview").style.display = "none";
+        const mv = document.getElementById("media-viewer");
+        if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
+        const fileKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
+        const rawJson = (monacoReady && monacoEditor && monacoLoadedFileKey === fileKey)
+          ? monacoEditor.getValue()
+          : openFileState.originalContent;
+        if (monacoReady && monacoEditor && monacoLoadedFileKey !== fileKey) {
+          window.monaco.editor.setModelLanguage(monacoEditor.getModel(), "json");
+          monacoEditor.setValue(openFileState.originalContent);
+          monacoEditor.updateOptions({ readOnly: false });
+          monacoLoadedFileKey = fileKey;
+        }
+        let parsedDoc = { version: 1, paper: "dark", elements: [] };
+        try { parsedDoc = JSON.parse(rawJson || "{}"); } catch (_) {}
+        mountArchitectSketchpad(sv, {
+          mode: "sketch",
+          wsId: openFileState.wsId,
+          sketchPath: openFileState.path,
+          sketchEtag: openFileState.etag,
+          pngPath: openFileState.path.replace(/\.sketch\.json$/i, ".png"),
+          initialDoc: parsedDoc,
+        });
+        document.getElementById("btn-md-preview").textContent = "Source";
+        updateScrollSyncButton();
+        return;
+      }
+      if (sv) {
+        if (activeSketchCtx && activeSketchCtx.state && activeSketchCtx.state.dirty && openFileState.isSketch && monacoReady && monacoEditor) {
+          const serialized = JSON.stringify({
+            version: 1,
+            paper: activeSketchCtx.state.paper,
+            elements: activeSketchCtx.state.elements,
+          }, null, 2);
+          monacoEditor.setValue(serialized);
+          monacoLoadedFileKey = `${openFileState.wsId}:${openFileState.path}:${openFileState.etag}`;
+        }
+        destroyActiveSketch();
+        sv.style.display = "none";
+        sv.innerHTML = "";
       }
 
       const mv = document.getElementById("media-viewer");
@@ -3056,7 +3915,7 @@
     }
 
     function toggleMarkdownPreview() {
-      if (!openFileState || (!openFileState.isMarkdown && !openFileState.isSvg)) return;
+      if (!openFileState || (!openFileState.isMarkdown && !openFileState.isSvg && !openFileState.isSketch)) return;
       openFileState.previewMode = !openFileState.previewMode;
       applyOpenFileToEditor();
     }
@@ -3657,6 +4516,7 @@
       fileSyncInFlight = true;
       try {
         if (openFileState.mediaKind && !openFileState.isSvg) {
+          if (activeSketchCtx && activeSketchCtx.state && activeSketchCtx.state.dirty) return;
           const res = await fetch(
             `/api/v1/workspaces/${snapWsId}/file/raw?path=${encodeURIComponent(snapPath)}`,
             { method: "HEAD", headers: { "If-None-Match": snapEtag }, cache: "no-store" }
@@ -3689,9 +4549,10 @@
         if (data.etag === openFileState.etag) return;
 
         const isDirty = !forceOverwrite
-          && monacoReady && monacoEditor
-          && !openFileState.isBinary
-          && monacoEditor.getValue() !== openFileState.originalContent;
+          && (
+            (activeSketchCtx && activeSketchCtx.state && activeSketchCtx.state.dirty)
+            || (monacoReady && monacoEditor && !openFileState.isBinary && monacoEditor.getValue() !== openFileState.originalContent)
+          );
 
         if (isDirty) {
           pendingExternalFile = data;
@@ -5495,7 +6356,8 @@
     const KEYBINDING_DEFS = [
       { id: "shortcuts.toggle", label: "Toggle Cockpit Shortcuts (ON/OFF)", scope: "always", defaultChord: "Alt+Shift+K", run: () => toggleShortcutsEnabled() },
       { id: "shortcuts.open", label: "Open Keyboard Shortcuts", scope: "global", defaultChord: "Ctrl+Alt+K", run: () => openShortcutsModal() },
-      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState) { if (!pane2FileState.previewMode) savePane2File(); } else { saveCurrentFile(); } } },
+      { id: "editor.save", label: "Save Active File", scope: "global", defaultChord: "Ctrl+S", run: () => { if (activeEditorSubpane === 2 && isEditorSplit && pane2FileState) { if (!pane2FileState.previewMode) savePane2File(); } else if (activeSketchCtx) { activeSketchCtx.saveSketch(false); } else { saveCurrentFile(); } } },
+      { id: "editor.sendPathToTerminal", label: "Paste Active File Path to Terminal", scope: "global", defaultChord: "Alt+Shift+T", run: () => sendActiveFilePathToTerminal() },
       { id: "editor.split", label: "Toggle Split Editor", scope: "global", defaultChord: "Ctrl+\\", run: () => toggleEditorSplit() },
       { id: "editor.togglePreview", label: "Toggle Markdown Preview", scope: "global", defaultChord: "Ctrl+Shift+M", run: () => { if (activeEditorSubpane === 2 && isEditorSplit) togglePane2MarkdownPreview(); else toggleMarkdownPreview(); } },
       { id: "editor.toggleScrollSync", label: "Toggle Markdown Scroll Sync", scope: "global", defaultChord: "Alt+Shift+S", run: () => toggleScrollSyncLock() },
@@ -5757,6 +6619,19 @@
       // 4. Never fire background shortcuts while any modal is open or a text input has focus
       if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput()) return;
 
+      // Delete selected sketch shape ONLY when Sketchpad is active, Pane 1 is focused, and no text input/Monaco has focus
+      if (activeSketchCtx && !isFocusInsideTerminal() && activeEditorSubpane === 1 && (ev.key === "Delete" || ev.key === "Backspace") && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        const ae = document.activeElement;
+        const aeTag = ae ? (ae.tagName || "").toUpperCase() : "";
+        const inInputOrPane2 = Boolean(ae && (aeTag === "INPUT" || aeTag === "TEXTAREA" || aeTag === "SELECT" || ae.isContentEditable || (ae.closest && ae.closest("#editor-pane-2"))));
+        if (!inInputOrPane2 && activeSketchCtx.state.selectedIdx >= 0) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          activeSketchCtx.deleteSelected();
+          return;
+        }
+      }
+
       const inTerm = isFocusInsideTerminal();
       for (const def of KEYBINDING_DEFS) {
         if (def.id === "shortcuts.toggle") continue;
@@ -5781,6 +6656,8 @@
       getSplitState: () => ({ isEditorSplit, splitOrientation, scrollSyncLocked }),
       getShortcutsState: () => ({ enabled: shortcutsConfig.enabled, overrides: { ...shortcutsConfig.overrides }, wordWrap: editorWordWrap }),
       openTerminalFileLink,
+      getActiveFileTerminalRef,
+      getSketchElementsCount: () => activeSketchCtx ? activeSketchCtx.state.elements.length : 0,
       getAppState: () => appState,
     };
 

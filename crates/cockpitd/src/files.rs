@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB safety cap for text/code viewing
 const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB safety cap for images & PDFs
+const MAX_MEDIA_WRITE_BYTES: usize = 10 * 1024 * 1024; // 10 MiB cap for saved PNG sketches/annotations
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const HIDDEN_DIRS: &[&str] = &[".git"];
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -166,6 +168,61 @@ pub fn read_raw_media(
         etag,
         size_bytes: read_len,
         bytes,
+    })
+}
+
+/// Atomically writes a validated PNG image strictly inside `workspace_root` (10 MiB cap).
+pub fn write_raw_png_atomic(
+    workspace_root: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<RawMediaMeta, FileApiError> {
+    if bytes.len() > MAX_MEDIA_WRITE_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
+    if bytes.len() < PNG_MAGIC.len() || bytes.get(..PNG_MAGIC.len()) != Some(PNG_MAGIC.as_slice()) {
+        return Err(FileApiError::InvalidPath(
+            "raw media upload must be a valid PNG image".to_owned(),
+        ));
+    }
+    let (_canonical_root, target, normalized) =
+        resolve_new_contained_path(workspace_root, rel_path)?;
+    if media_mime_from_path(&target) != Some("image/png") {
+        return Err(FileApiError::UnsupportedMediaType(normalized));
+    }
+    reject_protected_config_write(&target, &normalized)?;
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let existing_perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    let parent = target
+        .parent()
+        .ok_or_else(|| FileApiError::InvalidPath(normalized.clone()))?;
+    let tmp_path = parent.join(format!(".cockpit-png-{}.tmp", Uuid::new_v4()));
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if let Some(perms) = existing_perms {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+        fs::rename(&tmp_path, &target)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(FileApiError::Io(err));
+    }
+
+    let meta = fs::metadata(&target)?;
+    Ok(RawMediaMeta {
+        mime: "image/png",
+        etag: stat_etag(&meta),
+        size_bytes: meta.len(),
     })
 }
 
@@ -738,6 +795,19 @@ pub fn read_raw_media_multi(
     let named = named_roots(roots);
     let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
     read_raw_media(root_dir, &inner)
+}
+
+pub fn write_raw_png_multi(
+    roots: &[PathBuf],
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<RawMediaMeta, FileApiError> {
+    if let [single] = roots {
+        return write_raw_png_atomic(single, rel_path, bytes);
+    }
+    let named = named_roots(roots);
+    let (_slug, root_dir, inner) = split_multi_root(&named, rel_path)?;
+    write_raw_png_atomic(root_dir, &inner, bytes)
 }
 
 pub fn write_file_atomic_multi(

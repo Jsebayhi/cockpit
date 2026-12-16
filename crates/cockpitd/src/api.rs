@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::files::{
     create_directory_multi, create_file_multi, delete_path_multi, head_raw_media_multi,
     list_directory_multi, read_file_view_multi, read_raw_media_multi, rename_path_multi,
-    write_file_atomic_multi, FileApiError,
+    write_file_atomic_multi, write_raw_png_multi, FileApiError,
 };
 use crate::state::{AppState, IngressChannel};
 
@@ -1944,6 +1944,31 @@ pub async fn get_workspace_file_raw(
         media.size_bytes,
     );
     Ok(resp)
+}
+
+pub async fn put_workspace_file_raw(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_ws_id): AxumPath<Uuid>,
+    Query(query): Query<PathQuery>,
+    body: axum::body::Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let roots = workspace_roots(&app, raw_ws_id)?;
+    let rel = query
+        .path
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing 'path' query parameter"))?;
+    let rel_for_write = rel.clone();
+    let meta =
+        tokio::task::spawn_blocking(move || write_raw_png_multi(&roots, &rel_for_write, &body))
+            .await
+            .map_err(|_| ApiError::internal("media write task failed"))??;
+
+    emit_file_changed(&app, raw_ws_id, "created", &rel, Some(&meta.etag));
+    Ok(Json(serde_json::json!({
+        "path": rel,
+        "etag": meta.etag,
+        "size_bytes": meta.size_bytes,
+        "mime": meta.mime,
+    })))
 }
 
 #[derive(Deserialize)]

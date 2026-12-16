@@ -1112,3 +1112,89 @@ def test_image_svg_and_pdf_viewer_with_zoom_and_split(browser: Browser, live_dae
     expect(pg.locator("#editor-pane-2")).to_be_visible()
     expect(pg.locator("#media-viewer-2 img")).to_be_visible()
     ctx.close()
+
+
+def test_architect_sketchpad_and_send_path_to_terminal(browser: Browser, live_daemon: str) -> None:
+    """Verify universal Send Path to Terminal button, Architect Sketchpad (Box/Tube/Oval/Pen + PNG/JSON save), and Image Annotator."""
+    import base64
+    import json
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws_root = Path(state["workspaces"][0]["root_path"])
+
+    # 1. Universal Send Path to Terminal button appears for regular files (with line range when selected)
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(pg.locator('#tab-bar .tab.active[data-path="file_a.txt"]')).to_be_visible()
+    pg.wait_for_function("() => window.__cockpitDebug.getActiveFileTerminalRef() === 'file_a.txt'", timeout=4000)
+    expect(pg.locator("#btn-send-path-term")).to_be_visible()
+    pg.locator("#btn-send-path-term").click()
+
+    # 2. Create a new Architecture Sketch via +🎨 button
+    pg.locator("#btn-new-sketch").click()
+    expect(pg.locator("#sketch-viewer")).to_be_visible()
+    sketch_rel = pg.evaluate("window.__cockpitDebug.getOpenFileState().path")
+    assert sketch_rel.endswith(".sketch.json")
+    expected_png_rel = sketch_rel.replace(".sketch.json", ".png")
+    assert pg.evaluate("window.__cockpitDebug.getActiveFileTerminalRef()") == expected_png_rel
+
+    canvas_box = pg.locator("#sketch-viewer canvas.sketch-canvas").bounding_box()
+    assert canvas_box is not None
+    cx, cy = canvas_box["x"] + 80, canvas_box["y"] + 80
+
+    # Draw Box, Tube, Oval, and Free Draw stroke
+    for idx, tool in enumerate(("box", "tube", "oval", "pen")):
+        pg.locator(f'#sketch-viewer button[data-sketch-tool="{tool}"]').click()
+        ox = cx + idx * 95
+        pg.mouse.move(ox, cy)
+        pg.mouse.down()
+        pg.mouse.move(ox + 60, cy + 50, steps=4)
+        pg.mouse.up()
+
+    assert pg.evaluate("window.__cockpitDebug.getSketchElementsCount()") == 4
+
+    # Regression (H1 & H2): Text tool stays focused on click, accepts Backspace without deleting shapes
+    pg.locator('#sketch-viewer button[data-sketch-tool="text"]').click()
+    pg.mouse.click(cx + 20, cy + 120)
+    txt_inp = pg.locator("#sketch-viewer input.sketch-text-input")
+    expect(txt_inp).to_be_visible()
+    pg.keyboard.type("APIx")
+    pg.keyboard.press("Backspace")
+    pg.keyboard.press("Enter")
+    assert pg.evaluate("window.__cockpitDebug.getSketchElementsCount()") == 5
+
+    # 3. Save writes both .sketch.json (5 elements) and valid PNG sidecar on disk
+    pg.locator('#sketch-viewer button[data-sketch-save="1"]').click()
+    pg.wait_for_function(
+        "() => document.querySelector('#sketch-viewer button[data-sketch-save=\"1\"]')?.textContent?.includes('Saved')",
+        timeout=4000,
+    )
+    saved_json = json.loads((ws_root / sketch_rel).read_text())
+    assert len(saved_json["elements"]) == 5
+    saved_png = (ws_root / expected_png_rel).read_bytes()
+    assert saved_png.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # 4. Image Annotator: open a PNG, click ✏️ Annotate, draw, and save -annotated.png
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    (ws_root / "ui-shot.png").write_bytes(base64.b64decode(png_b64))
+    pg.locator('#pane-files button[title="Refresh"]').click()
+    pg.locator('#file-tree .tree-node[data-path="ui-shot.png"]').click()
+    expect(pg.locator('#media-viewer button:has-text("Annotate")')).to_be_visible()
+    pg.locator('#media-viewer button:has-text("Annotate")').click()
+    expect(pg.locator("#sketch-viewer")).to_be_visible()
+    pg.mouse.move(cx, cy)
+    pg.mouse.down()
+    pg.mouse.move(cx + 40, cy + 40, steps=3)
+    pg.mouse.up()
+    pg.locator('#sketch-viewer button[data-sketch-save="1"]').click()
+    pg.wait_for_function(
+        "() => document.querySelector('#sketch-viewer button[data-sketch-save=\"1\"]')?.textContent?.includes('Saved')",
+        timeout=4000,
+    )
+    annotated_png = (ws_root / "ui-shot-annotated.png").read_bytes()
+    assert annotated_png.startswith(b"\x89PNG\r\n\x1a\n")
+    ctx.close()
