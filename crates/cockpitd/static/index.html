@@ -308,6 +308,27 @@
     .media-viewer {
       flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
     }
+    .web-tab-viewer {
+      flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
+    }
+    .web-tab-bar {
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
+    }
+    .bctx-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+      padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); white-space: nowrap;
+    }
+    .bctx-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .web-tab-stage {
+      flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px;
+      overflow: auto;
+    }
+    .web-tab-card {
+      max-width: 520px; width: 100%; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+    }
     .media-toolbar {
       height: 32px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1012,6 +1033,7 @@
         <div class="editor-bar">
           <div id="tab-bar" class="tabs"></div>
           <div class="editor-actions">
+            <button type="button" id="btn-new-web-tab" class="icon-btn" onclick="openWebTabModal()" title="Open Web Tab (Browsing Context)" aria-label="Open Web Tab">+🌐</button>
             <button type="button" id="btn-md-preview" class="icon-btn" style="display:none" onclick="toggleMarkdownPreview()" title="Toggle Preview / Source" aria-label="Preview">👁</button>
             <button type="button" id="btn-split-editor" class="icon-btn" onclick="toggleEditorSplit()" title="Split Editor (Markdown: Source + Synced Preview)" aria-label="Split Editor">◫</button>
             <button type="button" id="btn-save-file" style="display:none;padding:3px 8px;font-size:11.5px" class="primary" onclick="saveCurrentFile()">Save ●</button>
@@ -1040,6 +1062,7 @@
             <iframe id="md-preview" sandbox="allow-same-origin" title="Markdown Preview"></iframe>
             <div id="media-viewer" class="media-viewer" style="display:none"></div>
             <div id="sketch-viewer" class="sketch-viewer" style="display:none"></div>
+            <div id="web-tab-viewer" class="web-tab-viewer" style="display:none"></div>
           </div>
           <div id="resizer-editor-split" class="split-resizer" title="Drag to resize split panes (double-click to reset)"></div>
           <div id="editor-pane-2" class="editor-subpane hidden" onmousedown="setActiveEditorSubpane(2)">
@@ -1126,6 +1149,52 @@
         <span id="term-dims">80 × 24</span>
       </div>
     </footer>
+
+    <!-- Modal: Open Web Tab & Manage Browsing Contexts -->
+    <div id="web-tab-modal" class="modal-bg" onclick="if(event.target===this) closeWebTabModal()">
+      <div class="modal" style="max-width:480px">
+        <div class="modal-hdr">
+          <strong>🌐 Open Web Tab (Browsing Context)</strong>
+          <button type="button" class="icon-btn" onclick="closeWebTabModal()">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <label for="web-tab-url">URL (http:// or https://)</label>
+            <input id="web-tab-url" type="url" placeholder="https://docs.google.com/presentation/..." onkeydown="if(event.key==='Enter'){event.preventDefault();submitWebTabModal();}" />
+          </div>
+          <div class="field">
+            <label for="web-tab-title">Tab Title (optional)</label>
+            <input id="web-tab-title" type="text" placeholder="Auto-filled from hostname" onkeydown="if(event.key==='Enter'){event.preventDefault();submitWebTabModal();}" />
+          </div>
+          <div class="field">
+            <label for="web-tab-bctx-select">Browsing Context (isolated login/cookie jar)</label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <select id="web-tab-bctx-select" style="flex:1"></select>
+              <button type="button" id="btn-del-bctx" class="xs-btn danger" onclick="deleteSelectedBrowsingContext()" title="Delete selected Browsing Context">✕</button>
+            </div>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+            <label style="font-size:11.5px;color:var(--muted);font-weight:600">Create New Browsing Context</label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input id="web-bctx-new-name" type="text" placeholder="e.g. Work, Personal, Client-A" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();createBrowsingContextFromModal();}" />
+              <select id="web-bctx-new-color" style="width:92px" title="Badge color">
+                <option value="#388bfd">Blue</option>
+                <option value="#3fb950">Green</option>
+                <option value="#a371f7">Purple</option>
+                <option value="#d29922">Amber</option>
+                <option value="#f85149">Red</option>
+              </select>
+              <button type="button" id="btn-create-bctx" class="xs-btn" onclick="createBrowsingContextFromModal()">+ Add</button>
+            </div>
+          </div>
+          <div id="web-tab-modal-err" style="color:var(--red);font-size:12px;display:none"></div>
+        </div>
+        <div class="modal-ftr">
+          <button type="button" onclick="closeWebTabModal()">Cancel</button>
+          <button type="button" id="btn-submit-web-tab" class="primary" onclick="submitWebTabModal()">Open Web Tab</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Floating File Tree Context Menu -->
     <div id="fs-context-menu" class="tab-ctx-menu" role="menu">
@@ -3309,6 +3378,8 @@
       if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
       const sv = document.getElementById("sketch-viewer");
       if (sv) { sv.style.display = "none"; sv.innerHTML = ""; }
+      const wv = document.getElementById("web-tab-viewer");
+      if (wv) { wv.style.display = "none"; wv.innerHTML = ""; }
       destroyActiveSketch();
       document.getElementById("btn-md-preview").style.display = "none";
       document.getElementById("btn-save-file").style.display = "none";
@@ -3354,7 +3425,261 @@
       setMobilePane("editor");
     }
 
-    async function focusTabInCurrentContext(tabId, wsId, filePath) {
+    function safeHexColor(c) {
+      return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c.trim())) ? c.trim() : "#388bfd";
+    }
+
+    function getBrowsingContextById(bctxId) {
+      return (appState.browsing_contexts || []).find((c) => c.id === bctxId) || null;
+    }
+
+    function slugifyBrowsingContextId(name) {
+      const slug = String(name || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 32);
+      return slug;
+    }
+
+    function renderBrowsingContextOptions(selectedId) {
+      const sel = document.getElementById("web-tab-bctx-select");
+      if (!sel) return;
+      const list = appState.browsing_contexts || [];
+      sel.innerHTML = "";
+      for (const c of list) {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = `${c.name} (${c.id})`;
+        if (selectedId && c.id === selectedId) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      const delBtn = document.getElementById("btn-del-bctx");
+      if (delBtn) delBtn.disabled = list.length <= 1;
+    }
+
+    function openWebTabModal() {
+      const modal = document.getElementById("web-tab-modal");
+      const err = document.getElementById("web-tab-modal-err");
+      if (err) { err.style.display = "none"; err.textContent = ""; }
+      renderBrowsingContextOptions();
+      const urlInp = document.getElementById("web-tab-url");
+      const titleInp = document.getElementById("web-tab-title");
+      if (urlInp) urlInp.value = "";
+      if (titleInp) titleInp.value = "";
+      if (modal) modal.classList.add("open");
+      if (urlInp) urlInp.focus();
+    }
+
+    function closeWebTabModal() {
+      const modal = document.getElementById("web-tab-modal");
+      if (modal) modal.classList.remove("open");
+    }
+
+    async function createBrowsingContextFromModal() {
+      const nameInp = document.getElementById("web-bctx-new-name");
+      const colorSel = document.getElementById("web-bctx-new-color");
+      const err = document.getElementById("web-tab-modal-err");
+      const name = (nameInp?.value || "").trim();
+      const id = slugifyBrowsingContextId(name);
+      if (!name || !id) {
+        if (err) { err.textContent = "Enter a valid context name (letters/numbers)."; err.style.display = "block"; }
+        return;
+      }
+      try {
+        if (err) err.style.display = "none";
+        const created = await api("/api/v1/browsing-contexts", {
+          method: "POST",
+          body: JSON.stringify({ id, name, color: colorSel?.value || "#388bfd" }),
+        });
+        appState = await api("/api/v1/state");
+        if (nameInp) nameInp.value = "";
+        renderBrowsingContextOptions(created.id);
+      } catch (e) {
+        if (err) { err.textContent = e.message || "Failed to create context"; err.style.display = "block"; }
+      }
+    }
+
+    async function deleteSelectedBrowsingContext() {
+      const sel = document.getElementById("web-tab-bctx-select");
+      const err = document.getElementById("web-tab-modal-err");
+      if (!sel || !sel.value) return;
+      try {
+        if (err) err.style.display = "none";
+        await api(`/api/v1/browsing-contexts/${encodeURIComponent(sel.value)}`, { method: "DELETE" });
+        appState = await api("/api/v1/state");
+        renderBrowsingContextOptions();
+        const nav = getCurrentNav();
+        const wsId = isAmbientActive() ? getActiveWorkspace()?.id : getActiveSession()?.workspace_id;
+        await syncEditorToCurrentNav(wsId, nav);
+      } catch (e) {
+        if (err) { err.textContent = e.message || "Failed to delete context"; err.style.display = "block"; }
+      }
+    }
+
+    async function submitWebTabModal() {
+      const urlInp = document.getElementById("web-tab-url");
+      const titleInp = document.getElementById("web-tab-title");
+      const sel = document.getElementById("web-tab-bctx-select");
+      const err = document.getElementById("web-tab-modal-err");
+      const rawUrl = (urlInp?.value || "").trim();
+      const bctxId = sel?.value || "";
+      if (!rawUrl || !bctxId) {
+        if (err) { err.textContent = "Enter an http(s) URL and choose a Browsing Context."; err.style.display = "block"; }
+        return;
+      }
+      let title = (titleInp?.value || "").trim();
+      if (!title) {
+        try { title = new URL(rawUrl).hostname || rawUrl; } catch { title = rawUrl.slice(0, 32); }
+      }
+      const wsObj = getActiveWorkspace();
+      const active = getActiveSession();
+      const ambientOn = isAmbientActive();
+      const payload = { kind: "web", url: rawUrl, browsing_context_id: bctxId };
+      try {
+        if (err) err.style.display = "none";
+        let createdTab;
+        if (ambientOn) {
+          if (!wsObj) throw new Error("Add a workspace first.");
+          createdTab = await api("/api/v1/ambient/tabs", {
+            method: "POST",
+            body: JSON.stringify({ workspace_id: wsObj.id, title, payload }),
+          });
+        } else if (active) {
+          createdTab = await api(`/api/v1/sessions/${active.id}/tabs`, {
+            method: "POST",
+            body: JSON.stringify({ title, payload }),
+          });
+        } else {
+          throw new Error("Add a workspace or session first.");
+        }
+        closeWebTabModal();
+        appState = await api("/api/v1/state");
+        renderNavCtxControls();
+        const nav = getCurrentNav();
+        const resolvedWsId = ambientOn ? wsObj?.id : active?.workspace_id;
+        renderTabs(nav, resolvedWsId);
+        renderWebTabViewer(createdTab);
+        renderTree();
+        setMobilePane("editor");
+      } catch (e) {
+        if (err) { err.textContent = e.message || "Invalid web tab URL"; err.style.display = "block"; }
+      }
+    }
+
+    async function launchLocalChromeForWebTab(bctxId, url) {
+      const note = document.getElementById("web-tab-launch-status");
+      try {
+        await api(`/api/v1/browsing-contexts/${encodeURIComponent(bctxId)}/open-local`, {
+          method: "POST",
+          body: JSON.stringify({ url }),
+        });
+        if (note) { note.textContent = "✓ Opened isolated Chrome profile on host desktop."; note.style.color = "var(--green)"; }
+      } catch (e) {
+        if (note) { note.textContent = `⚠️ ${e.message || "Only available from host desktop"}`; note.style.color = "var(--amber)"; }
+      }
+    }
+
+    function renderWebTabViewer(tab) {
+      if (!tab || !tab.payload || tab.payload.kind !== "web") return;
+      fileLoadSeq++;
+      openFileState = null;
+      monacoLoadedFileKey = null;
+      pendingExternalFile = null;
+      const syncBanner = document.getElementById("file-sync-banner");
+      if (syncBanner) syncBanner.classList.remove("open");
+      if (isEditorSplit) closeEditorSplit();
+      destroyActiveSketch();
+      document.getElementById("editor-empty").style.display = "none";
+      const stage = document.getElementById("editor-stage");
+      if (stage) stage.style.display = "flex";
+      const p1Title = document.getElementById("pane1-title");
+      if (p1Title) p1Title.textContent = tab.title || "Web Tab";
+      const p1MdBtn = document.getElementById("btn-pane1-md-preview");
+      if (p1MdBtn) p1MdBtn.style.display = "none";
+      document.getElementById("monaco-host").style.display = "none";
+      const md = document.getElementById("md-preview");
+      if (md) { md.style.display = "none"; md.srcdoc = ""; }
+      const mv = document.getElementById("media-viewer");
+      if (mv) { mv.style.display = "none"; mv.innerHTML = ""; }
+      const sv = document.getElementById("sketch-viewer");
+      if (sv) { sv.style.display = "none"; sv.innerHTML = ""; }
+      document.getElementById("btn-md-preview").style.display = "none";
+      document.getElementById("btn-save-file").style.display = "none";
+
+      const wv = document.getElementById("web-tab-viewer");
+      if (!wv) return;
+      const bctxId = tab.payload.browsing_context_id;
+      const bctx = getBrowsingContextById(bctxId);
+      const bctxName = bctx ? bctx.name : bctxId;
+      const bctxColor = safeHexColor(bctx && bctx.color);
+      const url = tab.payload.url || "";
+      const safeHref = /^https?:\/\//i.test(url) ? url : "#";
+
+      wv.innerHTML = "";
+      const bar = document.createElement("div");
+      bar.className = "web-tab-bar";
+      bar.innerHTML = `<span class="bctx-pill"><span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}</span>
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)" title="${escapeHtml(url)}">${escapeHtml(url)}</span>`;
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "xs-btn";
+      copyBtn.textContent = "📋 Copy URL";
+      copyBtn.onclick = async () => {
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(url);
+            copied = true;
+          } catch (_) {
+            copied = false;
+          }
+        }
+        flashSendPathBtn(copied ? "📋 Copied URL" : "⚠️ Clipboard unavailable");
+      };
+      bar.appendChild(copyBtn);
+
+      const stageBody = document.createElement("div");
+      stageBody.className = "web-tab-stage";
+      const card = document.createElement("div");
+      card.className = "web-tab-card";
+      card.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <strong style="font-size:15px">🌐 ${escapeHtml(tab.title)}</strong>
+          <span class="bctx-pill"><span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}</span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);word-break:break-all">${escapeHtml(url)}</div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.5">
+          Bound to isolated host profile <code>browsing-contexts/${escapeHtml(bctxId)}</code>. Sign in once on the host desktop; cookies and sessions stay isolated per Browsing Context.
+        </div>`;
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
+      const openChromeBtn = document.createElement("button");
+      openChromeBtn.type = "button";
+      openChromeBtn.id = "btn-web-open-chrome";
+      openChromeBtn.className = "primary";
+      openChromeBtn.textContent = `🚀 Open in Chrome (${bctxName} profile)`;
+      openChromeBtn.onclick = () => launchLocalChromeForWebTab(bctxId, url);
+      const openTabLink = document.createElement("a");
+      openTabLink.href = safeHref;
+      openTabLink.target = "_blank";
+      openTabLink.rel = "noopener noreferrer";
+      openTabLink.className = "xs-btn";
+      openTabLink.style.cssText = "text-decoration:none;display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface-2);font-size:12px";
+      openTabLink.textContent = "↗ Open in Browser";
+      actions.append(openChromeBtn, openTabLink);
+      const launchStatus = document.createElement("div");
+      launchStatus.id = "web-tab-launch-status";
+      launchStatus.style.cssText = "font-size:12px;color:var(--muted)";
+      card.append(actions, launchStatus);
+      stageBody.appendChild(card);
+      wv.append(bar, stageBody);
+      wv.style.display = "flex";
+      updateMobileChrome();
+    }
+
+    async function focusTabInCurrentContext(tabId, wsId, filePathOrTab) {
+      const tabObj = (filePathOrTab && typeof filePathOrTab === "object") ? filePathOrTab : null;
+      const filePath = tabObj ? tabObj.payload?.path : filePathOrTab;
       if (isAmbientActive()) {
         if (appState.ambient_context) appState.ambient_context.active_tab = tabId;
         renderTabs(getCurrentNav(), wsId);
@@ -3367,7 +3692,9 @@
           await api(`/api/v1/sessions/${active.id}/tabs/${tabId}/focus`, { method: "POST" });
         }
       }
-      if (filePath && wsId) {
+      if (tabObj && tabObj.payload && tabObj.payload.kind === "web") {
+        renderWebTabViewer(tabObj);
+      } else if (filePath && wsId) {
         await loadFileIntoEditor(wsId, filePath);
       }
       renderTree();
@@ -3381,7 +3708,9 @@
         if (!stillPresent) closeEditorSplit();
       }
       const activeTab = tabs.find((t) => t.id === nav?.active_tab) || null;
-      if (activeTab && activeTab.payload && activeTab.payload.path && wsId) {
+      if (activeTab && activeTab.payload && activeTab.payload.kind === "web") {
+        renderWebTabViewer(activeTab);
+      } else if (activeTab && activeTab.payload && activeTab.payload.path && wsId) {
         if (!openFileState || openFileState.wsId !== wsId || openFileState.path !== activeTab.payload.path) {
           await loadFileIntoEditor(wsId, activeTab.payload.path).catch(() => clearEditor());
         }
@@ -4419,6 +4748,8 @@
 
     function applyOpenFileToEditor() {
       if (!openFileState) return;
+      const wv = document.getElementById("web-tab-viewer");
+      if (wv) { wv.style.display = "none"; wv.innerHTML = ""; }
       document.getElementById("editor-empty").style.display = "none";
       const stage = document.getElementById("editor-stage");
       if (stage) stage.style.display = "flex";
@@ -5315,7 +5646,7 @@
       if (copyBtn) copyBtn.disabled = !hasPath;
       menu.querySelector('[data-tab-act="close-others"]').disabled = !hasOthers;
       menu.querySelector('[data-tab-act="close-right"]').disabled = !hasRight;
-      menu.querySelector('[data-tab-act="split"]').disabled = !hasPath;
+      menu.querySelector('[data-tab-act="split"]').disabled = !hasPath || !openFileState;
       menu.classList.add("open");
       const mw = Math.max(menu.offsetWidth || 225, 225);
       const mh = Math.max(menu.offsetHeight || 220, 220);
@@ -5440,7 +5771,11 @@
     window.addEventListener("blur", closeAllFloatingMenus);
 
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") closeAllFloatingMenus();
+      if (ev.key === "Escape") {
+        closeAllFloatingMenus();
+        const webModal = document.getElementById("web-tab-modal");
+        if (webModal && webModal.classList.contains("open")) closeWebTabModal();
+      }
     }, true);
 
     function renderTabs(nav, wsId) {
@@ -5459,7 +5794,15 @@
         el.className = "tab" + (t.id === nav.active_tab ? " active" : "");
         el.dataset.tabId = t.id;
         el.dataset.path = (t.payload && t.payload.path) || "";
-        el.innerHTML = `<span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+        if (t.payload && t.payload.kind === "web") {
+          const bctx = getBrowsingContextById(t.payload.browsing_context_id);
+          const dotColor = safeHexColor(bctx && bctx.color);
+          el.dataset.webUrl = t.payload.url || "";
+          el.dataset.bctx = t.payload.browsing_context_id || "";
+          el.innerHTML = `<span class="bctx-dot" style="background:${dotColor}" title="Browsing Context: ${escapeHtml(bctx ? bctx.name : t.payload.browsing_context_id)}"></span><span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+        } else {
+          el.innerHTML = `<span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+        }
         el.oncontextmenu = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -5470,7 +5813,7 @@
             await closeTabsBulk([t.id]);
             return;
           }
-          await focusTabInCurrentContext(t.id, resolvedWsId, t.payload?.path);
+          await focusTabInCurrentContext(t.id, resolvedWsId, t);
         };
         bar.appendChild(el);
       });
@@ -5874,6 +6217,12 @@
         actBtn.title = "Filter files";
       } else {
         const tabCount = (currentNav && currentNav.tabs) ? currentNav.tabs.length : 0;
+        const activeTab = (currentNav && currentNav.tabs) ? currentNav.tabs.find((t) => t.id === currentNav.active_tab) : null;
+        if (activeTab && activeTab.payload && activeTab.payload.kind === "web") {
+          labelEl.textContent = `🌐 ${activeTab.title}${tabCount > 1 ? ` (${tabCount})` : ""}`;
+          actBtn.style.display = "none";
+          return;
+        }
         const fname = openFileState ? openFileState.path.split("/").pop() : "No file open";
         const dirty = openFileState && monacoEditor && !openFileState.isBinary && monacoEditor.getValue() !== openFileState.originalContent;
         labelEl.textContent = `${fname}${dirty ? " ●" : ""}${tabCount > 1 ? ` (${tabCount})` : ""}`;
@@ -6029,26 +6378,33 @@
           };
           modeRow.appendChild(sessChip);
           modeRow.appendChild(ambChip);
+          const newWebChip = document.createElement("button");
+          newWebChip.type = "button";
+          newWebChip.className = "xs-btn";
+          newWebChip.textContent = "+🌐 Web";
+          newWebChip.onclick = () => { closeMobileSheet(); openWebTabModal(); };
+          modeRow.appendChild(newWebChip);
           body.appendChild(modeRow);
 
           if (tabs.length === 0) {
             const empty = document.createElement("div");
             empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
-            empty.textContent = "No open files in this context.";
+            empty.textContent = "No open tabs in this context.";
             body.appendChild(empty);
             return;
           }
           const wsObj = getActiveWorkspace();
           for (const t of tabs) {
             const isAct = nav && t.id === nav.active_tab;
-            const path = (t.payload && t.payload.path) || t.title;
+            const isWeb = Boolean(t.payload && t.payload.kind === "web");
+            const sub = isWeb ? (t.payload.url || "") : ((t.payload && t.payload.path) || t.title);
             const row = document.createElement("div");
             row.className = "mob-sheet-row" + (isAct ? " active" : "");
             row.innerHTML = `
-              <span>${fileIcon(t.title)}</span>
+              <span>${isWeb ? "🌐" : fileIcon(t.title)}</span>
               <span class="mob-sheet-row-main">
                 <span class="mob-sheet-row-title">${escapeHtml(t.title)}</span>
-                <span class="mob-sheet-row-sub">${escapeHtml(path)}</span>
+                <span class="mob-sheet-row-sub">${escapeHtml(sub)}</span>
               </span>
               <button type="button" class="icon-btn" data-close-tab="1" title="Close">✕</button>`;
             row.onclick = async (ev) => {
@@ -6064,13 +6420,7 @@
                 return;
               }
               closeMobileSheet();
-              if (isAmbientActive()) {
-                await api(`/api/v1/ambient/navigation`, { method: "PATCH", body: JSON.stringify({ active_tab: t.id }) });
-              } else {
-                const active = getActiveSession();
-                if (active) await api(`/api/v1/sessions/${active.id}/navigation`, { method: "PATCH", body: JSON.stringify({ active_tab: t.id }) });
-              }
-              if (wsObj) await loadFileIntoEditor(wsObj.id, path);
+              await focusTabInCurrentContext(t.id, wsObj?.id, t);
               await refreshState();
             };
             body.appendChild(row);

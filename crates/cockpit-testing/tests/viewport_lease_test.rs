@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use cockpit_core::{
     BrowsingContextId, ClientId, DomainError, NavigationContext, SessionId, SessionRegistry, Tab,
-    TabId, TabKind, ViewportGeometry, ViewportLease, WorkspaceId,
+    TabId, TabKind, ViewportGeometry, ViewportLease, WebTabUrl, WorkspaceId,
 };
 use cockpit_ingress::{IngressError, IngressMode};
 use cockpit_session::{SessionLaunchConfig, SessionRuntime};
@@ -105,8 +105,8 @@ fn navigation_context_enforces_unique_tabs_and_valid_active_tab(
         id: slide_tab_id,
         title: "Q4 Architecture Slides".to_owned(),
         payload: TabKind::Web {
-            url: "https://docs.google.com/presentation/d/example".to_owned(),
-            browsing_context_id: BrowsingContextId("work-google".to_owned()),
+            url: WebTabUrl::new("https://docs.google.com/presentation/d/example")?,
+            browsing_context_id: BrowsingContextId::new("work-google")?,
         },
     })?;
 

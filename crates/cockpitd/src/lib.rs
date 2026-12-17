@@ -113,6 +113,18 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             post(api::create_navigation_context),
         )
         .route(
+            "/api/v1/browsing-contexts",
+            get(api::list_browsing_contexts).post(api::create_browsing_context),
+        )
+        .route(
+            "/api/v1/browsing-contexts/{id}",
+            patch(api::update_browsing_context).delete(api::delete_browsing_context),
+        )
+        .route(
+            "/api/v1/browsing-contexts/{id}/open-local",
+            post(api::open_browsing_context_local),
+        )
+        .route(
             "/api/v1/navigation-contexts/{id}",
             patch(api::update_navigation_context).delete(api::delete_navigation_context),
         )

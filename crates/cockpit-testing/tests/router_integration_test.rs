@@ -1571,3 +1571,123 @@ async fn raw_media_endpoint_serves_images_and_pdfs_with_strict_security_headers(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new()?;
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            remote_allowed_user: Some("owner@example.com".to_owned()),
+            lan_token: Some("b".repeat(64)),
+            lan_url: Some("https://192.168.1.42:7443".to_owned()),
+            gateway_mac: Some("aa:bb:cc:dd:ee:02".to_owned()),
+        },
+    );
+    let loopback = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+
+    // Create valid BrowsingContext + reject invalid slug / duplicate
+    let (st, created) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/browsing-contexts",
+        Some(json!({ "id": "work", "name": "Work", "color": "#a371f7" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(created.get("id").and_then(Value::as_str), Some("work"));
+
+    let (st, _) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/browsing-contexts",
+        Some(json!({ "id": "../bad", "name": "Bad" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/browsing-contexts",
+        Some(json!({ "id": "work", "name": "Dup" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // List & Update
+    let (st, list) = json_req(&loopback, Method::GET, "/api/v1/browsing-contexts", None).await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+
+    let (st, upd) = json_req(
+        &loopback,
+        Method::PATCH,
+        "/api/v1/browsing-contexts/work",
+        Some(json!({ "name": "Work Prod", "color": "#3fb950" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd.get("name").and_then(Value::as_str), Some("Work Prod"));
+
+    // RemoteProxy is forbidden from spawning a local host desktop Chrome window (403)
+    let remote = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::RemoteProxy));
+    let req_remote_open = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/browsing-contexts/work/open-local")
+        .header("Tailscale-User-Login", "owner@example.com")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "url": "https://example.com" }).to_string(),
+        ))?;
+    let (st, _, _) = send_req(&remote, req_remote_open).await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // HomeLan is also forbidden from spawning a local host desktop Chrome window (403)
+    let lan = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
+    let req_lan_open = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/browsing-contexts/work/open-local")
+        .header(
+            header::COOKIE,
+            format!("__Host-cockpit_lan={}", "b".repeat(64)),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "url": "https://example.com" }).to_string(),
+        ))?;
+    let (st, _, _) = send_req(&lan, req_lan_open).await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Invalid URL on open-local returns 400 on loopback
+    let (st, _) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/browsing-contexts/work/open-local",
+        Some(json!({ "url": "file:///etc/passwd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Delete & verify 404 on missing
+    let (st, _) = json_req(
+        &loopback,
+        Method::DELETE,
+        "/api/v1/browsing-contexts/work",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let (st, _) = json_req(
+        &loopback,
+        Method::DELETE,
+        "/api/v1/browsing-contexts/work",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    Ok(())
+}

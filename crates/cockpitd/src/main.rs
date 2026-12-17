@@ -33,7 +33,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = TmuxSessionRuntime::from_xdg_runtime_dir()?;
     let store = AtomicStateStore::from_xdg_state_home()?;
     let mut initial_state = store.load()?;
-    if initial_state.seed_default_profiles_if_needed() {
+    let mut seeded = initial_state.seed_default_profiles_if_needed();
+    if initial_state.seed_default_browsing_contexts_if_needed() {
+        seeded = true;
+    }
+    if seeded {
         store.save(&initial_state)?;
     }
 

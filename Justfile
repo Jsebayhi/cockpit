@@ -127,6 +127,13 @@ plugin-install name:
 plugin-uninstall name:
     ./plugins/{{name}}/uninstall.sh
 
+# Install or uninstall a dedicated Linux desktop app launcher (cockpit.desktop)
+desktop-install:
+    ./scripts/install-desktop-app.sh install
+
+desktop-uninstall:
+    ./scripts/install-desktop-app.sh uninstall
+
 # Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
 test-ui python="": release
     #!/usr/bin/env bash

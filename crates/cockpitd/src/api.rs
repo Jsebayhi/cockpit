@@ -13,9 +13,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use cockpit_core::{
-    ClientId, NavigationContext, NavigationContextId, PluginId, PluginSnapshot, ProfileId,
-    SessionId, SessionMetadata, SessionProfile, Tab, TabId, TabKind, ViewportGeometry,
-    ViewportLease, Workspace, WorkspaceId,
+    BrowsingContext, BrowsingContextId, ClientId, NavigationContext, NavigationContextId, PluginId,
+    PluginSnapshot, ProfileId, SessionId, SessionMetadata, SessionProfile, Tab, TabId, TabKind,
+    ViewportGeometry, ViewportLease, WebTabUrl, Workspace, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -629,6 +629,7 @@ pub struct StateSnapshotResponse {
     pub profiles: Vec<SessionProfile>,
     pub navigation_contexts: Vec<NavigationContext>,
     pub ambient_context: Option<NavigationContext>,
+    pub browsing_contexts: Vec<BrowsingContext>,
 }
 
 fn reap_exited_sessions(app: &AppState, live_names: &HashSet<String>) {
@@ -689,6 +690,7 @@ pub async fn get_state(
     let profiles = guard.profiles().to_vec();
     let navigation_contexts = guard.saved_contexts().to_vec();
     let ambient_context = guard.ambient_context().cloned();
+    let browsing_contexts = guard.browsing_contexts().to_vec();
     let active_session = guard.registry().active_session();
     let sessions = guard
         .sessions()
@@ -715,6 +717,7 @@ pub async fn get_state(
         profiles,
         navigation_contexts,
         ambient_context,
+        browsing_contexts,
     }))
 }
 
@@ -1246,6 +1249,216 @@ pub async fn delete_session(
         leases.remove(&session_id);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_browsing_contexts(
+    State(app): State<Arc<AppState>>,
+) -> Result<Json<Vec<BrowsingContext>>, ApiError> {
+    let guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    Ok(Json(guard.browsing_contexts().to_vec()))
+}
+
+#[derive(Deserialize)]
+pub struct CreateBrowsingContextRequest {
+    pub id: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+pub async fn create_browsing_context(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<CreateBrowsingContextRequest>,
+) -> Result<(StatusCode, Json<BrowsingContext>), ApiError> {
+    let id = BrowsingContextId::new(req.id)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let ctx = BrowsingContext::new(id, req.name, req.color)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard
+        .add_browsing_context(ctx.clone())
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.to_string()))?;
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok((StatusCode::CREATED, Json(ctx)))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateBrowsingContextRequest {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+pub async fn update_browsing_context(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<String>,
+    Json(req): Json<UpdateBrowsingContextRequest>,
+) -> Result<Json<BrowsingContext>, ApiError> {
+    let id = BrowsingContextId::new(raw_id)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    let updated = guard
+        .update_browsing_context(&id, req.name, req.color)
+        .map_err(|e| match e {
+            cockpit_core::DomainError::BrowsingContextNotFound { .. } => {
+                ApiError::new(StatusCode::NOT_FOUND, e.to_string())
+            }
+            _ => ApiError::new(StatusCode::BAD_REQUEST, e.to_string()),
+        })?
+        .clone();
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(updated))
+}
+
+pub async fn delete_browsing_context(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<StatusCode, ApiError> {
+    let id = BrowsingContextId::new(raw_id)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard
+        .remove_browsing_context(&id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct OpenBrowsingContextLocalRequest {
+    pub url: Option<String>,
+}
+
+fn find_host_chromium_binary() -> Option<&'static str> {
+    [
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/brave-browser",
+    ]
+    .into_iter()
+    .find(|&candidate| Path::new(candidate).is_file())
+    .map(|v| v as _)
+}
+
+/// Loopback-only desktop helper: opens a BrowsingContext's persistent `--user-data-dir`
+/// in a visible local Chrome/Chromium window (e.g., for SSO/YubiKey sign-in or desktop browsing).
+pub async fn open_browsing_context_local(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<String>,
+    Json(req): Json<OpenBrowsingContextLocalRequest>,
+) -> Result<StatusCode, ApiError> {
+    let Some(Extension(IngressChannel::Loopback)) = channel else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Opening a local desktop browser window is only allowed from the host UI",
+        ));
+    };
+    let id = BrowsingContextId::new(raw_id)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        if guard.browsing_context(&id).is_none() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("browsing context '{}' not found", id.as_str()),
+            ));
+        }
+    }
+    let validated_url = match req.url {
+        Some(u) if !u.trim().is_empty() => Some(
+            WebTabUrl::new(u).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?,
+        ),
+        _ => None,
+    };
+    let Some(browser_bin) = find_host_chromium_binary() else {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "No Chrome/Chromium binary found on host",
+        ));
+    };
+    let state_dir = crate::lan::cockpit_state_dir()
+        .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
+    let base_dir = state_dir.join("browsing-contexts");
+    let profile_dir = base_dir.join(id.as_str());
+    let profile_dir_for_fs = profile_dir.clone();
+    let base_dir_for_fs = base_dir.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&base_dir_for_fs)
+            .map_err(|e| format!("failed to create browsing-contexts dir: {e}"))?;
+        builder
+            .create(&profile_dir_for_fs)
+            .map_err(|e| format!("failed to create profile dir: {e}"))?;
+        let meta = std::fs::symlink_metadata(&profile_dir_for_fs)
+            .map_err(|e| format!("failed to stat profile dir: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("refusing to use symlink or non-directory as browser profile".to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&base_dir_for_fs, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("failed to chmod browsing-contexts dir: {e}"))?;
+            std::fs::set_permissions(&profile_dir_for_fs, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("failed to chmod profile dir: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| ApiError::internal("profile dir task failed"))?
+    .map_err(ApiError::internal)?;
+
+    let mut user_data_arg = std::ffi::OsString::from("--user-data-dir=");
+    user_data_arg.push(&profile_dir);
+
+    let mut cmd = tokio::process::Command::new(browser_bin);
+    cmd.arg(user_data_arg)
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(url) = validated_url {
+        cmd.arg("--").arg(url.as_str());
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("failed to launch browser: {e}")))?;
+    // Reap asynchronously so short-lived Chrome handoff processes never become zombies.
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[derive(Deserialize)]

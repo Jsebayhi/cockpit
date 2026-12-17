@@ -789,3 +789,158 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+#[test]
+fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{BrowsingContext, BrowsingContextId, WebTabUrl};
+
+    // Valid BrowsingContextId slugs (boundaries: 1 char, 32 chars, digits + hyphens)
+    let id1 = BrowsingContextId::new("a")?;
+    assert_eq!(id1.as_str(), "a");
+    let id32 = BrowsingContextId::new("0".repeat(32))?;
+    assert_eq!(id32.as_str().len(), 32);
+    let work = BrowsingContextId::new("work-google-1")?;
+    assert_eq!(String::from(work.clone()), "work-google-1");
+    let rt_id: BrowsingContextId = serde_json::from_str(&serde_json::to_string(&work)?)?;
+    assert_eq!(rt_id, work);
+
+    for bad in [
+        "",
+        "-leading",
+        "Upper",
+        "bad/slash",
+        "..",
+        "a.b",
+        "a_b",
+        "a@b",
+        &"a".repeat(33),
+    ] {
+        assert!(matches!(
+            BrowsingContextId::new(bad),
+            Err(DomainError::InvalidBrowsingContextId(_))
+        ));
+        assert!(serde_json::from_str::<BrowsingContextId>(&format!("\"{bad}\"")).is_err());
+    }
+
+    // Valid WebTabUrl (http & https, trimming, max length boundary 2048)
+    let u1 = WebTabUrl::new("  https://docs.google.com/presentation/d/123?usp=sharing#slide=1  ")?;
+    assert_eq!(
+        u1.as_str(),
+        "https://docs.google.com/presentation/d/123?usp=sharing#slide=1"
+    );
+    let u2 = WebTabUrl::new("http://localhost:3000/app")?;
+    assert_eq!(String::from(u2.clone()), "http://localhost:3000/app");
+    // '@' in query or fragment is valid (not authority)
+    assert!(WebTabUrl::new("https://example.com?email=a@b.com").is_ok());
+    assert!(WebTabUrl::new("https://example.com#a@b").is_ok());
+    let max_url = format!("https://a.co/{}", "x".repeat(2048 - 13));
+    assert_eq!(WebTabUrl::new(max_url)?.as_str().len(), 2048);
+    let rt_url: WebTabUrl = serde_json::from_str(&serde_json::to_string(&u1)?)?;
+    assert_eq!(rt_url, u1);
+
+    for bad_url in [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "chrome://settings",
+        "devtools://devtools/bundled/inspector.html",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "https://",
+        "http://",
+        "https:///path",
+        "https://?q=1",
+        "https://#frag",
+        "https://\\evil",
+        "https://user:pass@example.com",
+        "https://example.com/bad space",
+        "https://example.com/\nnewline",
+        "https://example.com/\0nul",
+        &format!("https://a.co/{}", "x".repeat(2040)),
+    ] {
+        assert!(matches!(
+            WebTabUrl::new(bad_url),
+            Err(DomainError::InvalidWebTabUrl(_))
+        ));
+    }
+
+    // BrowsingContext deserialization enforces BrowsingContext::new invariants
+    assert!(
+        serde_json::from_str::<BrowsingContext>(r#"{"id":"work","name":"   ","color":null}"#)
+            .is_err()
+    );
+    let sanitized_bc: BrowsingContext =
+        serde_json::from_str(r#"{"id":"work","name":"Work","color":"red;background:url(x)"}"#)?;
+    assert_eq!(sanitized_bc.color, None);
+
+    // BrowsingContext construction, name trimming/cap, color validation
+    assert!(matches!(
+        BrowsingContext::new(work.clone(), "   ", None),
+        Err(DomainError::EmptyBrowsingContextName)
+    ));
+    let long_name = "W".repeat(80);
+    let ctx_ok = BrowsingContext::new(work.clone(), long_name, Some(" #3fb950 ".to_owned()))?;
+    assert_eq!(ctx_ok.name.len(), 64);
+    assert_eq!(ctx_ok.color.as_deref(), Some("#3fb950"));
+    for bad_color in ["red", "#12345", "#1234567", "#zzzzzz", "1234567"] {
+        let c = BrowsingContext::new(work.clone(), "Work", Some(bad_color.to_owned()))?;
+        assert_eq!(c.color, None);
+    }
+
+    // CockpitState CRUD + seed + duplicate rejection + serde roundtrip
+    let mut state = CockpitState::new();
+    assert!(state.seed_default_browsing_contexts_if_needed());
+    assert!(!state.seed_default_browsing_contexts_if_needed());
+    assert_eq!(state.browsing_contexts().len(), 1);
+    let personal_id = BrowsingContextId::new("personal")?;
+    assert_eq!(
+        state
+            .browsing_context(&personal_id)
+            .map(|c| c.name.as_str()),
+        Some("Personal")
+    );
+
+    state.add_browsing_context(BrowsingContext::new(
+        work.clone(),
+        "Work",
+        Some("#a371f7".to_owned()),
+    )?)?;
+    assert!(matches!(
+        state.add_browsing_context(BrowsingContext::new(work.clone(), "Dup", None)?),
+        Err(DomainError::DuplicateBrowsingContextId { .. })
+    ));
+
+    let updated = state.update_browsing_context(&work, "Work Prod", Some("#388bfd".to_owned()))?;
+    assert_eq!(updated.name, "Work Prod");
+    assert_eq!(updated.color.as_deref(), Some("#388bfd"));
+    let missing_id = BrowsingContextId::new("missing")?;
+    assert!(matches!(
+        state.update_browsing_context(&missing_id, "X", None),
+        Err(DomainError::BrowsingContextNotFound { .. })
+    ));
+
+    // Serde roundtrip + duplicate browsing_context rejection on deserialize
+    let state_json = serde_json::to_string(&state)?;
+    let restored: CockpitState = serde_json::from_str(&state_json)?;
+    assert_eq!(restored.browsing_contexts().len(), 2);
+
+    let mut raw_val: serde_json::Value = serde_json::from_str(&state_json)?;
+    if let Some(arr) = raw_val
+        .get_mut("browsing_contexts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        if let Some(first) = arr.first().cloned() {
+            arr.push(first);
+        }
+    }
+    assert!(serde_json::from_value::<CockpitState>(raw_val).is_err());
+
+    state.remove_browsing_context(&work)?;
+    assert!(state.browsing_context(&work).is_none());
+    assert!(matches!(
+        state.remove_browsing_context(&work),
+        Err(DomainError::BrowsingContextNotFound { .. })
+    ));
+
+    Ok(())
+}

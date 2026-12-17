@@ -1284,3 +1284,59 @@ def test_file_management_quick_open_filter_duplicate_reveal_and_dnd(browser: Bro
     expect(pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')).to_have_count(0)
     assert (ws_root / "deep-folder" / "move_me.txt").is_file()
     ctx.close()
+
+
+def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon: str) -> None:
+    """Verify BrowsingContext creation/persistence and TabKind::Web tabs in the editor stage."""
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    # 1. Open +🌐 Web Tab modal -> default "Personal" context is pre-seeded
+    pg.locator("#btn-new-web-tab").click()
+    expect(pg.locator("#web-tab-modal")).to_be_visible()
+    expect(pg.locator("#web-tab-bctx-select")).to_contain_text("Personal")
+
+    # 2. Create a new "Work" Browsing Context (purple badge)
+    pg.fill("#web-bctx-new-name", "Work")
+    pg.select_option("#web-bctx-new-color", "#a371f7")
+    pg.locator("#btn-create-bctx").click()
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value("work")
+
+    # 3. Reject non-http(s) URLs (e.g. file://)
+    pg.fill("#web-tab-url", "file:///etc/passwd")
+    pg.locator("#btn-submit-web-tab").click()
+    expect(pg.locator("#web-tab-modal-err")).to_be_visible()
+
+    # 4. Open a valid https:// Web Tab bound to the "Work" Browsing Context
+    pg.fill("#web-tab-url", "https://docs.google.com/presentation/d/demo-deck")
+    pg.fill("#web-tab-title", "Q4 Slides")
+    pg.locator("#btn-submit-web-tab").click()
+    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+
+    web_tab = pg.locator('#tab-bar .tab.active[data-bctx="work"]')
+    expect(web_tab).to_be_visible()
+    expect(web_tab).to_contain_text("Q4 Slides")
+    expect(pg.locator("#web-tab-viewer")).to_be_visible()
+    expect(pg.locator("#web-tab-viewer")).to_contain_text("Work")
+    expect(pg.locator("#btn-web-open-chrome")).to_be_visible()
+
+    # 5. Reload page -> Web Tab and BrowsingContext persist cleanly
+    pg.reload(wait_until="networkidle")
+    expect(pg.locator('#tab-bar .tab.active[data-bctx="work"]')).to_be_visible()
+    expect(pg.locator("#web-tab-viewer")).to_be_visible()
+
+    # 6. Switch to a File tab and back to Web Tab, then close Web Tab and verify Escape closes modal
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(pg.locator("#web-tab-viewer")).not_to_be_visible()
+    expect(pg.locator("#monaco-host")).to_be_visible()
+    pg.locator('#tab-bar .tab[data-bctx="work"]').click()
+    expect(pg.locator("#web-tab-viewer")).to_be_visible()
+    pg.locator('#tab-bar .tab[data-bctx="work"] .tab-close').click()
+    expect(pg.locator('#tab-bar .tab[data-bctx="work"]')).to_have_count(0)
+    pg.locator("#btn-new-web-tab").click()
+    expect(pg.locator("#web-tab-modal")).to_be_visible()
+    pg.keyboard.press("Escape")
+    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    ctx.close()

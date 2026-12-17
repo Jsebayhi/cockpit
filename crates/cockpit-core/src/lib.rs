@@ -21,9 +21,141 @@ pub struct SessionId(pub Uuid);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NavigationContextId(pub Uuid);
 
-/// Unique identifier for an isolated Browsing Context (web login/cookie plane).
+/// Validated identifier for an isolated Browsing Context (`^[a-z0-9][a-z0-9-]{0,31}$`).
+/// Rejects `.`, `/`, `..`, `@`, and uppercase characters to prevent path traversal
+/// when mapping to `$XDG_STATE_HOME/cockpit/browsing-contexts/<id>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct BrowsingContextId(pub String);
+#[serde(try_from = "String", into = "String")]
+pub struct BrowsingContextId(String);
+
+impl BrowsingContextId {
+    pub fn new(raw: impl Into<String>) -> Result<Self, DomainError> {
+        let s = raw.into();
+        let bytes = s.as_bytes();
+        let valid_len = bytes.len() <= 32;
+        let valid_first = bytes
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        let valid_chars = bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-');
+        if valid_len && valid_first && valid_chars {
+            Ok(Self(s))
+        } else {
+            Err(DomainError::InvalidBrowsingContextId(s))
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for BrowsingContextId {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<BrowsingContextId> for String {
+    fn from(id: BrowsingContextId) -> Self {
+        id.0
+    }
+}
+
+/// Validated `http://` or `https://` URL for a `TabKind::Web` tab.
+/// Rejects `file://`, `chrome://`, `devtools://`, `javascript:`, `data:`,
+/// control chars, whitespace, and embedded credentials (`user:pass@host`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WebTabUrl(String);
+
+impl WebTabUrl {
+    pub fn new(raw: impl Into<String>) -> Result<Self, DomainError> {
+        let trimmed = raw.into().trim().to_owned();
+        if trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(DomainError::InvalidWebTabUrl(trimmed));
+        }
+        let rest = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .ok_or_else(|| DomainError::InvalidWebTabUrl(trimmed.clone()))?;
+        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return Err(DomainError::InvalidWebTabUrl(trimmed));
+        }
+        Ok(Self(trimmed))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for WebTabUrl {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<WebTabUrl> for String {
+    fn from(url: WebTabUrl) -> Self {
+        url.0
+    }
+}
+
+#[derive(Deserialize)]
+struct RawBrowsingContext {
+    id: BrowsingContextId,
+    name: String,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+/// Persisted metadata for an isolated host Browsing Context (cookie/login profile).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawBrowsingContext")]
+pub struct BrowsingContext {
+    pub id: BrowsingContextId,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+impl TryFrom<RawBrowsingContext> for BrowsingContext {
+    type Error = DomainError;
+
+    fn try_from(raw: RawBrowsingContext) -> Result<Self, Self::Error> {
+        Self::new(raw.id, raw.name, raw.color)
+    }
+}
+
+impl BrowsingContext {
+    pub fn new(
+        id: BrowsingContextId,
+        name: impl Into<String>,
+        color: Option<String>,
+    ) -> Result<Self, DomainError> {
+        let trimmed: String = name.into().trim().chars().take(64).collect();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyBrowsingContextName);
+        }
+        let clean_color = color.map(|c| c.trim().to_owned()).filter(|c| {
+            c.len() == 7 && c.starts_with('#') && c.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+        });
+        Ok(Self {
+            id,
+            name: trimmed,
+            color: clean_color,
+        })
+    }
+}
 
 /// Unique identifier for a connected client (desktop, tablet, or mobile).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -204,6 +336,23 @@ pub enum DomainError {
     #[error("invalid plugin id '{0}' (must match ^[a-z0-9][a-z0-9-]{{0,31}}$)")]
     InvalidPluginId(String),
 
+    #[error("invalid browsing context id '{0}' (must match ^[a-z0-9][a-z0-9-]{{0,31}}$)")]
+    InvalidBrowsingContextId(String),
+
+    #[error(
+        "invalid web tab url '{0}' (must be a valid http:// or https:// URL without credentials)"
+    )]
+    InvalidWebTabUrl(String),
+
+    #[error("browsing context name must not be empty")]
+    EmptyBrowsingContextName,
+
+    #[error("browsing context '{context:?}' already exists")]
+    DuplicateBrowsingContextId { context: BrowsingContextId },
+
+    #[error("browsing context '{context:?}' was not found")]
+    BrowsingContextNotFound { context: BrowsingContextId },
+
     #[error("unsupported state schema version {0}")]
     UnsupportedSchemaVersion(u32),
 }
@@ -372,7 +521,7 @@ pub enum TabKind {
         path: String,
     },
     Web {
-        url: String,
+        url: WebTabUrl,
         browsing_context_id: BrowsingContextId,
     },
     Canvas {
@@ -693,6 +842,8 @@ struct RawCockpitState {
     ambient_context: Option<NavigationContext>,
     #[serde(default)]
     session_context_links: HashMap<SessionId, NavigationContextId>,
+    #[serde(default)]
+    browsing_contexts: Vec<BrowsingContext>,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -713,6 +864,8 @@ pub struct CockpitState {
     ambient_context: Option<NavigationContext>,
     #[serde(default)]
     session_context_links: HashMap<SessionId, NavigationContextId>,
+    #[serde(default)]
+    browsing_contexts: Vec<BrowsingContext>,
 }
 
 impl Default for CockpitState {
@@ -764,6 +917,14 @@ impl TryFrom<RawCockpitState> for CockpitState {
                 return Err(DomainError::NavigationContextNotFound { context: cid });
             }
         }
+        let mut seen_bc = HashSet::with_capacity(raw.browsing_contexts.len());
+        for bc in &raw.browsing_contexts {
+            if !seen_bc.insert(bc.id.clone()) {
+                return Err(DomainError::DuplicateBrowsingContextId {
+                    context: bc.id.clone(),
+                });
+            }
+        }
         Ok(Self {
             version: raw.version,
             workspaces: raw.workspaces,
@@ -774,6 +935,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             saved_contexts: raw.saved_contexts,
             ambient_context: raw.ambient_context,
             session_context_links: raw.session_context_links,
+            browsing_contexts: raw.browsing_contexts,
         })
     }
 }
@@ -791,7 +953,67 @@ impl CockpitState {
             saved_contexts: Vec::new(),
             ambient_context: None,
             session_context_links: HashMap::new(),
+            browsing_contexts: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn browsing_contexts(&self) -> &[BrowsingContext] {
+        &self.browsing_contexts
+    }
+
+    #[must_use]
+    pub fn browsing_context(&self, id: &BrowsingContextId) -> Option<&BrowsingContext> {
+        self.browsing_contexts.iter().find(|c| &c.id == id)
+    }
+
+    pub fn add_browsing_context(&mut self, ctx: BrowsingContext) -> Result<(), DomainError> {
+        if self.browsing_contexts.iter().any(|c| c.id == ctx.id) {
+            return Err(DomainError::DuplicateBrowsingContextId { context: ctx.id });
+        }
+        self.browsing_contexts.push(ctx);
+        Ok(())
+    }
+
+    pub fn update_browsing_context(
+        &mut self,
+        id: &BrowsingContextId,
+        name: impl Into<String>,
+        color: Option<String>,
+    ) -> Result<&BrowsingContext, DomainError> {
+        let updated = BrowsingContext::new(id.clone(), name, color)?;
+        let Some(existing) = self.browsing_contexts.iter_mut().find(|c| &c.id == id) else {
+            return Err(DomainError::BrowsingContextNotFound {
+                context: id.clone(),
+            });
+        };
+        existing.name = updated.name;
+        existing.color = updated.color;
+        Ok(existing)
+    }
+
+    pub fn remove_browsing_context(&mut self, id: &BrowsingContextId) -> Result<(), DomainError> {
+        let Some(pos) = self.browsing_contexts.iter().position(|c| &c.id == id) else {
+            return Err(DomainError::BrowsingContextNotFound {
+                context: id.clone(),
+            });
+        };
+        self.browsing_contexts.remove(pos);
+        Ok(())
+    }
+
+    /// Ensures a default `"personal"` Browsing Context exists when none are configured yet.
+    pub fn seed_default_browsing_contexts_if_needed(&mut self) -> bool {
+        if !self.browsing_contexts.is_empty() {
+            return false;
+        }
+        if let Ok(id) = BrowsingContextId::new("personal") {
+            if let Ok(ctx) = BrowsingContext::new(id, "Personal", Some("#388bfd".to_owned())) {
+                self.browsing_contexts.push(ctx);
+                return true;
+            }
+        }
+        false
     }
 
     #[must_use]
@@ -1264,7 +1486,7 @@ impl PluginId {
     pub fn new(raw: impl Into<String>) -> Result<Self, DomainError> {
         let s = raw.into();
         let bytes = s.as_bytes();
-        let valid_len = !bytes.is_empty() && bytes.len() <= 32;
+        let valid_len = bytes.len() <= 32;
         let valid_first = bytes
             .first()
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
