@@ -841,6 +841,8 @@ struct RawCockpitState {
     #[serde(default)]
     ambient_context: Option<NavigationContext>,
     #[serde(default)]
+    ambient_contexts: HashMap<WorkspaceId, NavigationContext>,
+    #[serde(default)]
     session_context_links: HashMap<SessionId, NavigationContextId>,
     #[serde(default)]
     browsing_contexts: Vec<BrowsingContext>,
@@ -861,7 +863,7 @@ pub struct CockpitState {
     #[serde(default)]
     saved_contexts: Vec<NavigationContext>,
     #[serde(default)]
-    ambient_context: Option<NavigationContext>,
+    ambient_contexts: HashMap<WorkspaceId, NavigationContext>,
     #[serde(default)]
     session_context_links: HashMap<SessionId, NavigationContextId>,
     #[serde(default)]
@@ -917,6 +919,23 @@ impl TryFrom<RawCockpitState> for CockpitState {
                 return Err(DomainError::NavigationContextNotFound { context: cid });
             }
         }
+        let mut ambient_contexts = raw.ambient_contexts;
+        for (&ws_id, ctx) in &ambient_contexts {
+            if !seen_ws.contains(&ws_id) {
+                return Err(DomainError::WorkspaceNotFound { workspace: ws_id });
+            }
+            if ctx.workspace_id() != ws_id {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: ctx.workspace_id(),
+                });
+            }
+        }
+        if let Some(legacy_amb) = raw.ambient_context {
+            let ws_id = legacy_amb.workspace_id();
+            if seen_ws.contains(&ws_id) {
+                ambient_contexts.entry(ws_id).or_insert(legacy_amb);
+            }
+        }
         let mut seen_bc = HashSet::with_capacity(raw.browsing_contexts.len());
         for bc in &raw.browsing_contexts {
             if !seen_bc.insert(bc.id.clone()) {
@@ -933,7 +952,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             profiles: raw.profiles,
             profiles_seeded: raw.profiles_seeded,
             saved_contexts: raw.saved_contexts,
-            ambient_context: raw.ambient_context,
+            ambient_contexts,
             session_context_links: raw.session_context_links,
             browsing_contexts: raw.browsing_contexts,
         })
@@ -951,7 +970,7 @@ impl CockpitState {
             profiles: Vec::new(),
             profiles_seeded: false,
             saved_contexts: Vec::new(),
-            ambient_context: None,
+            ambient_contexts: HashMap::new(),
             session_context_links: HashMap::new(),
             browsing_contexts: Vec::new(),
         }
@@ -1022,17 +1041,51 @@ impl CockpitState {
     }
 
     #[must_use]
-    pub const fn ambient_context(&self) -> Option<&NavigationContext> {
-        self.ambient_context.as_ref()
+    pub const fn ambient_contexts(&self) -> &HashMap<WorkspaceId, NavigationContext> {
+        &self.ambient_contexts
     }
 
-    /// Returns the persistent Ambient NavigationContext, creating it on first use.
-    pub fn ensure_ambient_context(&mut self, workspace_id: WorkspaceId) -> &mut NavigationContext {
-        self.ambient_context.get_or_insert_with(|| {
-            let mut ctx = NavigationContext::new(workspace_id);
-            let _ = ctx.rename("Ambient");
-            ctx
-        })
+    #[must_use]
+    pub fn ambient_context_for(&self, workspace_id: WorkspaceId) -> Option<&NavigationContext> {
+        self.ambient_contexts.get(&workspace_id)
+    }
+
+    #[must_use]
+    pub fn ambient_context(&self) -> Option<&NavigationContext> {
+        self.workspaces
+            .iter()
+            .find_map(|ws| self.ambient_contexts.get(&ws.id()))
+            .or_else(|| self.ambient_contexts.values().next())
+    }
+
+    /// Returns the persistent Ambient NavigationContext for `workspace_id`, creating it on first use.
+    pub fn ensure_ambient_context(
+        &mut self,
+        workspace_id: WorkspaceId,
+    ) -> Result<&mut NavigationContext, DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        Ok(self
+            .ambient_contexts
+            .entry(workspace_id)
+            .or_insert_with(|| {
+                let mut ctx = NavigationContext::new(workspace_id);
+                let _ = ctx.rename("Ambient");
+                ctx
+            }))
+    }
+
+    /// Finds the workspace-scoped Ambient NavigationContext containing `tab_id`.
+    pub fn find_ambient_context_for_tab_mut(
+        &mut self,
+        tab_id: TabId,
+    ) -> Option<&mut NavigationContext> {
+        self.ambient_contexts
+            .values_mut()
+            .find(|ctx| ctx.tabs().iter().any(|t| t.id == tab_id))
     }
 
     /// Creates a new named persistent `NavigationContext` that survives session exit.
@@ -1244,13 +1297,7 @@ impl CockpitState {
             .retain(|c| c.workspace_id() != workspace_id);
         self.session_context_links
             .retain(|_, cid| !removed_ctx_ids.contains(cid));
-        if self
-            .ambient_context
-            .as_ref()
-            .is_some_and(|c| c.workspace_id() == workspace_id)
-        {
-            self.ambient_context = None;
-        }
+        self.ambient_contexts.remove(&workspace_id);
         self.workspaces.remove(pos);
         Ok(())
     }

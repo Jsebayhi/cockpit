@@ -312,9 +312,16 @@
       flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
     }
     .web-tab-bar {
-      display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+      position: relative; display: flex; align-items: center; gap: 6px; padding: 5px 8px;
       background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
     }
+    .web-tab-progress {
+      position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      background-size: 200% 100%; opacity: 0; pointer-events: none; transition: opacity 0.15s;
+    }
+    .web-tab-progress.loading { opacity: 1; animation: webTabProgress 1.1s linear infinite; }
+    @keyframes webTabProgress { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
     .web-tab-url-input {
       flex: 1; min-width: 0; background: var(--bg); color: var(--text);
       border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px;
@@ -326,13 +333,43 @@
       padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border);
       background: var(--surface-2); color: var(--text); white-space: nowrap;
     }
+    .bctx-pill-btn { cursor: pointer; }
+    .bctx-pill-btn:hover { border-color: var(--accent); }
+    .bctx-popover-wrap { position: relative; flex-shrink: 0; }
+    .bctx-popover {
+      position: absolute; right: 0; top: calc(100% + 4px); min-width: 220px; z-index: 40;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 8px 24px #0008; padding: 4px; display: none; flex-direction: column; gap: 2px;
+    }
+    .bctx-popover.open { display: flex; }
+    .bctx-popover-item {
+      display: flex; align-items: center; gap: 7px; width: 100%; text-align: left;
+      background: transparent; border: none; border-radius: 6px; padding: 6px 8px;
+      font-size: 12px; color: var(--text); cursor: pointer;
+    }
+    .bctx-popover-item:hover { background: var(--surface-2); }
+    .bctx-popover-sep { height: 1px; background: var(--border); margin: 3px 4px; }
+    .bctx-popover-hdr { font-size: 10.5px; color: var(--muted); padding: 4px 8px 2px; font-weight: 600; }
     .bctx-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
     .web-tab-canvas-wrap {
       flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden;
       background: #0d1117; display: flex; align-items: center; justify-content: center;
+      transition: box-shadow 0.12s;
     }
+    .web-tab-canvas-wrap.focused { box-shadow: inset 0 0 0 2px rgba(88, 166, 255, 0.55); }
     .web-tab-canvas {
       width: 100%; height: 100%; object-fit: contain; display: block; outline: none; touch-action: none; cursor: default;
+    }
+    .web-tab-popup-bar {
+      position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 6;
+      display: none; align-items: center; gap: 8px; max-width: calc(100% - 24px);
+      background: rgba(22, 27, 34, 0.95); border: 1px solid var(--accent); border-radius: 99px;
+      padding: 4px 10px; font-size: 11.5px; color: var(--text); box-shadow: 0 4px 14px #0008;
+    }
+    .web-tab-popup-bar.open { display: flex; }
+    .web-tab-input-sink {
+      position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px;
+      border: 0; padding: 0; margin: 0; resize: none; pointer-events: none;
     }
     .web-tab-overlay {
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -341,6 +378,15 @@
     .web-tab-card {
       max-width: 460px; width: 100%; background: var(--surface); border: 1px solid var(--border);
       border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .web-tab-mobile-only { display: none; }
+    @media (max-width: 768px), (pointer: coarse) {
+      .web-tab-mobile-only { display: inline-flex; }
+    }
+    @media (max-width: 768px) {
+      .web-tab-bar { gap: 4px; padding: 4px 6px; }
+      .web-tab-desktop-only { display: none; }
+      .web-tab-bar .bctx-pill { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
     }
     .media-toolbar {
       height: 32px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -1488,7 +1534,7 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
-    let appState = { workspaces: [], sessions: [], active_session: null, profiles: [], navigation_contexts: [], ambient_context: null };
+    let appState = { workspaces: [], sessions: [], active_session: null, profiles: [], navigation_contexts: [], ambient_context: null, ambient_contexts: {} };
     let clientSessionId = sessionStorage.getItem("cockpit.sessionId") || null;
     let selectedWorkspaceId = sessionStorage.getItem("cockpit.workspaceId") || null;
     let sidebarView = "files"; // "files" | "workspaces"
@@ -2069,9 +2115,17 @@
       return navMode === "ambient" || !getActiveSession();
     }
 
+    function getAmbientContextForActiveWorkspace() {
+      const wsId = getActiveWorkspace()?.id || getActiveSession()?.workspace_id || null;
+      const map = appState.ambient_contexts || {};
+      if (wsId && map[wsId]) return map[wsId];
+      if (!wsId && appState.ambient_context) return appState.ambient_context;
+      return { id: null, workspace_id: wsId, name: "Ambient", tabs: [], active_tab: null, expanded_dirs: [] };
+    }
+
     function getCurrentNav() {
       if (isAmbientActive()) {
-        return appState.ambient_context || { id: null, name: "Ambient", tabs: [], active_tab: null, expanded_dirs: [] };
+        return getAmbientContextForActiveWorkspace();
       }
       const activeSess = getActiveSession();
       return activeSess ? activeSess.navigation : null;
@@ -2138,8 +2192,8 @@
       const ambRow = document.createElement("div");
       ambRow.className = "nav-ctx-item" + (ambientOn ? " active" : "");
       ambRow.dataset.ctxMode = "ambient";
-      const ambTabs = appState.ambient_context?.tabs?.length || 0;
-      ambRow.innerHTML = `<div style="display:flex;flex-direction:column;min-width:0;flex:1"><span>🌐 Global</span><span class="nav-ctx-meta">Shared tabs &amp; folders (unlinked from sessions)</span></div><span class="nav-ctx-meta">${ambTabs} tabs</span>`;
+      const ambTabs = getAmbientContextForActiveWorkspace()?.tabs?.length || 0;
+      ambRow.innerHTML = `<div style="display:flex;flex-direction:column;min-width:0;flex:1"><span>🌐 Workspace Ambient</span><span class="nav-ctx-meta">Shared tabs &amp; folders across sessions in this workspace</span></div><span class="nav-ctx-meta">${ambTabs} tabs</span>`;
       ambRow.onclick = async () => {
         dd.classList.remove("open");
         navMode = "ambient";
@@ -2448,7 +2502,14 @@
       expandedDirs.clear();
       const wsObj = appState.workspaces.find((w) => w.id === wsId);
       if (!wsObj) return;
+      if (isAmbientActive()) {
+        const nav = getAmbientContextForActiveWorkspace();
+        for (const d of (nav && nav.expanded_dirs) || []) expandedDirs.add(d);
+      }
       await loadDirEntries(wsObj.id, "");
+      for (const d of expandedDirs) {
+        await loadDirEntries(wsObj.id, d).catch(() => {});
+      }
       renderWorkspacePicker();
       renderAllWorkspacesView();
       renderTree();
@@ -2456,6 +2517,12 @@
       document.getElementById("btn-remove-active-ws").style.display = "inline-block";
       document.getElementById("empty-ws-name").textContent = wsObj.name;
       document.getElementById("empty-ws-path").textContent = wsObj.root_path;
+      if (isAmbientActive()) {
+        const nav = getAmbientContextForActiveWorkspace();
+        renderNavCtxControls();
+        renderTabs(nav, wsObj.id);
+        await syncEditorToCurrentNav(wsObj.id, nav);
+      }
     }
 
     async function removeActiveWorkspace() {
@@ -2538,7 +2605,12 @@
       const dirs = Array.from(expandedDirs);
       if (isAmbientActive()) {
         const wsObj = getActiveWorkspace();
-        if (appState.ambient_context) appState.ambient_context.expanded_dirs = dirs;
+        const amb = getAmbientContextForActiveWorkspace();
+        if (amb && wsObj) {
+          amb.expanded_dirs = dirs;
+          if (!appState.ambient_contexts) appState.ambient_contexts = {};
+          appState.ambient_contexts[wsObj.id] = amb;
+        }
         api("/api/v1/ambient", {
           method: "PATCH",
           body: JSON.stringify({ workspace_id: wsObj ? wsObj.id : null, expanded_dirs: dirs }),
@@ -3518,6 +3590,9 @@
       const sel = document.getElementById("web-tab-bctx-select");
       const err = document.getElementById("web-tab-modal-err");
       if (!sel || !sel.value) return;
+      const bctx = getBrowsingContextById(sel.value);
+      const label = bctx ? bctx.name : sel.value;
+      if (!window.confirm(`Delete browsing context "${label}" and its saved Chrome profile?`)) return;
       try {
         if (err) err.style.display = "none";
         await api(`/api/v1/browsing-contexts/${encodeURIComponent(sel.value)}`, { method: "DELETE" });
@@ -3536,11 +3611,15 @@
       const titleInp = document.getElementById("web-tab-title");
       const sel = document.getElementById("web-tab-bctx-select");
       const err = document.getElementById("web-tab-modal-err");
-      const rawUrl = (urlInp?.value || "").trim();
+      let rawUrl = (urlInp?.value || "").trim();
       const bctxId = sel?.value || "";
       if (!rawUrl || !bctxId) {
         if (err) { err.textContent = "Enter an http(s) URL and choose a Browsing Context."; err.style.display = "block"; }
         return;
+      }
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
+        rawUrl = `https://${rawUrl}`;
+        if (urlInp) urlInp.value = rawUrl;
       }
       let title = (titleInp?.value || "").trim();
       if (!title) {
@@ -3585,6 +3664,12 @@
     let activeWebTabResizeObs = null;
     let activeWebTabResizeTimer = null;
     let activeWebTabId = null;
+    let activeWebTabCleanup = null;
+
+    function isLocalhostClient() {
+      const h = window.location.hostname;
+      return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+    }
 
     function closeActiveWebTabStream() {
       if (activeWebTabResizeTimer) {
@@ -3594,6 +3679,10 @@
       if (activeWebTabResizeObs) {
         try { activeWebTabResizeObs.disconnect(); } catch (_) {}
         activeWebTabResizeObs = null;
+      }
+      if (activeWebTabCleanup) {
+        try { activeWebTabCleanup(); } catch (_) {}
+        activeWebTabCleanup = null;
       }
       if (activeWebTabWs) {
         try {
@@ -3609,11 +3698,13 @@
     async function launchLocalChromeForWebTab(bctxId, url, expectedTabId) {
       closeActiveWebTabStream();
       activeWebTabId = expectedTabId;
+      const bctx = getBrowsingContextById(bctxId);
+      const bctxName = bctx ? bctx.name : bctxId;
       const statusEl = document.getElementById("web-tab-status-msg");
       const overlay = document.getElementById("web-tab-overlay");
       if (overlay) overlay.style.display = "flex";
       if (statusEl) {
-        statusEl.textContent = "Opening isolated Chrome window on host desktop...";
+        statusEl.textContent = `Opening Native Chrome (${bctxName} profile) on host desktop...`;
         statusEl.style.color = "var(--muted)";
       }
       const safeUrl = /^https?:\/\//i.test(String(url || "")) ? url : undefined;
@@ -3624,7 +3715,7 @@
         });
         if (activeWebTabId !== expectedTabId) return;
         if (statusEl) {
-          statusEl.textContent = "✓ Opened isolated Chrome window on host desktop. Sign in there, close that window, then click Reconnect.";
+          statusEl.textContent = `Active in Native Chrome (${bctxName} profile) — full speed, SSO & editing enabled. Close that Chrome window when finished, then click Resume in Cockpit.`;
           statusEl.style.color = "var(--green)";
         }
       } catch (e) {
@@ -3634,6 +3725,54 @@
           statusEl.style.color = "var(--amber)";
         }
       }
+    }
+
+    async function reopenWebTabInContext(tab, newBctxId) {
+      const url = tab.payload?.url;
+      if (!url || !newBctxId || newBctxId === tab.payload?.browsing_context_id) return;
+      const ambientOn = isAmbientActive();
+      const wsObj = getActiveWorkspace();
+      const active = getActiveSession();
+      const payload = { kind: "web", url, browsing_context_id: newBctxId };
+      try {
+        let createdTab;
+        if (ambientOn) {
+          if (!wsObj) return;
+          createdTab = await api("/api/v1/ambient/tabs", {
+            method: "POST",
+            body: JSON.stringify({ workspace_id: wsObj.id, title: tab.title || "Web Tab", payload }),
+          });
+        } else if (active) {
+          createdTab = await api(`/api/v1/sessions/${active.id}/tabs`, {
+            method: "POST",
+            body: JSON.stringify({ title: tab.title || "Web Tab", payload }),
+          });
+        } else {
+          return;
+        }
+        appState = await api("/api/v1/state");
+        const nav = getCurrentNav();
+        const resolvedWsId = ambientOn ? wsObj?.id : active?.workspace_id;
+        renderTabs(nav, resolvedWsId);
+        renderWebTabViewer(createdTab);
+      } catch (e) {
+        flashSendPathBtn(`⚠️ ${e.message || "Failed to switch context"}`);
+      }
+    }
+
+    function writeTextToHostClipboard(text) {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+        return;
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (_) {}
+      ta.remove();
     }
 
     function renderWebTabViewer(tab) {
@@ -3675,11 +3814,14 @@
       const bctxName = bctx ? bctx.name : bctxId;
       const bctxColor = safeHexColor(bctx && bctx.color);
       let currentUrl = tab.payload.url || "";
-      const safeHref = /^https?:\/\//i.test(currentUrl) ? currentUrl : "#";
+      let forceDesktopViewport = false;
+      const onLocalhost = isLocalhostClient();
 
       wv.innerHTML = "";
       const bar = document.createElement("div");
       bar.className = "web-tab-bar";
+      const progressBar = document.createElement("div");
+      progressBar.className = "web-tab-progress";
 
       let ws = null;
       const sendWs = (obj) => {
@@ -3688,19 +3830,43 @@
         }
       };
 
-      const mkBtn = (txt, title, onClick, id) => {
+      const inputSink = document.createElement("textarea");
+      inputSink.id = "web-tab-input-sink";
+      inputSink.className = "web-tab-input-sink";
+      inputSink.autocomplete = "off";
+      inputSink.autocapitalize = "off";
+      inputSink.spellcheck = false;
+      inputSink.setAttribute("aria-label", "Web tab keyboard input");
+
+      const focusWebTab = () => {
+        try { inputSink.focus({ preventScroll: true }); } catch (_) { inputSink.focus(); }
+        sendWs({ type: "focus" });
+      };
+
+      const mkBtn = (txt, title, onClick, id, extraClass, skipRefocus) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "icon-btn";
+        b.className = "icon-btn" + (extraClass ? ` ${extraClass}` : "");
         b.textContent = txt;
         b.title = title;
         if (id) b.id = id;
-        b.onclick = onClick;
+        b.onclick = (ev) => {
+          onClick(ev);
+          if (!skipRefocus) {
+            if (window.matchMedia && window.matchMedia("(pointer: fine)").matches) {
+              focusWebTab();
+            } else {
+              sendWs({ type: "focus" });
+            }
+          }
+        };
         return b;
       };
 
       const backBtn = mkBtn("←", "Back", () => sendWs({ type: "history", action: "back" }));
-      const fwdBtn = mkBtn("→", "Forward", () => sendWs({ type: "history", action: "forward" }));
+      backBtn.disabled = true;
+      const fwdBtn = mkBtn("→", "Forward", () => sendWs({ type: "history", action: "forward" }), null, "web-tab-desktop-only");
+      fwdBtn.disabled = true;
       const reloadBtn = mkBtn("↻", "Reload", () => sendWs({ type: "history", action: "reload" }));
 
       const urlInput = document.createElement("input");
@@ -3722,56 +3888,105 @@
             return;
           }
           sendWs({ type: "navigate", url: next });
+          focusWebTab();
         }
       };
 
-      const pill = document.createElement("span");
-      pill.className = "bctx-pill";
-      pill.innerHTML = `<span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}`;
+      // Clickable Browsing Context pill + popover menu
+      const pillWrap = document.createElement("div");
+      pillWrap.className = "bctx-popover-wrap";
+      const pillBtn = document.createElement("button");
+      pillBtn.type = "button";
+      pillBtn.id = "btn-web-bctx-pill";
+      pillBtn.className = "bctx-pill bctx-pill-btn";
+      pillBtn.title = `Browsing Context: ${bctxName} — click for options`;
+      pillBtn.innerHTML = `<span class="bctx-dot" style="background:${bctxColor}"></span><span>${escapeHtml(bctxName)}</span><span style="opacity:0.65">▾</span>`;
 
-      const pasteBtn = mkBtn("📋", "Paste clipboard text into web tab", async () => {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-          try {
-            const text = await navigator.clipboard.readText();
-            if (text) sendWs({ type: "insert_text", text });
-          } catch (_) {
-            flashSendPathBtn("⚠️ Clipboard read unavailable");
+      const popover = document.createElement("div");
+      popover.className = "bctx-popover";
+      const closePopover = () => popover.classList.remove("open");
+      const populatePopover = () => {
+        popover.innerHTML = "";
+        const actionsHdr = document.createElement("div");
+        actionsHdr.className = "bctx-popover-hdr";
+        actionsHdr.textContent = "This Web Tab";
+        popover.appendChild(actionsHdr);
+
+        if (onLocalhost) {
+          const openNative = document.createElement("button");
+          openNative.type = "button";
+          openNative.id = "btn-web-open-chrome";
+          openNative.className = "bctx-popover-item";
+          openNative.textContent = `↗ Open in Native Chrome (${bctxName})`;
+          openNative.onclick = () => {
+            closePopover();
+            launchLocalChromeForWebTab(bctxId, currentUrl, tab.id);
+          };
+          popover.appendChild(openNative);
+        }
+
+        const reconnectItem = document.createElement("button");
+        reconnectItem.type = "button";
+        reconnectItem.className = "bctx-popover-item";
+        reconnectItem.textContent = "↻ Reconnect Stream";
+        reconnectItem.onclick = () => {
+          closePopover();
+          if (/^https?:\/\//i.test(currentUrl)) tab.payload.url = currentUrl;
+          activeWebTabId = null;
+          renderWebTabViewer(tab);
+        };
+        popover.appendChild(reconnectItem);
+
+        const contexts = appState.browsing_contexts || [];
+        if (contexts.length > 1) {
+          const sep = document.createElement("div");
+          sep.className = "bctx-popover-sep";
+          popover.appendChild(sep);
+          const swHdr = document.createElement("div");
+          swHdr.className = "bctx-popover-hdr";
+          swHdr.textContent = "Reopen in Context";
+          popover.appendChild(swHdr);
+          for (const c of contexts) {
+            if (c.id === bctxId) continue;
+            const item = document.createElement("button");
+            item.type = "button";
+            item.className = "bctx-popover-item";
+            item.innerHTML = `<span class="bctx-dot" style="background:${safeHexColor(c.color)}"></span><span>${escapeHtml(c.name)}</span>`;
+            item.onclick = () => {
+              closePopover();
+              reopenWebTabInContext(tab, c.id);
+            };
+            popover.appendChild(item);
           }
         }
-      });
-
-      const mobInput = document.createElement("input");
-      mobInput.type = "text";
-      mobInput.autocomplete = "off";
-      mobInput.style.cssText = "position:absolute;opacity:0;pointer-events:none;width:1px;height:1px";
-      mobInput.oninput = () => {
-        if (mobInput.value) {
-          sendWs({ type: "insert_text", text: mobInput.value });
-          mobInput.value = "";
+      };
+      pillBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        if (popover.classList.contains("open")) {
+          closePopover();
+        } else {
+          populatePopover();
+          popover.classList.add("open");
         }
       };
-      mobInput.onkeydown = (ev) => {
-        if (ev.key === "Enter" || ev.key === "Backspace" || ev.key === "Delete") {
-          ev.preventDefault();
-          const kc = ev.key === "Enter" ? 13 : ev.key === "Backspace" ? 8 : 46;
-          const text = ev.key === "Enter" ? "\r" : undefined;
-          sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, text, modifiers: 0, key_code: kc });
-          sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: 0, key_code: kc });
-        }
+      const onDocPointerDown = (ev) => {
+        if (!pillWrap.contains(ev.target)) closePopover();
       };
-      const kbBtn = mkBtn("⌨️", "Type with mobile keyboard", () => mobInput.focus());
+      document.addEventListener("pointerdown", onDocPointerDown, true);
+      pillWrap.append(pillBtn, popover);
 
-      const chromeBtn = mkBtn("🚀", `Open in Chrome (${bctxName} profile) to sign in locally`, () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id), "btn-web-open-chrome");
-      const extLink = document.createElement("a");
-      extLink.href = safeHref;
-      extLink.target = "_blank";
-      extLink.rel = "noopener noreferrer";
-      extLink.className = "icon-btn";
-      extLink.style.cssText = "text-decoration:none;display:inline-flex;align-items:center";
-      extLink.title = "Open URL in host browser";
-      extLink.textContent = "↗";
+      const vpToggleBtn = mkBtn("🖥️", "Toggle Desktop 1280px viewport mode (for Google Slides, etc.)", () => {
+        forceDesktopViewport = !forceDesktopViewport;
+        vpToggleBtn.textContent = forceDesktopViewport ? "📱" : "🖥️";
+        vpToggleBtn.title = forceDesktopViewport ? "Switch back to Mobile viewport" : "Switch to Desktop 1280px viewport";
+        sendResize();
+      }, "btn-web-vp-mode", "web-tab-mobile-only");
 
-      bar.append(backBtn, fwdBtn, reloadBtn, urlInput, pill, pasteBtn, kbBtn, chromeBtn, extLink, mobInput);
+      const kbBtn = mkBtn("⌨️", "Type with mobile keyboard", () => {
+        inputSink.focus();
+      }, "btn-web-mobile-kb", "web-tab-mobile-only", true);
+
+      bar.append(backBtn, fwdBtn, reloadBtn, urlInput, pillWrap, vpToggleBtn, kbBtn, progressBar);
 
       const wrap = document.createElement("div");
       wrap.className = "web-tab-canvas-wrap";
@@ -3780,6 +3995,18 @@
       canvas.className = "web-tab-canvas";
       canvas.tabIndex = 0;
       const ctx2d = canvas.getContext("2d");
+
+      const popupBar = document.createElement("div");
+      popupBar.id = "web-tab-popup-bar";
+      popupBar.className = "web-tab-popup-bar";
+      const popupLabel = document.createElement("span");
+      popupLabel.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      const popupCloseBtn = document.createElement("button");
+      popupCloseBtn.type = "button";
+      popupCloseBtn.className = "xs-btn";
+      popupCloseBtn.textContent = "✕ Close Popup";
+      popupCloseBtn.onclick = () => sendWs({ type: "close_popup" });
+      popupBar.append(popupLabel, popupCloseBtn);
 
       const overlay = document.createElement("div");
       overlay.id = "web-tab-overlay";
@@ -3799,21 +4026,24 @@
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "primary";
-      retryBtn.textContent = "↻ Reconnect";
+      retryBtn.textContent = "↻ Resume in Cockpit";
       retryBtn.onclick = () => {
         if (/^https?:\/\//i.test(currentUrl)) tab.payload.url = currentUrl;
         activeWebTabId = null;
         renderWebTabViewer(tab);
       };
-      const localBtn = document.createElement("button");
-      localBtn.type = "button";
-      localBtn.textContent = `🚀 Open in Chrome (${bctxName})`;
-      localBtn.onclick = () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id);
-      cardActs.append(retryBtn, localBtn);
+      cardActs.append(retryBtn);
+      if (onLocalhost) {
+        const localBtn = document.createElement("button");
+        localBtn.type = "button";
+        localBtn.textContent = `↗ Open in Native Chrome (${bctxName})`;
+        localBtn.onclick = () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id);
+        cardActs.append(localBtn);
+      }
       card.append(statusMsg, cardActs);
       overlay.appendChild(card);
 
-      wrap.append(canvas, overlay);
+      wrap.append(canvas, inputSink, popupBar, overlay);
       wv.append(bar, wrap);
       wv.style.display = "flex";
       updateMobileChrome();
@@ -3822,32 +4052,110 @@
       let remoteH = 800;
       const mapCoords = (ev) => {
         const rect = canvas.getBoundingClientRect();
-        const scaleX = rect.width > 0 ? remoteW / rect.width : 1;
-        const scaleY = rect.height > 0 ? remoteH / rect.height : 1;
+        if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+        const imgAspect = (canvas.width > 0 && canvas.height > 0)
+          ? (canvas.width / canvas.height)
+          : (remoteW / Math.max(1, remoteH));
+        const boxAspect = rect.width / rect.height;
+        let drawW = rect.width;
+        let drawH = rect.height;
+        let offX = 0;
+        let offY = 0;
+        if (boxAspect > imgAspect) {
+          drawW = rect.height * imgAspect;
+          offX = (rect.width - drawW) / 2;
+        } else {
+          drawH = rect.width / imgAspect;
+          offY = (rect.height - drawH) / 2;
+        }
+        const relX = (ev.clientX - rect.left - offX) / Math.max(1, drawW);
+        const relY = (ev.clientY - rect.top - offY) / Math.max(1, drawH);
         return {
-          x: Math.max(0, Math.round((ev.clientX - rect.left) * scaleX)),
-          y: Math.max(0, Math.round((ev.clientY - rect.top) * scaleY)),
+          x: Math.max(0, Math.min(remoteW, Math.round(relX * remoteW))),
+          y: Math.max(0, Math.min(remoteH, Math.round(relY * remoteH))),
         };
       };
 
+      const keyMods = (ev) => (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0);
+      const mapBtn = (b) => (b === 2 ? "right" : b === 1 ? "middle" : "left");
+      const btnBit = (b) => (b === 2 ? 2 : b === 1 ? 4 : 1);
+
       let lastMoveTs = 0;
-      canvas.onmousemove = (ev) => {
+      let activePointerDown = null;
+      let lastClickTs = 0;
+      let lastClickX = 0;
+      let lastClickY = 0;
+      let lastClickBtn = -1;
+      let multiClickCount = 1;
+      canvas.onpointermove = (ev) => {
+        if (ev.pointerType === "touch") return;
         const now = Date.now();
-        if (now - lastMoveTs < 30) return;
+        if (now - lastMoveTs < 24 && !ev.buttons) return;
         lastMoveTs = now;
         const pt = mapCoords(ev);
-        sendWs({ type: "mouse", action: "move", x: pt.x, y: pt.y, button: "left", click_count: 1 });
+        sendWs({
+          type: "mouse",
+          action: "move",
+          x: pt.x,
+          y: pt.y,
+          button: "none",
+          buttons: ev.buttons || 0,
+          modifiers: keyMods(ev),
+        });
       };
-      const mapBtn = (b) => (b === 2 ? "right" : b === 1 ? "middle" : "left");
-      canvas.onmousedown = (ev) => {
-        canvas.focus();
+      canvas.onpointerdown = (ev) => {
+        if (ev.pointerType === "touch") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePopover();
+        focusWebTab();
+        try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+        activePointerDown = ev.pointerId;
         const pt = mapCoords(ev);
-        sendWs({ type: "mouse", action: "down", x: pt.x, y: pt.y, button: mapBtn(ev.button), click_count: ev.detail || 1 });
+        const btn = mapBtn(ev.button);
+        const mods = keyMods(ev);
+        if (ev.button === lastClickBtn && (ev.timeStamp - lastClickTs) < 400 && Math.hypot(ev.clientX - lastClickX, ev.clientY - lastClickY) < 8) {
+          multiClickCount = Math.min(3, multiClickCount + 1);
+        } else {
+          multiClickCount = 1;
+        }
+        lastClickTs = ev.timeStamp;
+        lastClickX = ev.clientX;
+        lastClickY = ev.clientY;
+        lastClickBtn = ev.button;
+        sendWs({ type: "mouse", action: "move", x: pt.x, y: pt.y, button: "none", buttons: 0, modifiers: mods });
+        sendWs({
+          type: "mouse",
+          action: "down",
+          x: pt.x,
+          y: pt.y,
+          button: btn,
+          buttons: ev.buttons || btnBit(ev.button),
+          click_count: multiClickCount,
+          modifiers: mods,
+        });
       };
-      canvas.onmouseup = (ev) => {
+      const finishPointerUp = (ev) => {
+        if (ev.pointerType === "touch") return;
+        if (activePointerDown === ev.pointerId) {
+          try { canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+          activePointerDown = null;
+        }
+        ev.preventDefault();
         const pt = mapCoords(ev);
-        sendWs({ type: "mouse", action: "up", x: pt.x, y: pt.y, button: mapBtn(ev.button), click_count: ev.detail || 1 });
+        sendWs({
+          type: "mouse",
+          action: "up",
+          x: pt.x,
+          y: pt.y,
+          button: mapBtn(ev.button),
+          buttons: ev.buttons || 0,
+          click_count: multiClickCount,
+          modifiers: keyMods(ev),
+        });
       };
+      canvas.onpointerup = finishPointerUp;
+      canvas.onpointercancel = finishPointerUp;
       canvas.oncontextmenu = (ev) => ev.preventDefault();
       canvas.onwheel = (ev) => {
         ev.preventDefault();
@@ -3855,12 +4163,17 @@
         sendWs({ type: "wheel", x: pt.x, y: pt.y, delta_x: ev.deltaX, delta_y: ev.deltaY });
       };
 
-      // Mobile touch-pan -> wheel scroll (cumulative >6px threshold), tap -> single click (suppress compat mouse)
+      // Mobile touch-pan -> wheel scroll (cumulative >6px threshold), tap -> single click
       let touchStart = null;
       let touchLast = null;
       let touchMoved = false;
       canvas.addEventListener("touchstart", (ev) => {
-        if (ev.touches.length !== 1) return;
+        if (ev.touches.length !== 1) {
+          touchStart = null;
+          touchLast = null;
+          touchMoved = true;
+          return;
+        }
         const t = ev.touches[0];
         touchStart = { x: t.clientX, y: t.clientY };
         touchLast = { x: t.clientX, y: t.clientY };
@@ -3882,8 +4195,10 @@
         if (!touchMoved && touchStart) {
           ev.preventDefault();
           const pt = mapCoords({ clientX: touchStart.x, clientY: touchStart.y });
-          sendWs({ type: "mouse", action: "down", x: pt.x, y: pt.y, button: "left", click_count: 1 });
-          sendWs({ type: "mouse", action: "up", x: pt.x, y: pt.y, button: "left", click_count: 1 });
+          sendWs({ type: "focus" });
+          sendWs({ type: "mouse", action: "move", x: pt.x, y: pt.y, button: "none", buttons: 0 });
+          sendWs({ type: "mouse", action: "down", x: pt.x, y: pt.y, button: "left", buttons: 1, click_count: 1 });
+          sendWs({ type: "mouse", action: "up", x: pt.x, y: pt.y, button: "left", buttons: 0, click_count: 1 });
         }
         touchStart = null;
         touchLast = null;
@@ -3895,30 +4210,91 @@
         touchMoved = false;
       }, { passive: true });
 
-      const keyMods = (ev) => (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0);
-      canvas.onkeydown = (ev) => {
+      // Hidden <textarea> input bridge (native AZERTY, AltGr, dead keys, IME, and HTTP-LAN paste)
+      let isComposing = false;
+      const pressedCodes = new Set();
+      inputSink.onfocus = () => wrap.classList.add("focused");
+      inputSink.onblur = () => {
+        wrap.classList.remove("focused");
+        pressedCodes.clear();
+      };
+      canvas.onfocus = () => focusWebTab();
+
+      inputSink.addEventListener("compositionstart", () => { isComposing = true; });
+      inputSink.addEventListener("compositionend", (ev) => {
+        isComposing = false;
+        const txt = ev.data || inputSink.value;
+        inputSink.value = "";
+        if (txt) sendWs({ type: "insert_text", text: txt });
+      });
+      inputSink.addEventListener("input", () => {
+        if (isComposing) return;
+        const txt = inputSink.value;
+        inputSink.value = "";
+        if (txt) sendWs({ type: "insert_text", text: txt });
+      });
+      inputSink.addEventListener("paste", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "v" && navigator.clipboard && navigator.clipboard.readText) {
-          navigator.clipboard.readText().then((t) => {
-            if (t) sendWs({ type: "insert_text", text: t });
-          }).catch(() => {});
+        const txt = ev.clipboardData ? ev.clipboardData.getData("text/plain") : "";
+        if (txt) sendWs({ type: "insert_text", text: txt });
+      });
+
+      const isStandaloneModifier = (key) =>
+        key === "Control" || key === "Meta" || key === "Shift" || key === "Alt" || key === "AltGraph";
+
+      const isSpecialKey = (key) =>
+        key === "Backspace" || key === "Delete" || key === "Enter" || key === "Tab" || key === "Escape"
+        || key.startsWith("Arrow") || key === "Home" || key === "End" || key === "PageUp" || key === "PageDown"
+        || key === "Insert" || /^F\d{1,2}$/.test(key);
+
+      inputSink.onkeydown = (ev) => {
+        if (isComposing || ev.key === "Process" || ev.key === "Dead" || isStandaloneModifier(ev.key)) return;
+        const isAltGr = ev.getModifierState && ev.getModifierState("AltGraph");
+        const isCtrlOrMeta = (ev.ctrlKey || ev.metaKey) && !ev.altKey && !isAltGr;
+        if (isCtrlOrMeta) {
+          const low = ev.key.toLowerCase();
+          if (low === "v") return; // Let native paste event fire on inputSink (works on HTTP LAN too!)
+          if (low === "c" || low === "x") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            sendWs({ type: "copy", cut: low === "x" });
+            return;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+          pressedCodes.add(ev.code || ev.key);
+          sendWs({
+            type: "key",
+            action: "down",
+            key: ev.key,
+            code: ev.code,
+            modifiers: keyMods(ev),
+            key_code: ev.keyCode || 0,
+            repeat: ev.repeat,
+          });
           return;
         }
-        const text = ev.key === "Enter"
-          ? "\r"
-          : (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey ? ev.key : undefined);
-        sendWs({
-          type: "key",
-          action: "down",
-          key: ev.key,
-          code: ev.code,
-          text,
-          modifiers: keyMods(ev),
-          key_code: ev.keyCode || 0,
-        });
+        if (isSpecialKey(ev.key)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          pressedCodes.add(ev.code || ev.key);
+          const text = ev.key === "Enter" ? "\r" : undefined;
+          sendWs({
+            type: "key",
+            action: "down",
+            key: ev.key,
+            code: ev.code,
+            text,
+            modifiers: keyMods(ev),
+            key_code: ev.keyCode || 0,
+            repeat: ev.repeat,
+          });
+        }
       };
-      canvas.onkeyup = (ev) => {
+      inputSink.onkeyup = (ev) => {
+        const k = ev.code || ev.key;
+        if (!pressedCodes.delete(k)) return;
         ev.preventDefault();
         ev.stopPropagation();
         sendWs({
@@ -3933,12 +4309,22 @@
 
       const sendResize = () => {
         const rect = wrap.getBoundingClientRect();
-        const w = Math.max(320, Math.min(2560, Math.round(rect.width || 1280)));
-        const h = Math.max(240, Math.min(2560, Math.round(rect.height || 800)));
-        const isMob = window.innerWidth <= 768;
-        remoteW = w;
-        remoteH = h;
-        sendWs({ type: "resize", width: w, height: h, dpr: Math.min(2, window.devicePixelRatio || 1), mobile: isMob });
+        const isMobScreen = window.innerWidth <= 768;
+        const useMobile = isMobScreen && !forceDesktopViewport;
+        const w = forceDesktopViewport
+          ? 1280
+          : Math.max(320, Math.min(2560, Math.round(rect.width || 1280)));
+        const h = forceDesktopViewport
+          ? 800
+          : Math.max(240, Math.min(2560, Math.round(rect.height || 800)));
+        sendWs({
+          type: "resize",
+          width: w,
+          height: h,
+          dpr: Math.min(2, window.devicePixelRatio || 1),
+          mobile: useMobile,
+          ack_frames: true,
+        });
       };
 
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -3946,7 +4332,50 @@
       ws = new WebSocket(wsUrl);
       activeWebTabWs = ws;
 
-      const frameImg = new Image();
+      // Off-main-thread frame decoding with latest-frame coalescing & client frame_ack backpressure
+      let decodingFrame = false;
+      let pendingFrameMsg = null;
+      const decodeNextFrame = async () => {
+        if (decodingFrame || !pendingFrameMsg) return;
+        decodingFrame = true;
+        const msg = pendingFrameMsg;
+        pendingFrameMsg = null;
+        try {
+          if (activeWebTabWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+          const bin = atob(msg.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const blob = new Blob([bytes], { type: "image/jpeg" });
+          const bmp = await createImageBitmap(blob);
+          try {
+            if (activeWebTabWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+            remoteW = msg.width || remoteW;
+            remoteH = msg.height || remoteH;
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+              canvas.width = bmp.width || remoteW;
+              canvas.height = bmp.height || remoteH;
+            }
+            ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+          } finally {
+            bmp.close();
+          }
+          overlay.style.display = "none";
+          if (msg.session_id) {
+            sendWs({ type: "frame_ack", session_id: msg.session_id });
+          }
+        } catch (_) {
+          if (msg.session_id) sendWs({ type: "frame_ack", session_id: msg.session_id });
+        } finally {
+          decodingFrame = false;
+          if (pendingFrameMsg) decodeNextFrame();
+        }
+      };
+
+      activeWebTabCleanup = () => {
+        document.removeEventListener("pointerdown", onDocPointerDown, true);
+        pendingFrameMsg = null;
+      };
+
       ws.onopen = () => {
         if (activeWebTabWs === ws) sendResize();
       };
@@ -3955,24 +4384,43 @@
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.type === "frame" && msg.data && ctx2d) {
-          remoteW = msg.width || remoteW;
-          remoteH = msg.height || remoteH;
-          frameImg.onload = () => {
-            if (activeWebTabWs !== ws || ws.readyState !== WebSocket.OPEN) return;
-            if (canvas.width !== frameImg.naturalWidth || canvas.height !== frameImg.naturalHeight) {
-              canvas.width = frameImg.naturalWidth || remoteW;
-              canvas.height = frameImg.naturalHeight || remoteH;
-            }
-            ctx2d.drawImage(frameImg, 0, 0, canvas.width, canvas.height);
-            overlay.style.display = "none";
-          };
-          frameImg.src = `data:image/jpeg;base64,${msg.data}`;
+          if (pendingFrameMsg && pendingFrameMsg.session_id) {
+            sendWs({ type: "frame_ack", session_id: pendingFrameMsg.session_id });
+          }
+          pendingFrameMsg = msg;
+          decodeNextFrame();
         } else if (msg.type === "navigated" && msg.url) {
           if (/^https?:\/\//i.test(msg.url)) {
             currentUrl = msg.url;
             tab.payload.url = msg.url;
-            extLink.href = msg.url;
             if (document.activeElement !== urlInput) urlInput.value = msg.url;
+          }
+        } else if (msg.type === "title" && msg.title) {
+          tab.title = msg.title;
+          if (p1Title) p1Title.textContent = msg.title;
+          const safeTabSel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(String(tab.id)) : String(tab.id);
+          const activeTabEl = document.querySelector(`.tab[data-tab-id="${safeTabSel}"] .tab-title`);
+          if (activeTabEl) activeTabEl.textContent = msg.title;
+        } else if (msg.type === "loading") {
+          progressBar.classList.toggle("loading", !!msg.loading);
+        } else if (msg.type === "history_state") {
+          backBtn.disabled = !msg.can_go_back;
+          fwdBtn.disabled = !msg.can_go_forward;
+        } else if (msg.type === "cursor" && msg.cursor) {
+          canvas.style.cursor = msg.cursor;
+        } else if (msg.type === "clipboard") {
+          if (msg.text) {
+            writeTextToHostClipboard(msg.text);
+            flashSendPathBtn("📋 Copied from Web Tab");
+          }
+        } else if (msg.type === "popup") {
+          if (msg.active) {
+            let label = msg.url || "Popup window";
+            try { label = new URL(msg.url).host || label; } catch (_) {}
+            popupLabel.textContent = `Popup: ${label}`;
+            popupBar.classList.add("open");
+          } else {
+            popupBar.classList.remove("open");
           }
         } else if (msg.type === "status") {
           if (msg.state === "nav_error") {
@@ -3985,7 +4433,9 @@
         }
       };
       ws.onclose = () => {
-        frameImg.onload = null;
+        pendingFrameMsg = null;
+        progressBar.classList.remove("loading");
+        popupBar.classList.remove("open");
         if (activeWebTabWs !== ws) return;
         overlay.style.display = "flex";
         if (statusMsg.style.color !== "var(--red)") {
@@ -4010,7 +4460,8 @@
       const tabObj = (filePathOrTab && typeof filePathOrTab === "object") ? filePathOrTab : null;
       const filePath = tabObj ? tabObj.payload?.path : filePathOrTab;
       if (isAmbientActive()) {
-        if (appState.ambient_context) appState.ambient_context.active_tab = tabId;
+        const amb = getAmbientContextForActiveWorkspace();
+        if (amb) amb.active_tab = tabId;
         renderTabs(getCurrentNav(), wsId);
         await api(`/api/v1/ambient/tabs/${tabId}/focus`, { method: "POST" });
       } else {
@@ -6068,6 +6519,7 @@
       if (navDd) navDd.classList.remove("open");
       const wsDd = document.getElementById("ws-dropdown");
       if (wsDd) wsDd.classList.remove("open");
+      document.querySelectorAll(".bctx-popover.open").forEach((el) => el.classList.remove("open"));
     }
 
     document.addEventListener("pointerdown", (ev) => {
@@ -6075,6 +6527,9 @@
       if (t && t.closest) {
         if (!t.closest("#fs-context-menu, .tree-more-btn")) closeFsContextMenu();
         if (!t.closest("#tab-context-menu, #btn-tab-more")) closeTabContextMenu();
+        if (!t.closest(".bctx-popover-wrap")) {
+          document.querySelectorAll(".bctx-popover.open").forEach((el) => el.classList.remove("open"));
+        }
         if (!t.closest("#pane2-file-menu, #btn-pane2-picker")) {
           const p2Menu = document.getElementById("pane2-file-menu");
           if (p2Menu) p2Menu.classList.remove("open");
@@ -6129,9 +6584,9 @@
           const dotColor = safeHexColor(bctx && bctx.color);
           el.dataset.webUrl = t.payload.url || "";
           el.dataset.bctx = t.payload.browsing_context_id || "";
-          el.innerHTML = `<span class="bctx-dot" style="background:${dotColor}" title="Browsing Context: ${escapeHtml(bctx ? bctx.name : t.payload.browsing_context_id)}"></span><span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+          el.innerHTML = `<span class="bctx-dot" style="background:${dotColor}" title="Browsing Context: ${escapeHtml(bctx ? bctx.name : t.payload.browsing_context_id)}"></span><span class="tab-title">${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
         } else {
-          el.innerHTML = `<span>${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
+          el.innerHTML = `<span class="tab-title">${escapeHtml(t.title)}</span><span class="tab-close" data-close="1">×</span>`;
         }
         el.oncontextmenu = (ev) => {
           ev.preventDefault();
@@ -8000,8 +8455,8 @@
       // 3. When shortcuts are OFF, leave 100% of shortcuts to the browser
       if (!shortcutsConfig.enabled) return;
 
-      // 4. Never fire background shortcuts while any modal is open, a text input has focus, or a live Web Tab canvas has focus
-      if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput() || document.activeElement?.id === "web-tab-canvas") return;
+      // 4. Never fire background shortcuts while any modal is open, a text input has focus, or a live Web Tab has focus
+      if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput() || document.activeElement?.closest?.("#web-tab-viewer")) return;
 
       // Delete selected sketch shape ONLY when Sketchpad is active, Pane 1 is focused, and no text input/Monaco has focus
       if (activeSketchCtx && !isFocusInsideTerminal() && activeEditorSubpane === 1 && (ev.key === "Delete" || ev.key === "Backspace") && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {

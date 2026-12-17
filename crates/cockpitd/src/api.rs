@@ -629,6 +629,7 @@ pub struct StateSnapshotResponse {
     pub profiles: Vec<SessionProfile>,
     pub navigation_contexts: Vec<NavigationContext>,
     pub ambient_context: Option<NavigationContext>,
+    pub ambient_contexts: HashMap<WorkspaceId, NavigationContext>,
     pub browsing_contexts: Vec<BrowsingContext>,
 }
 
@@ -690,6 +691,7 @@ pub async fn get_state(
     let profiles = guard.profiles().to_vec();
     let navigation_contexts = guard.saved_contexts().to_vec();
     let ambient_context = guard.ambient_context().cloned();
+    let ambient_contexts = guard.ambient_contexts().clone();
     let browsing_contexts = guard.browsing_contexts().to_vec();
     let active_session = guard.registry().active_session();
     let sessions = guard
@@ -717,6 +719,7 @@ pub async fn get_state(
         profiles,
         navigation_contexts,
         ambient_context,
+        ambient_contexts,
         browsing_contexts,
     }))
 }
@@ -965,17 +968,48 @@ pub async fn delete_workspace(
         }
     }
 
-    {
+    let web_tabs_to_close: Vec<(BrowsingContextId, TabId)> = {
         let mut guard = app
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let mut web_tabs = Vec::new();
+        let collect_tabs = |nav: &cockpit_core::NavigationContext,
+                            out: &mut Vec<(BrowsingContextId, TabId)>| {
+            for t in nav.tabs() {
+                if let TabKind::Web {
+                    browsing_context_id,
+                    ..
+                } = &t.payload
+                {
+                    out.push((browsing_context_id.clone(), t.id));
+                }
+            }
+        };
+        if let Some(amb) = guard.ambient_context_for(ws_id) {
+            collect_tabs(amb, &mut web_tabs);
+        }
+        for ctx in guard.saved_contexts() {
+            if ctx.workspace_id() == ws_id {
+                collect_tabs(ctx, &mut web_tabs);
+            }
+        }
+        for sid in &session_ids {
+            if let Some(nav) = guard.effective_session_context(*sid) {
+                collect_tabs(nav, &mut web_tabs);
+            }
+        }
         guard
             .remove_workspace(ws_id)
             .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
         app.store
             .save(&guard)
             .map_err(|e| ApiError::internal(e.to_string()))?;
+        web_tabs
+    };
+
+    for (bctx_id, tab_id) in web_tabs_to_close {
+        app.browser.close_tab(&bctx_id, tab_id).await;
     }
 
     if let Ok(mut leases) = app.leases.lock() {
@@ -1439,10 +1473,12 @@ fn tab_exists_for_browsing_context(
                 TabKind::Web { browsing_context_id, .. } if browsing_context_id == bctx_id
             )
     };
-    if let Some(amb) = state.ambient_context() {
-        if amb.tabs().iter().any(matches_tab) {
-            return true;
-        }
+    if state
+        .ambient_contexts()
+        .values()
+        .any(|amb| amb.tabs().iter().any(matches_tab))
+    {
+        return true;
     }
     if state
         .saved_contexts()
@@ -1883,11 +1919,11 @@ pub async fn open_ambient_tab(
     let ws_id = req
         .workspace_id
         .map(WorkspaceId)
-        .or_else(|| guard.ambient_context().map(NavigationContext::workspace_id))
         .or_else(|| guard.workspaces().first().map(Workspace::id))
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
         .open_tab(tab.clone())
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.to_string()))?;
     app.store
@@ -1909,12 +1945,9 @@ pub async fn close_ambient_tab(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        let ws_id = guard
-            .ambient_context()
-            .map(NavigationContext::workspace_id)
-            .or_else(|| guard.workspaces().first().map(Workspace::id))
-            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
-        let nav = guard.ensure_ambient_context(ws_id);
+        let nav = guard
+            .find_ambient_context_for_tab_mut(tab_id)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ambient tab not found"))?;
         let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
             TabKind::Web {
                 browsing_context_id,
@@ -1947,14 +1980,10 @@ pub async fn focus_ambient_tab(
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let ws_id = guard
-        .ambient_context()
-        .map(NavigationContext::workspace_id)
-        .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
-    guard
-        .ensure_ambient_context(ws_id)
-        .focus_tab(tab_id)
+    let nav = guard
+        .find_ambient_context_for_tab_mut(tab_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ambient tab not found"))?;
+    nav.focus_tab(tab_id)
         .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
     app.store
         .save(&guard)
@@ -1982,11 +2011,11 @@ pub async fn update_ambient_navigation(
     let ws_id = req
         .workspace_id
         .map(WorkspaceId)
-        .or_else(|| guard.ambient_context().map(NavigationContext::workspace_id))
         .or_else(|| guard.workspaces().first().map(Workspace::id))
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
     guard
         .ensure_ambient_context(ws_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
         .set_expanded_dirs(req.expanded_dirs);
     app.store
         .save(&guard)

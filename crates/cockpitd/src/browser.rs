@@ -573,6 +573,8 @@ pub enum WebTabClientMsg {
         dpr: f64,
         #[serde(default)]
         mobile: bool,
+        #[serde(default)]
+        ack_frames: bool,
     },
     Mouse {
         action: String,
@@ -582,6 +584,10 @@ pub enum WebTabClientMsg {
         button: String,
         #[serde(default = "default_click_count")]
         click_count: u32,
+        #[serde(default)]
+        buttons: u32,
+        #[serde(default)]
+        modifiers: u32,
     },
     Wheel {
         x: f64,
@@ -600,10 +606,21 @@ pub enum WebTabClientMsg {
         modifiers: u32,
         #[serde(default)]
         key_code: u32,
+        #[serde(default)]
+        repeat: bool,
     },
     InsertText {
         text: String,
     },
+    Copy {
+        #[serde(default)]
+        cut: bool,
+    },
+    Focus,
+    FrameAck {
+        session_id: i64,
+    },
+    ClosePopup,
     Navigate {
         url: String,
     },
@@ -635,8 +652,29 @@ enum WebTabServerMsg<'a> {
         data: &'a str,
         width: u32,
         height: u32,
+        session_id: i64,
     },
     Navigated {
+        url: &'a str,
+    },
+    Title {
+        title: &'a str,
+    },
+    Loading {
+        loading: bool,
+    },
+    HistoryState {
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    Cursor {
+        cursor: &'a str,
+    },
+    Clipboard {
+        text: &'a str,
+    },
+    Popup {
+        active: bool,
         url: &'a str,
     },
 }
@@ -687,7 +725,261 @@ fn default_virtual_key_code(key: &str) -> u32 {
     }
 }
 
+/// Maps editing keys and Ctrl/Meta chords to explicit CDP `Input.dispatchKeyEvent` commands
+/// so Blink's EditorClient executes them reliably in `--headless=new`.
+fn cdp_editing_commands(key: &str, modifiers: u32) -> &'static [&'static str] {
+    let alt = (modifiers & 0x01) != 0;
+    let ctrl_or_meta = !alt && ((modifiers & 0x02) != 0 || (modifiers & 0x04) != 0);
+    let shift = (modifiers & 0x08) != 0;
+    if ctrl_or_meta {
+        return match key {
+            "a" | "A" => &["selectAll"],
+            "z" | "Z" if shift => &["redo"],
+            "z" | "Z" => &["undo"],
+            "y" | "Y" => &["redo"],
+            "x" | "X" => &["cut"],
+            "c" | "C" => &["copy"],
+            _ => &[],
+        };
+    }
+    match key {
+        "Delete" => &["deleteForward"],
+        "Backspace" => &["deleteBackward"],
+        _ => &[],
+    }
+}
+
+/// Strictly allowlists CSS cursor keyword names so untrusted pages cannot inject
+/// `url(https://...)` values that would trigger outbound requests from the host browser.
+fn sanitize_css_cursor(raw: &str) -> &'static str {
+    match raw.trim() {
+        "pointer" => "pointer",
+        "text" => "text",
+        "move" => "move",
+        "grab" => "grab",
+        "grabbing" => "grabbing",
+        "not-allowed" => "not-allowed",
+        "wait" => "wait",
+        "progress" => "progress",
+        "crosshair" => "crosshair",
+        "help" => "help",
+        "zoom-in" => "zoom-in",
+        "zoom-out" => "zoom-out",
+        "col-resize" => "col-resize",
+        "row-resize" => "row-resize",
+        "ew-resize" => "ew-resize",
+        "ns-resize" => "ns-resize",
+        "nesw-resize" => "nesw-resize",
+        "nwse-resize" => "nwse-resize",
+        "all-scroll" => "all-scroll",
+        "cell" => "cell",
+        "copy" => "copy",
+        "alias" => "alias",
+        "context-menu" => "context-menu",
+        "no-drop" => "no-drop",
+        "vertical-text" => "vertical-text",
+        "none" => "none",
+        _ => "default",
+    }
+}
+
+/// Targeted `Fetch.enable` patterns: intercept loopback, IPv6-literal, numeric IP, and
+/// credentialed (`user@host`) URLs so normal HTTPS, WSS, and `about:srcdoc` traffic never pauses.
+fn loopback_fetch_patterns() -> Value {
+    let patterns = [
+        "*://*@*",
+        "*://localhost*",
+        "*://*.localhost*",
+        "*://127.*",
+        "*://0.*",
+        "*://0x*",
+        "*://[*]*",
+        "http://0*",
+        "http://1*",
+        "http://2*",
+        "http://3*",
+        "http://4*",
+        "http://5*",
+        "http://6*",
+        "http://7*",
+        "http://8*",
+        "http://9*",
+        "https://0*",
+        "https://1*",
+        "https://2*",
+        "https://3*",
+        "https://4*",
+        "https://5*",
+        "https://6*",
+        "https://7*",
+        "https://8*",
+        "https://9*",
+    ];
+    Value::Array(
+        patterns
+            .into_iter()
+            .map(|p| json!({ "urlPattern": p, "requestStage": "Request" }))
+            .collect(),
+    )
+}
+
+const COCKPIT_ISOLATED_WORLD: &str = "__cockpit_isolated";
+
+const CURSOR_WATCHER_JS: &str = r#"(function(){
+  if (window.__cockpitCursorInstalled) return;
+  window.__cockpitCursorInstalled = true;
+  var last = "";
+  function report(ev) {
+    try {
+      var el = ev.target && ev.target.nodeType === 1 ? ev.target : document.elementFromPoint(ev.clientX, ev.clientY);
+      if (!el) return;
+      var c = getComputedStyle(el).cursor || "default";
+      if (c !== last) { last = c; if (window.__cockpitCursor) window.__cockpitCursor(c); }
+    } catch (_) {}
+  }
+  document.addEventListener("pointermove", report, { passive: true, capture: true });
+})();"#;
+
+const COPY_SELECTION_JS: &str = r#"(function(){
+  var a = document.activeElement;
+  if (a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "password")) && typeof a.selectionStart === "number" && a.selectionEnd > a.selectionStart) {
+    return a.value.slice(a.selectionStart, a.selectionEnd);
+  }
+  return (window.getSelection && window.getSelection().toString()) || "";
+})()"#;
+
+fn parse_cdp_dim(val: Option<&Value>, fallback: u32) -> u32 {
+    val.and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .and_then(|v| {
+            let rounded = v.round();
+            if rounded >= 1.0 && rounded <= f64::from(MAX_VIEWPORT_DIM) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                Some(rounded as u32)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(fallback)
+}
+
+fn scaled_screencast_dim(dim: u32, dpr: f64) -> u32 {
+    let scaled = (f64::from(dim) * dpr).round();
+    if scaled.is_finite() && scaled >= f64::from(MIN_VIEWPORT_DIM) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = scaled.min(f64::from(MAX_VIEWPORT_DIM)) as u32;
+        px
+    } else {
+        dim.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_DIM)
+    }
+}
+
+fn build_cdp_cmd(
+    next_id: &mut u64,
+    session_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> (u64, TungMsg) {
+    let id = *next_id;
+    *next_id = next_id.saturating_add(1);
+    let mut payload = json!({ "id": id, "method": method, "params": params });
+    if let Some(sid) = session_id {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("sessionId".to_owned(), Value::String(sid.to_owned()));
+        }
+    }
+    (id, TungMsg::Text(payload.to_string().into()))
+}
+
+fn build_init_cdp_msgs(
+    next_id: &mut u64,
+    session_id: Option<&str>,
+    width: u32,
+    height: u32,
+    dpr: f64,
+    mobile: bool,
+    auto_attach: bool,
+) -> Vec<TungMsg> {
+    let max_w = scaled_screencast_dim(width, dpr);
+    let max_h = scaled_screencast_dim(height, dpr);
+    let mut msgs = vec![
+        build_cdp_cmd(next_id, session_id, "Page.enable", json!({})).1,
+        build_cdp_cmd(next_id, session_id, "Runtime.enable", json!({})).1,
+        build_cdp_cmd(next_id, session_id, "Page.bringToFront", json!({})).1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": true }),
+        )
+        .1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Fetch.enable",
+            json!({ "patterns": loopback_fetch_patterns() }),
+        )
+        .1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Runtime.addBinding",
+            json!({ "name": "__cockpitCursor", "executionContextName": COCKPIT_ISOLATED_WORLD }),
+        )
+        .1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": CURSOR_WATCHER_JS, "worldName": COCKPIT_ISOLATED_WORLD }),
+        )
+        .1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": dpr,
+                "mobile": mobile
+            }),
+        )
+        .1,
+        build_cdp_cmd(
+            next_id,
+            session_id,
+            "Page.startScreencast",
+            json!({
+                "format": "jpeg",
+                "quality": 78,
+                "maxWidth": max_w,
+                "maxHeight": max_h,
+                "everyNthFrame": 1
+            }),
+        )
+        .1,
+    ];
+    if auto_attach {
+        msgs.push(
+            build_cdp_cmd(
+                next_id,
+                session_id,
+                "Target.setAutoAttach",
+                json!({
+                    "autoAttach": true,
+                    "waitForDebuggerOnStart": true,
+                    "flatten": true
+                }),
+            )
+            .1,
+        );
+    }
+    msgs
+}
+
 /// Handles a live Web Tab streaming WebSocket connection.
+#[allow(clippy::too_many_lines)]
 pub async fn handle_web_tab_ws(
     mut client_ws: WebSocket,
     manager: Arc<BrowserManager>,
@@ -729,105 +1021,351 @@ pub async fn handle_web_tab_ws(
 
     let (mut cdp_tx, mut cdp_rx) = cdp_stream.split();
     let mut next_id: u64 = 1;
-    let mut make_cdp = |method: &str, params: Value| -> (u64, TungMsg) {
-        let id = next_id;
-        next_id = next_id.saturating_add(1);
-        let msg = json!({ "id": id, "method": method, "params": params }).to_string();
-        (id, TungMsg::Text(msg.into()))
-    };
+    let mut cur_width: u32 = 1280;
+    let mut cur_height: u32 = 800;
+    let mut cur_dpr: f64 = 1.0;
+    let mut cur_mobile = false;
+    let mut client_ack_mode = false;
+    let mut popup_stack: Vec<(String, String)> = Vec::new(); // (session_id, target_id)
+    let mut last_cursor: &'static str = "default";
 
-    let (_, m1) = make_cdp("Page.enable", json!({}));
-    let (_, m2) = make_cdp(
-        "Fetch.enable",
-        json!({ "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }),
-    );
-    let (_, m3) = make_cdp(
-        "Emulation.setDeviceMetricsOverride",
-        json!({
-            "width": 1280,
-            "height": 800,
-            "deviceScaleFactor": 1.0,
-            "mobile": false
-        }),
-    );
-    let (_, m4) = make_cdp(
-        "Page.startScreencast",
-        json!({
-            "format": "jpeg",
-            "quality": 78,
-            "maxWidth": 1280,
-            "maxHeight": 800,
-            "everyNthFrame": 1
-        }),
-    );
-    for msg in [m1, m2, m3, m4] {
+    for msg in build_init_cdp_msgs(
+        &mut next_id,
+        None,
+        cur_width,
+        cur_height,
+        cur_dpr,
+        cur_mobile,
+        true,
+    ) {
         if cdp_tx.send(msg).await.is_err() {
             let _ = manager.release_tab_viewer(&bctx_id, tab_id).await;
             return;
         }
     }
     if is_fresh_target {
-        let (_, nav_msg) = make_cdp("Page.navigate", json!({ "url": initial_url.as_str() }));
+        let (_, nav_msg) = build_cdp_cmd(
+            &mut next_id,
+            None,
+            "Page.navigate",
+            json!({ "url": initial_url.as_str() }),
+        );
         let _ = cdp_tx.send(nav_msg).await;
     }
 
     let _ = send_ws_status(&mut client_ws, "ready", "Connected").await;
     let mut pending_history_dir: Option<(u64, i64)> = None;
+    let mut pending_history_probe: Option<u64> = None;
+    let mut pending_title_req: Option<u64> = None;
+    let mut pending_copy_req: Option<(u64, bool)> = None;
 
-    loop {
+    'ws_loop: loop {
         tokio::select! {
             cdp_item = cdp_rx.next() => {
-                let Some(Ok(msg)) = cdp_item else { break; };
+                let Some(Ok(msg)) = cdp_item else { break 'ws_loop; };
                 let TungMsg::Text(txt) = msg else { continue; };
                 let Ok(val) = serde_json::from_str::<Value>(&txt) else { continue; };
+                let active_sid = popup_stack.last().map(|(s, _)| s.as_str());
 
-                // Handle Page.getNavigationHistory responses for safe Back/Forward
-                if let (Some((req_id, delta)), Some(resp_id)) = (
-                    pending_history_dir,
-                    val.get("id").and_then(Value::as_u64),
-                ) {
-                    if resp_id == req_id {
-                        pending_history_dir = None;
-                        if let (Some(cur), Some(entries)) = (
-                            val.pointer("/result/currentIndex").and_then(Value::as_i64),
-                            val.pointer("/result/entries").and_then(Value::as_array),
-                        ) {
-                            let target_idx = cur.saturating_add(delta);
-                            if let Ok(idx_usize) = usize::try_from(target_idx) {
-                                if let Some(entry) = entries.get(idx_usize) {
-                                    let entry_url = entry.get("url").and_then(Value::as_str).unwrap_or("");
-                                    let blocked = all_blocked_ports(&base_blocked_ports, &manager);
-                                    if validate_web_tab_target_url(entry_url, &blocked).is_ok() {
-                                        if let Some(eid) = entry.get("id").and_then(Value::as_i64) {
-                                            let (_, nav_hist) = make_cdp(
-                                                "Page.navigateToHistoryEntry",
-                                                json!({ "entryId": eid }),
-                                            );
-                                            if cdp_tx.send(nav_hist).await.is_err() {
-                                                break;
+                if let Some(resp_id) = val.get("id").and_then(Value::as_u64) {
+                    // Handle Page.getNavigationHistory responses for Back/Forward navigation
+                    if let Some((req_id, delta)) = pending_history_dir {
+                        if resp_id == req_id {
+                            pending_history_dir = None;
+                            if let (Some(cur), Some(entries)) = (
+                                val.pointer("/result/currentIndex").and_then(Value::as_i64),
+                                val.pointer("/result/entries").and_then(Value::as_array),
+                            ) {
+                                let target_idx = cur.saturating_add(delta);
+                                if let Ok(idx_usize) = usize::try_from(target_idx) {
+                                    if let Some(entry) = entries.get(idx_usize) {
+                                        let entry_url = entry.get("url").and_then(Value::as_str).unwrap_or("");
+                                        let blocked = all_blocked_ports(&base_blocked_ports, &manager);
+                                        if validate_web_tab_target_url(entry_url, &blocked).is_ok() {
+                                            if let Some(eid) = entry.get("id").and_then(Value::as_i64) {
+                                                let (_, nav_hist) = build_cdp_cmd(
+                                                    &mut next_id,
+                                                    active_sid,
+                                                    "Page.navigateToHistoryEntry",
+                                                    json!({ "entryId": eid }),
+                                                );
+                                                if cdp_tx.send(nav_hist).await.is_err() {
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+                            continue;
+                        }
+                    }
+
+                    // Handle Page.getNavigationHistory probes for Back/Forward button state
+                    if pending_history_probe == Some(resp_id) {
+                        pending_history_probe = None;
+                        if let (Some(cur), Some(entries)) = (
+                            val.pointer("/result/currentIndex").and_then(Value::as_i64),
+                            val.pointer("/result/entries").and_then(Value::as_array),
+                        ) {
+                            let can_go_back = cur > 0;
+                            let can_go_forward = usize::try_from(cur.saturating_add(1))
+                                .is_ok_and(|next| next < entries.len());
+                            if !send_ws_json(
+                                &mut client_ws,
+                                &WebTabServerMsg::HistoryState {
+                                    can_go_back,
+                                    can_go_forward,
+                                },
+                            )
+                            .await
+                            {
+                                break;
+                            }
                         }
                         continue;
+                    }
+
+                    // Handle document.title probe
+                    if pending_title_req == Some(resp_id) {
+                        pending_title_req = None;
+                        if let Some(title) = val
+                            .pointer("/result/result/value")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                        {
+                            let capped: String = title.chars().take(120).collect();
+                            if !send_ws_json(
+                                &mut client_ws,
+                                &WebTabServerMsg::Title { title: &capped },
+                            )
+                            .await
+                            {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Handle remote-to-host clipboard copy/cut
+                    if let Some((req_id, do_cut)) = pending_copy_req {
+                        if resp_id == req_id {
+                            pending_copy_req = None;
+                            if let Some(text) = val
+                                .pointer("/result/result/value")
+                                .and_then(Value::as_str)
+                            {
+                                let capped: String = text.chars().take(32_768).collect();
+                                if !send_ws_json(
+                                    &mut client_ws,
+                                    &WebTabServerMsg::Clipboard { text: &capped },
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                            }
+                            if do_cut {
+                                let (_, cut_cmd) = build_cdp_cmd(
+                                    &mut next_id,
+                                    active_sid,
+                                    "Input.dispatchKeyEvent",
+                                    json!({
+                                        "type": "rawKeyDown",
+                                        "key": "x",
+                                        "code": "KeyX",
+                                        "modifiers": 2,
+                                        "windowsVirtualKeyCode": 88,
+                                        "nativeVirtualKeyCode": 88,
+                                        "commands": ["cut"],
+                                    }),
+                                );
+                                if cdp_tx.send(cut_cmd).await.is_err() {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                     }
                 }
 
                 let Some(method) = val.get("method").and_then(Value::as_str) else { continue; };
+                let ev_sid = val.get("sessionId").and_then(Value::as_str);
+
+                if method == "Target.attachedToTarget" {
+                    let target_type = val.pointer("/params/targetInfo/type").and_then(Value::as_str).unwrap_or("");
+                    let Some(psid) = val.pointer("/params/sessionId").and_then(Value::as_str) else { continue; };
+                    let ptid = val.pointer("/params/targetInfo/targetId").and_then(Value::as_str).unwrap_or("");
+                    if target_type == "page" && !ptid.is_empty() {
+                        let popup_url = val
+                            .pointer("/params/targetInfo/url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let blocked = all_blocked_ports(&base_blocked_ports, &manager);
+                        let url_allowed = popup_url.is_empty()
+                            || popup_url == "about:blank"
+                            || validate_web_tab_target_url(popup_url, &blocked).is_ok();
+                        if !url_allowed {
+                            let (_, close_cmd) = build_cdp_cmd(&mut next_id, None, "Target.closeTarget", json!({ "targetId": ptid }));
+                            let (_, resume_cmd) = build_cdp_cmd(&mut next_id, Some(psid), "Runtime.runIfWaitingForDebugger", json!({}));
+                            if cdp_tx.send(close_cmd).await.is_err() || cdp_tx.send(resume_cmd).await.is_err() {
+                                break 'ws_loop;
+                            }
+                            continue;
+                        }
+                        let (_, stop_prev) = build_cdp_cmd(&mut next_id, active_sid, "Page.stopScreencast", json!({}));
+                        if cdp_tx.send(stop_prev).await.is_err() {
+                            break 'ws_loop;
+                        }
+                        popup_stack.push((psid.to_owned(), ptid.to_owned()));
+                        pending_history_dir = None;
+                        pending_history_probe = None;
+                        pending_title_req = None;
+                        pending_copy_req = None;
+                        for m in build_init_cdp_msgs(
+                            &mut next_id,
+                            Some(psid),
+                            cur_width,
+                            cur_height,
+                            cur_dpr,
+                            cur_mobile,
+                            true,
+                        ) {
+                            if cdp_tx.send(m).await.is_err() {
+                                break 'ws_loop;
+                            }
+                        }
+                        let (_, resume_cmd) = build_cdp_cmd(&mut next_id, Some(psid), "Runtime.runIfWaitingForDebugger", json!({}));
+                        if cdp_tx.send(resume_cmd).await.is_err() {
+                            break 'ws_loop;
+                        }
+                        if !send_ws_json(
+                            &mut client_ws,
+                            &WebTabServerMsg::Popup { active: true, url: popup_url },
+                        )
+                        .await
+                        {
+                            break 'ws_loop;
+                        }
+                    } else {
+                        // Non-page child targets (OOPIFs, workers, service workers): enforce Fetch SSRF guard + nested auto-attach before resuming
+                        for m in [
+                            build_cdp_cmd(
+                                &mut next_id,
+                                Some(psid),
+                                "Fetch.enable",
+                                json!({ "patterns": loopback_fetch_patterns() }),
+                            )
+                            .1,
+                            build_cdp_cmd(
+                                &mut next_id,
+                                Some(psid),
+                                "Target.setAutoAttach",
+                                json!({
+                                    "autoAttach": true,
+                                    "waitForDebuggerOnStart": true,
+                                    "flatten": true
+                                }),
+                            )
+                            .1,
+                            build_cdp_cmd(
+                                &mut next_id,
+                                Some(psid),
+                                "Runtime.runIfWaitingForDebugger",
+                                json!({}),
+                            )
+                            .1,
+                        ] {
+                            if cdp_tx.send(m).await.is_err() {
+                                break 'ws_loop;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                if method == "Target.detachedFromTarget" {
+                    let detached_sid = val.pointer("/params/sessionId").and_then(Value::as_str);
+                    if let Some(dsid) = detached_sid {
+                        let was_top = popup_stack.last().is_some_and(|(s, _)| s == dsid);
+                        popup_stack.retain(|(s, _)| s != dsid);
+                        if was_top {
+                            pending_history_dir = None;
+                            pending_history_probe = None;
+                            pending_title_req = None;
+                            pending_copy_req = None;
+                            let next_sid = popup_stack.last().map(|(s, _)| s.as_str());
+                            let max_w = scaled_screencast_dim(cur_width, cur_dpr);
+                            let max_h = scaled_screencast_dim(cur_height, cur_dpr);
+                            for m in [
+                                build_cdp_cmd(&mut next_id, next_sid, "Page.bringToFront", json!({})).1,
+                                build_cdp_cmd(
+                                    &mut next_id,
+                                    next_sid,
+                                    "Emulation.setFocusEmulationEnabled",
+                                    json!({ "enabled": true }),
+                                )
+                                .1,
+                                build_cdp_cmd(
+                                    &mut next_id,
+                                    next_sid,
+                                    "Emulation.setDeviceMetricsOverride",
+                                    json!({
+                                        "width": cur_width,
+                                        "height": cur_height,
+                                        "deviceScaleFactor": cur_dpr,
+                                        "mobile": cur_mobile
+                                    }),
+                                )
+                                .1,
+                                build_cdp_cmd(
+                                    &mut next_id,
+                                    next_sid,
+                                    "Page.startScreencast",
+                                    json!({
+                                        "format": "jpeg",
+                                        "quality": 78,
+                                        "maxWidth": max_w,
+                                        "maxHeight": max_h,
+                                        "everyNthFrame": 1
+                                    }),
+                                )
+                                .1,
+                            ] {
+                                if cdp_tx.send(m).await.is_err() {
+                                    break 'ws_loop;
+                                }
+                            }
+                            if popup_stack.is_empty()
+                                && !send_ws_json(
+                                    &mut client_ws,
+                                    &WebTabServerMsg::Popup { active: false, url: "" },
+                                )
+                                .await
+                            {
+                                break 'ws_loop;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 if method == "Fetch.requestPaused" {
                     let Some(request_id) = val.pointer("/params/requestId").and_then(Value::as_str) else { continue; };
                     let req_url = val.pointer("/params/request/url").and_then(Value::as_str).unwrap_or("");
                     let blocked = all_blocked_ports(&base_blocked_ports, &manager);
                     let allowed = req_url == "about:blank"
+                        || req_url == "about:srcdoc"
                         || req_url.starts_with("data:")
                         || req_url.starts_with("blob:")
                         || validate_web_tab_target_url(req_url, &blocked).is_ok();
                     let (_, reply) = if allowed {
-                        make_cdp("Fetch.continueRequest", json!({ "requestId": request_id }))
+                        build_cdp_cmd(&mut next_id, ev_sid, "Fetch.continueRequest", json!({ "requestId": request_id }))
                     } else {
-                        make_cdp(
+                        build_cdp_cmd(
+                            &mut next_id,
+                            ev_sid,
                             "Fetch.failRequest",
                             json!({ "requestId": request_id, "errorReason": "BlockedByClient" }),
                         )
@@ -835,78 +1373,130 @@ pub async fn handle_web_tab_ws(
                     if cdp_tx.send(reply).await.is_err() {
                         break;
                     }
-                } else if method == "Page.screencastFrame" {
+                } else if method == "Page.screencastFrame" && ev_sid == active_sid {
                     let Some(params) = val.get("params") else { continue; };
-                    if let Some(sid) = params.get("sessionId").and_then(Value::as_i64) {
-                        let (_, ack) = make_cdp("Page.screencastFrameAck", json!({ "sessionId": sid }));
+                    let sid = params.get("sessionId").and_then(Value::as_i64).unwrap_or(0);
+                    if !client_ack_mode && sid > 0 {
+                        let (_, ack) = build_cdp_cmd(&mut next_id, ev_sid, "Page.screencastFrameAck", json!({ "sessionId": sid }));
                         if cdp_tx.send(ack).await.is_err() {
                             break;
                         }
                     }
                     if let Some(data) = params.get("data").and_then(Value::as_str) {
                         let meta = params.get("metadata");
-                        let width = meta
-                            .and_then(|m| m.get("deviceWidth"))
-                            .and_then(Value::as_u64)
-                            .and_then(|n| u32::try_from(n).ok())
-                            .unwrap_or(1280);
-                        let height = meta
-                            .and_then(|m| m.get("deviceHeight"))
-                            .and_then(Value::as_u64)
-                            .and_then(|n| u32::try_from(n).ok())
-                            .unwrap_or(800);
-                        if !send_ws_json(&mut client_ws, &WebTabServerMsg::Frame { data, width, height }).await {
+                        let width = parse_cdp_dim(meta.and_then(|m| m.get("deviceWidth")), cur_width);
+                        let height = parse_cdp_dim(meta.and_then(|m| m.get("deviceHeight")), cur_height);
+                        if !send_ws_json(
+                            &mut client_ws,
+                            &WebTabServerMsg::Frame { data, width, height, session_id: sid },
+                        )
+                        .await
+                        {
                             break;
                         }
                     }
-                } else if method == "Page.frameNavigated"
-                    && val.pointer("/params/frame/parentId").is_none() {
-                        if let Some(url) = val.pointer("/params/frame/url").and_then(Value::as_str) {
-                            if !send_ws_json(&mut client_ws, &WebTabServerMsg::Navigated { url }).await {
-                                break;
+                } else if method == "Runtime.bindingCalled" && ev_sid == active_sid {
+                    if val.pointer("/params/name").and_then(Value::as_str) == Some("__cockpitCursor") {
+                        if let Some(raw_cursor) = val.pointer("/params/payload").and_then(Value::as_str) {
+                            let safe_cursor = sanitize_css_cursor(raw_cursor);
+                            if safe_cursor != last_cursor {
+                                last_cursor = safe_cursor;
+                                if !send_ws_json(
+                                    &mut client_ws,
+                                    &WebTabServerMsg::Cursor { cursor: safe_cursor },
+                                )
+                                .await
+                                {
+                                    break 'ws_loop;
+                                }
                             }
                         }
                     }
+                } else if method == "Page.frameStartedLoading" && ev_sid == active_sid {
+                    if !send_ws_json(&mut client_ws, &WebTabServerMsg::Loading { loading: true }).await {
+                        break;
+                    }
+                } else if method == "Page.frameStoppedLoading" && ev_sid == active_sid {
+                    if !send_ws_json(&mut client_ws, &WebTabServerMsg::Loading { loading: false }).await {
+                        break;
+                    }
+                    let (tid, title_cmd) = build_cdp_cmd(
+                        &mut next_id,
+                        active_sid,
+                        "Runtime.evaluate",
+                        json!({ "expression": "document.title", "returnByValue": true }),
+                    );
+                    pending_title_req = Some(tid);
+                    let _ = cdp_tx.send(title_cmd).await;
+                    let (hid, hist_cmd) = build_cdp_cmd(&mut next_id, active_sid, "Page.getNavigationHistory", json!({}));
+                    pending_history_probe = Some(hid);
+                    let _ = cdp_tx.send(hist_cmd).await;
+                } else if (method == "Page.frameNavigated"
+                    && val.pointer("/params/frame/parentId").is_none()
+                    && ev_sid == active_sid)
+                    || (method == "Page.navigatedWithinDocument" && ev_sid == active_sid)
+                {
+                    let url_opt = val
+                        .pointer("/params/frame/url")
+                        .or_else(|| val.pointer("/params/url"))
+                        .and_then(Value::as_str);
+                    if let Some(url) = url_opt {
+                        if !popup_stack.is_empty() {
+                            if !send_ws_json(&mut client_ws, &WebTabServerMsg::Popup { active: true, url }).await {
+                                break 'ws_loop;
+                            }
+                        } else if !send_ws_json(&mut client_ws, &WebTabServerMsg::Navigated { url }).await {
+                            break 'ws_loop;
+                        }
+                        let (hid, hist_cmd) = build_cdp_cmd(&mut next_id, active_sid, "Page.getNavigationHistory", json!({}));
+                        pending_history_probe = Some(hid);
+                        let _ = cdp_tx.send(hist_cmd).await;
+                    }
+                }
             }
             client_item = client_ws.recv() => {
-                let Some(Ok(msg)) = client_item else { break; };
+                let Some(Ok(msg)) = client_item else { break 'ws_loop; };
+                let active_sid = popup_stack.last().map(|(s, _)| s.as_str());
                 match msg {
                     Message::Close(_) => break,
                     Message::Text(txt) => {
                         let Ok(cmd) = serde_json::from_str::<WebTabClientMsg>(&txt) else { continue; };
                         match cmd {
-                            WebTabClientMsg::Resize { width, height, dpr, mobile } => {
+                            WebTabClientMsg::Resize { width, height, dpr, mobile, ack_frames } => {
                                 let w = width.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_DIM);
                                 let h = height.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_DIM);
                                 let clamped_dpr = if dpr.is_finite() { dpr.clamp(1.0, 2.0) } else { 1.0 };
-                                let max_w = if clamped_dpr >= 1.5 {
-                                    w.saturating_mul(2).min(MAX_VIEWPORT_DIM)
-                                } else {
-                                    w
-                                };
-                                let max_h = if clamped_dpr >= 1.5 {
-                                    h.saturating_mul(2).min(MAX_VIEWPORT_DIM)
-                                } else {
-                                    h
-                                };
-                                let (_, m_emul) = make_cdp("Emulation.setDeviceMetricsOverride", json!({
+                                cur_width = w;
+                                cur_height = h;
+                                cur_dpr = clamped_dpr;
+                                cur_mobile = mobile;
+                                if ack_frames {
+                                    client_ack_mode = true;
+                                }
+                                let max_w = scaled_screencast_dim(w, clamped_dpr);
+                                let max_h = scaled_screencast_dim(h, clamped_dpr);
+                                let (_, m_stop) = build_cdp_cmd(&mut next_id, active_sid, "Page.stopScreencast", json!({}));
+                                let (_, m_emul) = build_cdp_cmd(&mut next_id, active_sid, "Emulation.setDeviceMetricsOverride", json!({
                                     "width": w,
                                     "height": h,
                                     "deviceScaleFactor": clamped_dpr,
                                     "mobile": mobile,
                                 }));
-                                let (_, m_sc) = make_cdp("Page.startScreencast", json!({
+                                let (_, m_sc) = build_cdp_cmd(&mut next_id, active_sid, "Page.startScreencast", json!({
                                     "format": "jpeg",
                                     "quality": 78,
                                     "maxWidth": max_w,
                                     "maxHeight": max_h,
                                     "everyNthFrame": 1,
                                 }));
-                                if cdp_tx.send(m_emul).await.is_err() || cdp_tx.send(m_sc).await.is_err() {
+                                if cdp_tx.send(m_stop).await.is_err()
+                                    || cdp_tx.send(m_emul).await.is_err()
+                                    || cdp_tx.send(m_sc).await.is_err()
+                                {
                                     break;
                                 }
                             }
-                            WebTabClientMsg::Mouse { action, x, y, button, click_count } => {
+                            WebTabClientMsg::Mouse { action, x, y, button, click_count, buttons, modifiers } => {
                                 if !x.is_finite() || !y.is_finite() { continue; }
                                 let cx = x.clamp(0.0, f64::from(MAX_VIEWPORT_DIM));
                                 let cy = y.clamp(0.0, f64::from(MAX_VIEWPORT_DIM));
@@ -916,24 +1506,42 @@ pub async fn handle_web_tab_ws(
                                     _ => "mouseMoved",
                                 };
                                 let btn = match button.as_str() {
+                                    "none" => "none",
                                     "right" => "right",
                                     "middle" => "middle",
                                     _ => "left",
                                 };
-                                let (_, m) = make_cdp("Input.dispatchMouseEvent", json!({
+                                let effective_buttons = if ev_type == "mousePressed" && buttons == 0 {
+                                    match btn {
+                                        "right" => 2,
+                                        "middle" => 4,
+                                        "left" => 1,
+                                        _ => 0,
+                                    }
+                                } else {
+                                    buttons & 0x07
+                                };
+                                let mut params = json!({
                                     "type": ev_type,
                                     "x": cx,
                                     "y": cy,
                                     "button": btn,
-                                    "clickCount": click_count.clamp(1, 3),
-                                }));
+                                    "buttons": effective_buttons,
+                                    "modifiers": modifiers & 0x0F,
+                                });
+                                if ev_type != "mouseMoved" {
+                                    if let Some(obj) = params.as_object_mut() {
+                                        obj.insert("clickCount".to_owned(), Value::from(click_count.clamp(1, 3)));
+                                    }
+                                }
+                                let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Input.dispatchMouseEvent", params);
                                 if cdp_tx.send(m).await.is_err() { break; }
                             }
                             WebTabClientMsg::Wheel { x, y, delta_x, delta_y } => {
                                 if !x.is_finite() || !y.is_finite() || !delta_x.is_finite() || !delta_y.is_finite() {
                                     continue;
                                 }
-                                let (_, m) = make_cdp("Input.dispatchMouseEvent", json!({
+                                let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Input.dispatchMouseEvent", json!({
                                     "type": "mouseWheel",
                                     "x": x.clamp(0.0, f64::from(MAX_VIEWPORT_DIM)),
                                     "y": y.clamp(0.0, f64::from(MAX_VIEWPORT_DIM)),
@@ -942,7 +1550,7 @@ pub async fn handle_web_tab_ws(
                                 }));
                                 if cdp_tx.send(m).await.is_err() { break; }
                             }
-                            WebTabClientMsg::Key { action, key, code, text, modifiers, key_code } => {
+                            WebTabClientMsg::Key { action, key, code, text, modifiers, key_code, repeat } => {
                                 let safe_key: String = key.chars().take(64).collect();
                                 let safe_code: String = code.chars().take(64).collect();
                                 let vk = if key_code > 0 {
@@ -965,13 +1573,15 @@ pub async fn handle_web_tab_ws(
                                 } else {
                                     "rawKeyDown"
                                 };
+                                let masked_mods = modifiers & 0x0F;
                                 let mut params = json!({
                                     "type": ev_type,
                                     "key": safe_key,
                                     "code": safe_code,
-                                    "modifiers": modifiers & 0x0F,
+                                    "modifiers": masked_mods,
                                     "windowsVirtualKeyCode": vk,
                                     "nativeVirtualKeyCode": vk,
+                                    "autoRepeat": repeat,
                                 });
                                 if let Some(t) = safe_text {
                                     if let Some(obj) = params.as_object_mut() {
@@ -979,19 +1589,71 @@ pub async fn handle_web_tab_ws(
                                         obj.insert("unmodifiedText".to_owned(), Value::String(t));
                                     }
                                 }
-                                let (_, m) = make_cdp("Input.dispatchKeyEvent", params);
+                                if action != "up" {
+                                    let cmds = cdp_editing_commands(&safe_key, masked_mods);
+                                    if !cmds.is_empty() {
+                                        if let Some(obj) = params.as_object_mut() {
+                                            obj.insert("commands".to_owned(), json!(cmds));
+                                        }
+                                    }
+                                }
+                                let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Input.dispatchKeyEvent", params);
                                 if cdp_tx.send(m).await.is_err() { break; }
                             }
                             WebTabClientMsg::InsertText { text } => {
                                 let capped: String = text.chars().take(4096).collect();
-                                let (_, m) = make_cdp("Input.insertText", json!({ "text": capped }));
+                                let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Input.insertText", json!({ "text": capped }));
                                 if cdp_tx.send(m).await.is_err() { break; }
+                            }
+                            WebTabClientMsg::Copy { cut } => {
+                                let (req_id, m) = build_cdp_cmd(
+                                    &mut next_id,
+                                    active_sid,
+                                    "Runtime.evaluate",
+                                    json!({ "expression": COPY_SELECTION_JS, "returnByValue": true }),
+                                );
+                                pending_copy_req = Some((req_id, cut));
+                                if cdp_tx.send(m).await.is_err() { break; }
+                            }
+                            WebTabClientMsg::Focus => {
+                                let (_, m1) = build_cdp_cmd(&mut next_id, active_sid, "Page.bringToFront", json!({}));
+                                let (_, m2) = build_cdp_cmd(
+                                    &mut next_id,
+                                    active_sid,
+                                    "Emulation.setFocusEmulationEnabled",
+                                    json!({ "enabled": true }),
+                                );
+                                if cdp_tx.send(m1).await.is_err() || cdp_tx.send(m2).await.is_err() {
+                                    break;
+                                }
+                            }
+                            WebTabClientMsg::FrameAck { session_id } => {
+                                if session_id > 0 {
+                                    let (_, ack) = build_cdp_cmd(
+                                        &mut next_id,
+                                        active_sid,
+                                        "Page.screencastFrameAck",
+                                        json!({ "sessionId": session_id }),
+                                    );
+                                    if cdp_tx.send(ack).await.is_err() { break; }
+                                }
+                            }
+                            WebTabClientMsg::ClosePopup => {
+                                if let Some((_, ptid)) = popup_stack.last() {
+                                    let (_, m) = build_cdp_cmd(
+                                        &mut next_id,
+                                        None,
+                                        "Target.closeTarget",
+                                        json!({ "targetId": ptid }),
+                                    );
+                                    if cdp_tx.send(m).await.is_err() { break 'ws_loop; }
+                                }
                             }
                             WebTabClientMsg::Navigate { url } => {
                                 let blocked = all_blocked_ports(&base_blocked_ports, &manager);
                                 match validate_web_tab_target_url(&url, &blocked) {
                                     Ok(safe_url) => {
-                                        let (_, m) = make_cdp("Page.navigate", json!({ "url": safe_url.as_str() }));
+                                        let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Page.navigate", json!({ "url": safe_url.as_str() }));
                                         if cdp_tx.send(m).await.is_err() { break; }
                                     }
                                     Err(err) => {
@@ -1001,10 +1663,10 @@ pub async fn handle_web_tab_ws(
                             }
                             WebTabClientMsg::History { action } => {
                                 if action == "reload" {
-                                    let (_, m) = make_cdp("Page.reload", json!({}));
+                                    let (_, m) = build_cdp_cmd(&mut next_id, active_sid, "Page.reload", json!({}));
                                     if cdp_tx.send(m).await.is_err() { break; }
                                 } else if action == "back" || action == "forward" {
-                                    let (req_id, m) = make_cdp("Page.getNavigationHistory", json!({}));
+                                    let (req_id, m) = build_cdp_cmd(&mut next_id, active_sid, "Page.getNavigationHistory", json!({}));
                                     pending_history_dir = Some((req_id, if action == "back" { -1 } else { 1 }));
                                     if cdp_tx.send(m).await.is_err() { break; }
                                 }
@@ -1018,8 +1680,19 @@ pub async fn handle_web_tab_ws(
     }
 
     if manager.release_tab_viewer(&bctx_id, tab_id).await {
-        let (_, stop_sc) = make_cdp("Page.stopScreencast", json!({}));
+        let active_sid = popup_stack.last().map(|(s, _)| s.as_str());
+        let (_, stop_sc) =
+            build_cdp_cmd(&mut next_id, active_sid, "Page.stopScreencast", json!({}));
         let _ = cdp_tx.send(stop_sc).await;
+        for (_, ptid) in &popup_stack {
+            let (_, close_pop) = build_cdp_cmd(
+                &mut next_id,
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": ptid }),
+            );
+            let _ = cdp_tx.send(close_pop).await;
+        }
     }
 }
 
@@ -1132,12 +1805,20 @@ mod tests {
             let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
                 return;
             };
-            // Push Fetch.requestPaused (allowed + blocked), screencastFrame, and frameNavigated
+            // Push Fetch.requestPaused (allowed + blocked), screencastFrame (with float dims),
+            // cursor binding, loading, SPA navigation, and popup attach/detach events
             let events = [
                 json!({"method":"Fetch.requestPaused","params":{"requestId":"r1","request":{"url":"https://example.com/"}}}),
                 json!({"method":"Fetch.requestPaused","params":{"requestId":"r2","request":{"url":"http://127.0.0.1:7000/api/v1/state"}}}),
-                json!({"method":"Page.screencastFrame","params":{"sessionId":42,"data":"AAAA","metadata":{"deviceWidth":800,"deviceHeight":600}}}),
+                json!({"method":"Page.screencastFrame","params":{"sessionId":42,"data":"AAAA","metadata":{"deviceWidth":800.0,"deviceHeight":600.0}}}),
+                json!({"method":"Runtime.bindingCalled","params":{"name":"__cockpitCursor","payload":"pointer"}}),
+                json!({"method":"Page.frameStartedLoading","params":{"frameId":"f1"}}),
+                json!({"method":"Page.frameStoppedLoading","params":{"frameId":"f1"}}),
                 json!({"method":"Page.frameNavigated","params":{"frame":{"url":"https://example.com/loaded"}}}),
+                json!({"method":"Page.navigatedWithinDocument","params":{"url":"https://example.com/loaded#sec"}}),
+                json!({"method":"Target.attachedToTarget","params":{"sessionId":"pop-1","targetInfo":{"targetId":"pt-1","type":"page","url":"https://accounts.example.com/oauth"}}}),
+                json!({"method":"Page.frameNavigated","sessionId":"pop-1","params":{"frame":{"url":"https://accounts.example.com/done"}}}),
+                json!({"method":"Target.detachedFromTarget","params":{"sessionId":"pop-1"}}),
             ];
             for ev in events {
                 let _ = ws.send(TungMsg::Text(ev.to_string().into())).await;
@@ -1145,9 +1826,8 @@ mod tests {
             while let Some(Ok(msg)) = ws.next().await {
                 if let TungMsg::Text(txt) = msg {
                     if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                        if val.get("method").and_then(Value::as_str)
-                            == Some("Page.getNavigationHistory")
-                        {
+                        let method = val.get("method").and_then(Value::as_str);
+                        if method == Some("Page.getNavigationHistory") {
                             if let Some(id) = val.get("id").and_then(Value::as_u64) {
                                 let resp = json!({
                                     "id": id,
@@ -1159,6 +1839,14 @@ mod tests {
                                             {"id": 12, "url": "https://example.com/next"}
                                         ]
                                     }
+                                });
+                                let _ = ws.send(TungMsg::Text(resp.to_string().into())).await;
+                            }
+                        } else if method == Some("Runtime.evaluate") {
+                            if let Some(id) = val.get("id").and_then(Value::as_u64) {
+                                let resp = json!({
+                                    "id": id,
+                                    "result": { "result": { "type": "string", "value": "Mock Title / Selection" } }
                                 });
                                 let _ = ws.send(TungMsg::Text(resp.to_string().into())).await;
                             }
@@ -1235,16 +1923,44 @@ mod tests {
             return;
         };
 
+        // Pure helper assertions for editing commands, float dims, and fractional DPR
+        assert_eq!(cdp_editing_commands("Delete", 0), &["deleteForward"]);
+        assert_eq!(cdp_editing_commands("Backspace", 0), &["deleteBackward"]);
+        assert_eq!(cdp_editing_commands("a", 2), &["selectAll"]);
+        assert_eq!(cdp_editing_commands("z", 2), &["undo"]);
+        assert_eq!(cdp_editing_commands("z", 10), &["redo"]);
+        assert_eq!(cdp_editing_commands("y", 2), &["redo"]);
+        assert_eq!(cdp_editing_commands("x", 2), &["cut"]);
+        assert_eq!(cdp_editing_commands("c", 2), &["copy"]);
+        assert!(cdp_editing_commands("a", 3).is_empty()); // AltGr (Ctrl+Alt) must not fire selectAll
+        assert!(cdp_editing_commands("k", 0).is_empty());
+        assert_eq!(sanitize_css_cursor("pointer"), "pointer");
+        assert_eq!(
+            sanitize_css_cursor("url(https://evil.test/x),auto"),
+            "default"
+        );
+        assert_eq!(parse_cdp_dim(Some(&json!(1024.4)), 1280), 1024);
+        assert_eq!(parse_cdp_dim(Some(&json!(-5.0)), 1280), 1280);
+        assert_eq!(scaled_screencast_dim(1000, 1.25), 1250);
+        assert_eq!(default_virtual_key_code("Delete"), 46);
+        assert_eq!(default_virtual_key_code("Enter"), 13);
+
         let cmds = [
-            json!({"type":"resize","width":1024,"height":768,"dpr":2.0,"mobile":false}),
-            json!({"type":"resize","width":400,"height":700,"dpr":1.0,"mobile":true}),
-            json!({"type":"mouse","action":"down","x":10.0,"y":20.0,"button":"left","click_count":1}),
+            json!({"type":"resize","width":1024,"height":768,"dpr":1.25,"mobile":false,"ack_frames":true}),
+            json!({"type":"resize","width":400,"height":700,"dpr":1.0,"mobile":true,"ack_frames":false}),
+            json!({"type":"focus"}),
+            json!({"type":"frame_ack","session_id":42}),
+            json!({"type":"mouse","action":"down","x":10.0,"y":20.0,"button":"left","click_count":1,"modifiers":2}),
             json!({"type":"mouse","action":"up","x":10.0,"y":20.0,"button":"right","click_count":1}),
-            json!({"type":"mouse","action":"move","x":15.0,"y":25.0,"button":"middle","click_count":1}),
+            json!({"type":"mouse","action":"move","x":15.0,"y":25.0,"button":"none","buttons":0}),
             json!({"type":"wheel","x":10.0,"y":20.0,"delta_x":0.0,"delta_y":120.0}),
+            json!({"type":"key","action":"down","key":"Delete","code":"Delete","modifiers":0,"repeat":true}),
+            json!({"type":"key","action":"down","key":"Enter","code":"Enter","modifiers":0}),
             json!({"type":"key","action":"down","key":"a","code":"KeyA","text":"a","modifiers":0}),
             json!({"type":"key","action":"up","key":"a","code":"KeyA","modifiers":0}),
-            json!({"type":"insert_text","text":"hello"}),
+            json!({"type":"insert_text","text":"hello@é"}),
+            json!({"type":"copy","cut":true}),
+            json!({"type":"close_popup"}),
             json!({"type":"navigate","url":"https://example.com/other"}),
             json!({"type":"navigate","url":"http://127.0.0.1:7000/blocked"}),
             json!({"type":"history","action":"reload"}),
@@ -1255,19 +1971,29 @@ mod tests {
             let _ = client.send(TungMsg::Text(c.to_string().into())).await;
         }
 
-        // Read a few server messages (status, frame, navigated, nav_error)
+        // Read server messages (status, frame, cursor, loading, navigated, popup, title, history_state, clipboard)
         let mut saw_frame = false;
-        for _ in 0..8 {
+        let mut saw_cursor = false;
+        let mut saw_popup = false;
+        for _ in 0..24 {
             match tokio::time::timeout(Duration::from_millis(500), client.next()).await {
                 Ok(Some(Ok(TungMsg::Text(t)))) => {
                     if t.contains("\"type\":\"frame\"") {
                         saw_frame = true;
+                    }
+                    if t.contains("\"type\":\"cursor\"") {
+                        saw_cursor = true;
+                    }
+                    if t.contains("\"type\":\"popup\"") {
+                        saw_popup = true;
                     }
                 }
                 _ => break,
             }
         }
         assert!(saw_frame);
+        assert!(saw_cursor);
+        assert!(saw_popup);
         let _ = client.close(None).await;
 
         // Exercise fresh target creation (new TabId), ensure_profile_dir, and port picker

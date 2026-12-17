@@ -1312,9 +1312,32 @@ def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon:
     import http.server
     import threading
 
+    import urllib.parse
+
+    echoed_values: list[str] = []
+
     class _DemoHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            body = b"<!doctype html><html><body style='background:#1f6feb;color:#fff;font:32px sans-serif'><h1>Cockpit CDP Live</h1></body></html>"
+            if self.path == "/clicked":
+                body = (
+                    b"<!doctype html><html><head><title>Clicked OK</title></head>"
+                    b"<body style='margin:0;background:#238636;color:#fff'>"
+                    b"<input id='box' value='abXcd' style='width:100vw;height:100vh;font-size:32px;border:0;padding:24px;box-sizing:border-box' "
+                    b"oninput='document.title=\"VAL:\"+this.value;fetch(\"/echo?v=\"+encodeURIComponent(this.value))'/>"
+                    b"</body></html>"
+                )
+            elif self.path.startswith("/echo"):
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                if "v" in qs:
+                    echoed_values.append(qs["v"][0])
+                body = b"ok"
+            else:
+                body = (
+                    b"<!doctype html><html><head><title>Demo Home</title></head>"
+                    b"<body style='margin:0;background:#1f6feb;color:#fff'>"
+                    b"<a id='go' href='/clicked' style='display:block;width:100vw;height:100vh;color:#fff;font:32px sans-serif'>Cockpit CDP Live</a>"
+                    b"</body></html>"
+                )
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1341,12 +1364,42 @@ def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon:
         expect(pg.locator("#web-tab-viewer")).to_be_visible()
         expect(pg.locator("#web-tab-canvas")).to_be_visible()
         expect(pg.locator("#web-tab-url-bar")).to_have_value(demo_url)
-        expect(pg.locator("#web-tab-viewer")).to_contain_text("Work")
-        expect(pg.locator("#btn-web-open-chrome")).to_be_visible()
+        expect(pg.locator("#btn-web-bctx-pill")).to_contain_text("Work")
 
-        # When host Chrome/Chromium is installed, verify live CDP frames render onto #web-tab-canvas
+        # Clickable Browsing Context pill reveals Native Chrome action on localhost
+        pg.locator("#btn-web-bctx-pill").click()
+        expect(pg.locator("#btn-web-open-chrome")).to_be_visible()
+        pg.locator("#btn-web-bctx-pill").click()
+
+        # When host Chrome/Chromium is installed, verify live CDP frames, real click navigation,
+        # and keyboard typing + Backspace/Delete editing via hidden textarea input bridge.
         if any(Path(p).is_file() for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser")):
             expect(pg.locator("#web-tab-overlay")).to_be_hidden(timeout=12000)
+            canvas = pg.locator("#web-tab-canvas")
+            box = canvas.bounding_box()
+            assert box is not None and box["width"] > 100 and box["height"] > 100
+            # Real click on the full-viewport <a id="go" href="/clicked"> link
+            pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            clicked_url = f"http://127.0.0.1:{demo_port}/clicked"
+            expect(pg.locator("#web-tab-url-bar")).to_have_value(clicked_url, timeout=8000)
+            expect(pg.locator("#pane1-title")).to_have_text("Clicked OK", timeout=8000)
+
+            # Click into <input id="box" value="abXcd">, select-all, type "hi@éX", Backspace -> "hi@é",
+            # Home -> Delete -> "i@é", then Enter to trigger navigation/title sync check via oninput!
+            pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            pg.wait_for_timeout(200)
+            pg.keyboard.press("Control+a")
+            pg.keyboard.insert_text("hi@éX")
+            pg.keyboard.press("Backspace")
+            pg.keyboard.press("Home")
+            pg.keyboard.press("Delete")
+            # Wait up to 3s for remote Chrome to echo the exact edited string "i@é"
+            for _ in range(30):
+                if "i@é" in echoed_values:
+                    break
+                pg.wait_for_timeout(100)
+            assert "i@é" in echoed_values, f"Expected edited value 'i@é' in {echoed_values}"
+            expect(pg.locator('#web-tab-viewer button[title="Back"]')).to_be_enabled(timeout=5000)
 
         # 5. Reload page -> Web Tab and BrowsingContext persist cleanly
         pg.reload(wait_until="networkidle")
@@ -1369,4 +1422,53 @@ def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon:
     finally:
         demo_srv.shutdown()
         demo_srv.server_close()
+    ctx.close()
+
+
+def test_ambient_navigation_context_isolated_per_workspace(browser: Browser, live_daemon: str, tmp_path: Path) -> None:
+    """Verify Ambient (Global) navigation contexts are strictly isolated per workspace."""
+    ws2_dir = tmp_path / "ws_isolated_2"
+    ws2_dir.mkdir(exist_ok=True)
+    (ws2_dir / "ws2_only.txt").write_text("workspace 2 file\n")
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    pg = ctx.new_page()
+    pg.goto(live_daemon, wait_until="networkidle")
+
+    # Register a second workspace via API
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws1_name = state["workspaces"][0]["name"]
+    pg.evaluate(
+        """async (p) => {
+            const r = await fetch('/api/v1/workspaces', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'IsolatedWS2', root_path: p })
+            });
+            return r.json();
+        }""",
+        str(ws2_dir),
+    )
+    pg.reload(wait_until="networkidle")
+
+    # Switch to Ambient mode in Workspace 1 and open file_a.txt
+    pg.locator("#nav-ctx-badge").click()
+    pg.locator('#nav-ctx-dropdown .nav-ctx-item[data-ctx-mode="ambient"]').click()
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
+
+    # Switch to Workspace 2 -> its Ambient context must NOT show file_a.txt
+    pg.locator("#ws-picker-btn").click()
+    pg.locator('#ws-dropdown .ws-opt', has_text="IsolatedWS2").click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_have_count(0)
+
+    # Open ws2_only.txt in Workspace 2's Ambient context -> switch back to WS1 -> WS1 still has file_a.txt only
+    pg.locator('#file-tree .tree-node[data-path="ws2_only.txt"]').click()
+    expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_be_visible()
+    pg.locator("#ws-picker-btn").click()
+    pg.locator('#ws-dropdown .ws-opt', has_text=ws1_name).click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
+    expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_have_count(0)
+
     ctx.close()

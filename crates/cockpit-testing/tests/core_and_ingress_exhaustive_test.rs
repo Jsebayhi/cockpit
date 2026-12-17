@@ -457,12 +457,13 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
         },
     };
     {
-        let amb = state.ensure_ambient_context(ws_id);
+        let amb = state.ensure_ambient_context(ws_id)?;
         assert_eq!(amb.name(), "Ambient");
         amb.open_tab(amb_tab.clone())?;
     }
     // Second call reuses existing ambient context and preserves its tabs
-    assert_eq!(state.ensure_ambient_context(ws_id).tabs().len(), 1);
+    assert_eq!(state.ensure_ambient_context(ws_id)?.tabs().len(), 1);
+    assert!(state.ensure_ambient_context(WorkspaceId::new()).is_err());
     assert_eq!(state.ambient_context().map(|c| c.tabs().len()), Some(1));
 
     // Create, inspect, rename persisted NavigationContexts
@@ -631,7 +632,25 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     slash_ws.add_root("/tmp/root-s")?;
     assert!(slash_ws.extra_roots().is_empty());
 
-    // Cross-workspace NavigationContext link is rejected, and remove_workspace prunes saved_contexts & ambient_context
+    // Ambient contexts are strictly isolated per workspace
+    let amb_tab_ws2 = Tab {
+        id: TabId::new(),
+        title: "ws2.md".to_owned(),
+        payload: TabKind::File {
+            path: "ws2.md".to_owned(),
+        },
+    };
+    state
+        .ensure_ambient_context(multi_id)?
+        .open_tab(amb_tab_ws2.clone())?;
+    assert_eq!(state.ambient_contexts().len(), 2);
+    assert!(state.ambient_context_for(ws_id).is_some());
+    assert!(state.ambient_context_for(multi_id).is_some());
+    assert!(state
+        .find_ambient_context_for_tab_mut(amb_tab_ws2.id)
+        .is_some());
+
+    // Cross-workspace NavigationContext link is rejected, and remove_workspace prunes only that workspace's contexts
     let ws2_ctx = state.create_navigation_context("WS2 Ctx", multi_id)?;
     assert_eq!(
         state.link_session_to_context(s2, ws2_ctx),
@@ -642,8 +661,36 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     );
     state.remove_workspace(multi_id)?;
     assert!(state.navigation_context(ws2_ctx).is_none());
+    assert!(state.ambient_context_for(multi_id).is_none());
+    assert!(state.ambient_context_for(ws_id).is_some());
     state.remove_workspace(ws_id)?;
     assert!(state.ambient_context().is_none());
+
+    // Legacy single `ambient_context` JSON migrates cleanly into `ambient_contexts`
+    let mig_ws = Workspace::new("Mig", "/tmp/mig")?;
+    let mig_ws_id = mig_ws.id();
+    let legacy_amb = NavigationContext::named("Ambient", mig_ws_id)?;
+    let legacy_json = serde_json::json!({
+        "version": 1,
+        "workspaces": [mig_ws],
+        "sessions": [],
+        "registry": { "contexts": {}, "active_session": null },
+        "ambient_context": legacy_amb
+    })
+    .to_string();
+    let migrated: CockpitState = serde_json::from_str(&legacy_json)?;
+    assert!(migrated.ambient_context_for(mig_ws_id).is_some());
+
+    // Deserialization rejects ambient_contexts referencing unknown workspace or mismatched workspace_id
+    let bad_amb_json = serde_json::json!({
+        "version": 1,
+        "workspaces": [],
+        "sessions": [],
+        "registry": { "contexts": {}, "active_session": null },
+        "ambient_contexts": { WorkspaceId::new().0.to_string(): NavigationContext::named("Bad", WorkspaceId::new())? }
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&bad_amb_json).is_err());
 
     // Deserialization rejects saved_contexts referencing unknown workspace and dangling session_context_links
     let orphan_ctx_json = serde_json::json!({
