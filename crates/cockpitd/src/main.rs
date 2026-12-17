@@ -152,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let _ = remote_unix_handle.await;
     }
+    app_state.browser.stop_all().await;
 
     tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");
     Ok(())

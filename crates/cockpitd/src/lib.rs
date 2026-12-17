@@ -1,6 +1,7 @@
 //! Cockpit host compute daemon library (exposed for in-memory integration testing).
 
 pub mod api;
+pub mod browser;
 pub mod files;
 pub mod git;
 pub mod lan;
@@ -123,6 +124,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/browsing-contexts/{id}/open-local",
             post(api::open_browsing_context_local),
+        )
+        .route(
+            "/api/v1/browsing-contexts/{id}/tabs/{tab_id}/ws",
+            get(api::web_tab_ws),
         )
         .route(
             "/api/v1/navigation-contexts/{id}",

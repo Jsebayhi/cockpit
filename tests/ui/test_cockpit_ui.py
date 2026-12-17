@@ -1308,35 +1308,65 @@ def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon:
     pg.locator("#btn-submit-web-tab").click()
     expect(pg.locator("#web-tab-modal-err")).to_be_visible()
 
-    # 4. Open a valid https:// Web Tab bound to the "Work" Browsing Context
-    pg.fill("#web-tab-url", "https://docs.google.com/presentation/d/demo-deck")
-    pg.fill("#web-tab-title", "Q4 Slides")
-    pg.locator("#btn-submit-web-tab").click()
-    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    # 4. Open a valid Web Tab bound to the "Work" Browsing Context (served from a local ephemeral page)
+    import http.server
+    import threading
 
-    web_tab = pg.locator('#tab-bar .tab.active[data-bctx="work"]')
-    expect(web_tab).to_be_visible()
-    expect(web_tab).to_contain_text("Q4 Slides")
-    expect(pg.locator("#web-tab-viewer")).to_be_visible()
-    expect(pg.locator("#web-tab-viewer")).to_contain_text("Work")
-    expect(pg.locator("#btn-web-open-chrome")).to_be_visible()
+    class _DemoHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b"<!doctype html><html><body style='background:#1f6feb;color:#fff;font:32px sans-serif'><h1>Cockpit CDP Live</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
-    # 5. Reload page -> Web Tab and BrowsingContext persist cleanly
-    pg.reload(wait_until="networkidle")
-    expect(pg.locator('#tab-bar .tab.active[data-bctx="work"]')).to_be_visible()
-    expect(pg.locator("#web-tab-viewer")).to_be_visible()
+        def log_message(self, format: str, *args: object) -> None:
+            return
 
-    # 6. Switch to a File tab and back to Web Tab, then close Web Tab and verify Escape closes modal
-    pg.locator("#tab-btn-files").click()
-    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
-    expect(pg.locator("#web-tab-viewer")).not_to_be_visible()
-    expect(pg.locator("#monaco-host")).to_be_visible()
-    pg.locator('#tab-bar .tab[data-bctx="work"]').click()
-    expect(pg.locator("#web-tab-viewer")).to_be_visible()
-    pg.locator('#tab-bar .tab[data-bctx="work"] .tab-close').click()
-    expect(pg.locator('#tab-bar .tab[data-bctx="work"]')).to_have_count(0)
-    pg.locator("#btn-new-web-tab").click()
-    expect(pg.locator("#web-tab-modal")).to_be_visible()
-    pg.keyboard.press("Escape")
-    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    demo_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _DemoHandler)
+    demo_port = demo_srv.server_address[1]
+    demo_thread = threading.Thread(target=demo_srv.serve_forever, daemon=True)
+    demo_thread.start()
+    try:
+        demo_url = f"http://127.0.0.1:{demo_port}/slides"
+        pg.fill("#web-tab-url", demo_url)
+        pg.fill("#web-tab-title", "Q4 Slides")
+        pg.locator("#btn-submit-web-tab").click()
+        expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+
+        web_tab = pg.locator('#tab-bar .tab.active[data-bctx="work"]')
+        expect(web_tab).to_be_visible()
+        expect(web_tab).to_contain_text("Q4 Slides")
+        expect(pg.locator("#web-tab-viewer")).to_be_visible()
+        expect(pg.locator("#web-tab-canvas")).to_be_visible()
+        expect(pg.locator("#web-tab-url-bar")).to_have_value(demo_url)
+        expect(pg.locator("#web-tab-viewer")).to_contain_text("Work")
+        expect(pg.locator("#btn-web-open-chrome")).to_be_visible()
+
+        # When host Chrome/Chromium is installed, verify live CDP frames render onto #web-tab-canvas
+        if any(Path(p).is_file() for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser")):
+            expect(pg.locator("#web-tab-overlay")).to_be_hidden(timeout=12000)
+
+        # 5. Reload page -> Web Tab and BrowsingContext persist cleanly
+        pg.reload(wait_until="networkidle")
+        expect(pg.locator('#tab-bar .tab.active[data-bctx="work"]')).to_be_visible()
+        expect(pg.locator("#web-tab-viewer")).to_be_visible()
+
+        # 6. Switch to a File tab and back to Web Tab, then close Web Tab and verify Escape closes modal
+        pg.locator("#tab-btn-files").click()
+        pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+        expect(pg.locator("#web-tab-viewer")).not_to_be_visible()
+        expect(pg.locator("#monaco-host")).to_be_visible()
+        pg.locator('#tab-bar .tab[data-bctx="work"]').click()
+        expect(pg.locator("#web-tab-viewer")).to_be_visible()
+        pg.locator('#tab-bar .tab[data-bctx="work"] .tab-close').click()
+        expect(pg.locator('#tab-bar .tab[data-bctx="work"]')).to_have_count(0)
+        pg.locator("#btn-new-web-tab").click()
+        expect(pg.locator("#web-tab-modal")).to_be_visible()
+        pg.keyboard.press("Escape")
+        expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    finally:
+        demo_srv.shutdown()
+        demo_srv.server_close()
     ctx.close()

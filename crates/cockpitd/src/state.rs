@@ -8,6 +8,7 @@ use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
 use cockpit_session::{AtomicStateStore, SessionRuntime};
 use tokio::sync::{broadcast, watch};
 
+use crate::browser::BrowserManager;
 use crate::plugins::PluginLocks;
 
 /// Unspoofable listener-level ingress channel attached via Axum `Extension` per listener.
@@ -49,6 +50,8 @@ pub struct AppState {
     pub plugin_locks: PluginLocks,
     /// Broadcast channel for real-time cross-client SSE events (e.g. `file_changed`).
     pub events_tx: broadcast::Sender<String>,
+    /// Lazy-spawned host Chrome CDP manager for `BrowsingContext` Web Tabs.
+    pub browser: Arc<BrowserManager>,
     /// Loopback port.
     pub loopback_port: u16,
 }
@@ -71,6 +74,7 @@ impl AppState {
             lan_shutdown_tx: Mutex::new(None),
             plugin_locks: PluginLocks::default(),
             events_tx,
+            browser: Arc::new(BrowserManager::new()),
             loopback_port: 7000,
         }
     }

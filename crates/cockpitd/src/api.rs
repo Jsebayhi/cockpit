@@ -15,7 +15,7 @@ use axum::Json;
 use cockpit_core::{
     BrowsingContext, BrowsingContextId, ClientId, NavigationContext, NavigationContextId, PluginId,
     PluginSnapshot, ProfileId, SessionId, SessionMetadata, SessionProfile, Tab, TabId, TabKind,
-    ViewportGeometry, ViewportLease, WebTabUrl, Workspace, WorkspaceId,
+    ViewportGeometry, ViewportLease, Workspace, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -1328,16 +1328,19 @@ pub async fn delete_browsing_context(
 ) -> Result<StatusCode, ApiError> {
     let id = BrowsingContextId::new(raw_id)
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .remove_browsing_context(&id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        guard
+            .remove_browsing_context(&id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+    }
+    app.browser.stop_context(&id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1346,21 +1349,8 @@ pub struct OpenBrowsingContextLocalRequest {
     pub url: Option<String>,
 }
 
-fn find_host_chromium_binary() -> Option<&'static str> {
-    [
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/brave-browser",
-    ]
-    .into_iter()
-    .find(|&candidate| Path::new(candidate).is_file())
-    .map(|v| v as _)
-}
-
-/// Loopback-only desktop helper: opens a BrowsingContext's persistent `--user-data-dir`
-/// in a visible local Chrome/Chromium window (e.g., for SSO/YubiKey sign-in or desktop browsing).
+/// Loopback-only desktop helper: stops any headless Chrome for `id` (releasing `SingletonLock`)
+/// and opens the BrowsingContext's persistent `--user-data-dir` in a visible local Chrome window.
 pub async fn open_browsing_context_local(
     channel: Option<Extension<IngressChannel>>,
     State(app): State<Arc<AppState>>,
@@ -1387,56 +1377,27 @@ pub async fn open_browsing_context_local(
             ));
         }
     }
+    let blocked_ports = vec![app.loopback_port, app.loopback_port.saturating_add(1)];
     let validated_url = match req.url {
         Some(u) if !u.trim().is_empty() => Some(
-            WebTabUrl::new(u).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?,
+            crate::browser::validate_web_tab_target_url(&u, &blocked_ports)
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?,
         ),
         _ => None,
     };
-    let Some(browser_bin) = find_host_chromium_binary() else {
+    let Some(browser_bin) = crate::browser::find_host_chromium_binary() else {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "No Chrome/Chromium binary found on host",
         ));
     };
-    let state_dir = crate::lan::cockpit_state_dir()
-        .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
-    let base_dir = state_dir.join("browsing-contexts");
-    let profile_dir = base_dir.join(id.as_str());
-    let profile_dir_for_fs = profile_dir.clone();
-    let base_dir_for_fs = base_dir.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder
-            .create(&base_dir_for_fs)
-            .map_err(|e| format!("failed to create browsing-contexts dir: {e}"))?;
-        builder
-            .create(&profile_dir_for_fs)
-            .map_err(|e| format!("failed to create profile dir: {e}"))?;
-        let meta = std::fs::symlink_metadata(&profile_dir_for_fs)
-            .map_err(|e| format!("failed to stat profile dir: {e}"))?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err("refusing to use symlink or non-directory as browser profile".to_owned());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&base_dir_for_fs, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("failed to chmod browsing-contexts dir: {e}"))?;
-            std::fs::set_permissions(&profile_dir_for_fs, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("failed to chmod profile dir: {e}"))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| ApiError::internal("profile dir task failed"))?
-    .map_err(ApiError::internal)?;
+
+    // Release any headless Chrome holding SingletonLock on this profile directory first.
+    app.browser.stop_context(&id).await;
+
+    let profile_dir = crate::browser::ensure_profile_dir(&id)
+        .await
+        .map_err(ApiError::internal)?;
 
     let mut user_data_arg = std::ffi::OsString::from("--user-data-dir=");
     user_data_arg.push(&profile_dir);
@@ -1459,6 +1420,95 @@ pub async fn open_browsing_context_local(
         let _ = child.wait().await;
     });
     Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+pub struct WebTabWsQuery {
+    pub url: String,
+}
+
+fn tab_exists_for_browsing_context(
+    state: &cockpit_core::CockpitState,
+    tab_id: TabId,
+    bctx_id: &BrowsingContextId,
+) -> bool {
+    let matches_tab = |tab: &Tab| {
+        tab.id == tab_id
+            && matches!(
+                &tab.payload,
+                TabKind::Web { browsing_context_id, .. } if browsing_context_id == bctx_id
+            )
+    };
+    if let Some(amb) = state.ambient_context() {
+        if amb.tabs().iter().any(matches_tab) {
+            return true;
+        }
+    }
+    if state
+        .saved_contexts()
+        .iter()
+        .any(|ctx| ctx.tabs().iter().any(matches_tab))
+    {
+        return true;
+    }
+    state.sessions().iter().any(|sess| {
+        state
+            .effective_session_context(sess.id)
+            .is_some_and(|ctx| ctx.tabs().iter().any(matches_tab))
+    })
+}
+
+/// Live CDP WebSocket stream for a `TabKind::Web` tab (`Page.startScreencast` + `Input.dispatch*`).
+pub async fn web_tab_ws(
+    State(app): State<Arc<AppState>>,
+    AxumPath((raw_id, raw_tab_id)): AxumPath<(String, Uuid)>,
+    Query(query): Query<WebTabWsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let bctx_id = BrowsingContextId::new(raw_id)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let tab_id = TabId(raw_tab_id);
+    {
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        if guard.browsing_context(&bctx_id).is_none() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("browsing context '{}' not found", bctx_id.as_str()),
+            ));
+        }
+        if !tab_exists_for_browsing_context(&guard, tab_id, &bctx_id) {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!(
+                    "web tab '{}' not found for browsing context '{}'",
+                    tab_id.0,
+                    bctx_id.as_str()
+                ),
+            ));
+        }
+    }
+    let mut blocked_ports = vec![app.loopback_port, app.loopback_port.saturating_add(1)];
+    blocked_ports.extend(app.browser.active_debug_ports());
+    let initial_url = crate::browser::validate_web_tab_target_url(&query.url, &blocked_ports)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let manager = Arc::clone(&app.browser);
+    let base_blocked = vec![app.loopback_port, app.loopback_port.saturating_add(1)];
+    Ok(ws
+        .max_message_size(64 * 1024)
+        .on_upgrade(move |socket| async move {
+            crate::browser::handle_web_tab_ws(
+                socket,
+                manager,
+                bctx_id,
+                tab_id,
+                initial_url,
+                base_blocked,
+            )
+            .await;
+        }))
 }
 
 #[derive(Deserialize)]
@@ -1508,18 +1558,31 @@ pub async fn close_tab(
     let session_id = SessionId(raw_session_id);
     let tab_id = TabId(raw_tab_id);
 
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .effective_session_context_mut(session_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .close_tab(tab_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let closed_web_bctx = {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let nav = guard
+            .effective_session_context_mut(session_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
+            TabKind::Web {
+                browsing_context_id,
+                ..
+            } if t.id == tab_id => Some(browsing_context_id.clone()),
+            _ => None,
+        });
+        nav.close_tab(tab_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        web_bctx
+    };
+    if let Some(bctx_id) = closed_web_bctx {
+        app.browser.close_tab(&bctx_id, tab_id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1709,18 +1772,31 @@ pub async fn close_context_tab(
 
     let ctx_id = NavigationContextId(raw_ctx_id);
     let tab_id = TabId(raw_tab_id);
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .navigation_context_mut(ctx_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .close_tab(tab_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let closed_web_bctx = {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let nav = guard
+            .navigation_context_mut(ctx_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
+            TabKind::Web {
+                browsing_context_id,
+                ..
+            } if t.id == tab_id => Some(browsing_context_id.clone()),
+            _ => None,
+        });
+        nav.close_tab(tab_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        web_bctx
+    };
+    if let Some(bctx_id) = closed_web_bctx {
+        app.browser.close_tab(&bctx_id, tab_id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1828,22 +1904,34 @@ pub async fn close_ambient_tab(
     let _ = &headers;
 
     let tab_id = TabId(raw_tab_id);
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let ws_id = guard
-        .ambient_context()
-        .map(NavigationContext::workspace_id)
-        .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
-    guard
-        .ensure_ambient_context(ws_id)
-        .close_tab(tab_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let closed_web_bctx = {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let ws_id = guard
+            .ambient_context()
+            .map(NavigationContext::workspace_id)
+            .or_else(|| guard.workspaces().first().map(Workspace::id))
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
+        let nav = guard.ensure_ambient_context(ws_id);
+        let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
+            TabKind::Web {
+                browsing_context_id,
+                ..
+            } if t.id == tab_id => Some(browsing_context_id.clone()),
+            _ => None,
+        });
+        nav.close_tab(tab_id)
+            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        web_bctx
+    };
+    if let Some(bctx_id) = closed_web_bctx {
+        app.browser.close_tab(&bctx_id, tab_id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

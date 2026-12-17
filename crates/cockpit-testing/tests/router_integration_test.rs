@@ -1670,6 +1670,111 @@ async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dy
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    // Web Tab URL loopback-port SSRF guard (canonical & alternate loopback encodings)
+    for blocked_url in [
+        "http://127.0.0.1:7000/api/v1/state",
+        "http://localhost:7000/",
+        "http://localhost.:7000/",
+        "http://foo.localhost:7000/",
+        "http://[::1]:7001/preview",
+        "http://[::ffff:127.0.0.1]:7000/",
+        "http://0.0.0.0:7000/",
+        "http://2130706433:7000/",
+        "http://0x7f000001:7000/",
+        "http://0177.0.0.1:7000/",
+    ] {
+        assert!(
+            cockpitd::browser::validate_web_tab_target_url(blocked_url, &[7000, 7001]).is_err(),
+            "expected {blocked_url} to be blocked"
+        );
+    }
+    assert!(cockpitd::browser::validate_web_tab_target_url(
+        "http://localhost:3000/app",
+        &[7000, 7001]
+    )
+    .is_ok());
+    assert!(cockpitd::browser::validate_web_tab_target_url(
+        "https://docs.google.com/presentation/d/123",
+        &[7000, 7001]
+    )
+    .is_ok());
+
+    // Web Tab WS route validation over a real ephemeral TCP listener (404 missing ctx, 404 unknown tab, 400 blocked loopback port)
+    let ws_root = dir.0.join("ws-web");
+    fs::create_dir_all(&ws_root)?;
+    let (st, ws_val) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/workspaces",
+        Some(json!({ "name": "WebWS", "root_path": ws_root.to_string_lossy() })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let ws_id = ws_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing ws id")?
+        .to_owned();
+
+    let (st, web_tab_val) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/ambient/tabs",
+        Some(json!({
+            "workspace_id": ws_id,
+            "title": "Slides",
+            "payload": {
+                "kind": "web",
+                "url": "https://docs.google.com/presentation/d/demo",
+                "browsing_context_id": "work"
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let web_tab_id = web_tab_val
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("missing tab id")?
+        .to_owned();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let srv_router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, srv_router).await;
+    });
+
+    let bad_ctx_err = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/browsing-contexts/missing/tabs/{web_tab_id}/ws?url=https%3A%2F%2Fexample.com"
+    ))
+    .await;
+    assert!(bad_ctx_err.is_err());
+
+    let bad_tab_err = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/browsing-contexts/work/tabs/{}/ws?url=https%3A%2F%2Fexample.com",
+        Uuid::new_v4()
+    ))
+    .await;
+    assert!(bad_tab_err.is_err());
+
+    let blocked_port_err = tokio_tungstenite::connect_async(format!(
+        "ws://{addr}/api/v1/browsing-contexts/work/tabs/{web_tab_id}/ws?url=http%3A%2F%2F127.0.0.1%3A7000%2F"
+    ))
+    .await;
+    assert!(blocked_port_err.is_err());
+    srv.abort();
+
+    // Closing an ambient Web Tab cleans up cleanly
+    let (st, _) = json_req(
+        &loopback,
+        Method::DELETE,
+        &format!("/api/v1/ambient/tabs/{web_tab_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
     // Delete & verify 404 on missing
     let (st, _) = json_req(
         &loopback,

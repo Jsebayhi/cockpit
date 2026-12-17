@@ -312,22 +312,35 @@
       flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg);
     }
     .web-tab-bar {
-      display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+      display: flex; align-items: center; gap: 6px; padding: 5px 8px;
       background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
     }
+    .web-tab-url-input {
+      flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px;
+      font-size: 12px; outline: none;
+    }
+    .web-tab-url-input:focus { border-color: var(--accent); }
     .bctx-pill {
       display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
       padding: 2px 8px; border-radius: 99px; border: 1px solid var(--border);
       background: var(--surface-2); color: var(--text); white-space: nowrap;
     }
     .bctx-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-    .web-tab-stage {
-      flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px;
-      overflow: auto;
+    .web-tab-canvas-wrap {
+      flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden;
+      background: #0d1117; display: flex; align-items: center; justify-content: center;
+    }
+    .web-tab-canvas {
+      width: 100%; height: 100%; object-fit: contain; display: block; outline: none; touch-action: none; cursor: default;
+    }
+    .web-tab-overlay {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(13, 17, 23, 0.86); padding: 20px; z-index: 5;
     }
     .web-tab-card {
-      max-width: 520px; width: 100%; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+      max-width: 460px; width: 100%; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 10px;
     }
     .media-toolbar {
       height: 32px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -3380,6 +3393,7 @@
       if (sv) { sv.style.display = "none"; sv.innerHTML = ""; }
       const wv = document.getElementById("web-tab-viewer");
       if (wv) { wv.style.display = "none"; wv.innerHTML = ""; }
+      closeActiveWebTabStream();
       destroyActiveSketch();
       document.getElementById("btn-md-preview").style.display = "none";
       document.getElementById("btn-save-file").style.display = "none";
@@ -3567,21 +3581,67 @@
       }
     }
 
-    async function launchLocalChromeForWebTab(bctxId, url) {
-      const note = document.getElementById("web-tab-launch-status");
+    let activeWebTabWs = null;
+    let activeWebTabResizeObs = null;
+    let activeWebTabResizeTimer = null;
+    let activeWebTabId = null;
+
+    function closeActiveWebTabStream() {
+      if (activeWebTabResizeTimer) {
+        clearTimeout(activeWebTabResizeTimer);
+        activeWebTabResizeTimer = null;
+      }
+      if (activeWebTabResizeObs) {
+        try { activeWebTabResizeObs.disconnect(); } catch (_) {}
+        activeWebTabResizeObs = null;
+      }
+      if (activeWebTabWs) {
+        try {
+          activeWebTabWs.onmessage = null;
+          activeWebTabWs.onclose = null;
+          activeWebTabWs.close();
+        } catch (_) {}
+        activeWebTabWs = null;
+      }
+      activeWebTabId = null;
+    }
+
+    async function launchLocalChromeForWebTab(bctxId, url, expectedTabId) {
+      closeActiveWebTabStream();
+      activeWebTabId = expectedTabId;
+      const statusEl = document.getElementById("web-tab-status-msg");
+      const overlay = document.getElementById("web-tab-overlay");
+      if (overlay) overlay.style.display = "flex";
+      if (statusEl) {
+        statusEl.textContent = "Opening isolated Chrome window on host desktop...";
+        statusEl.style.color = "var(--muted)";
+      }
+      const safeUrl = /^https?:\/\//i.test(String(url || "")) ? url : undefined;
       try {
         await api(`/api/v1/browsing-contexts/${encodeURIComponent(bctxId)}/open-local`, {
           method: "POST",
-          body: JSON.stringify({ url }),
+          body: JSON.stringify({ url: safeUrl }),
         });
-        if (note) { note.textContent = "✓ Opened isolated Chrome profile on host desktop."; note.style.color = "var(--green)"; }
+        if (activeWebTabId !== expectedTabId) return;
+        if (statusEl) {
+          statusEl.textContent = "✓ Opened isolated Chrome window on host desktop. Sign in there, close that window, then click Reconnect.";
+          statusEl.style.color = "var(--green)";
+        }
       } catch (e) {
-        if (note) { note.textContent = `⚠️ ${e.message || "Only available from host desktop"}`; note.style.color = "var(--amber)"; }
+        if (activeWebTabId !== expectedTabId) return;
+        if (statusEl) {
+          statusEl.textContent = `⚠️ ${e.message || "Only available from host desktop"}`;
+          statusEl.style.color = "var(--amber)";
+        }
       }
     }
 
     function renderWebTabViewer(tab) {
       if (!tab || !tab.payload || tab.payload.kind !== "web") return;
+      if (activeWebTabId === tab.id && activeWebTabWs && activeWebTabWs.readyState <= 1) {
+        return;
+      }
+      closeActiveWebTabStream();
       fileLoadSeq++;
       openFileState = null;
       monacoLoadedFileKey = null;
@@ -3609,72 +3669,316 @@
 
       const wv = document.getElementById("web-tab-viewer");
       if (!wv) return;
+      activeWebTabId = tab.id;
       const bctxId = tab.payload.browsing_context_id;
       const bctx = getBrowsingContextById(bctxId);
       const bctxName = bctx ? bctx.name : bctxId;
       const bctxColor = safeHexColor(bctx && bctx.color);
-      const url = tab.payload.url || "";
-      const safeHref = /^https?:\/\//i.test(url) ? url : "#";
+      let currentUrl = tab.payload.url || "";
+      const safeHref = /^https?:\/\//i.test(currentUrl) ? currentUrl : "#";
 
       wv.innerHTML = "";
       const bar = document.createElement("div");
       bar.className = "web-tab-bar";
-      bar.innerHTML = `<span class="bctx-pill"><span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}</span>
-        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted)" title="${escapeHtml(url)}">${escapeHtml(url)}</span>`;
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "xs-btn";
-      copyBtn.textContent = "📋 Copy URL";
-      copyBtn.onclick = async () => {
-        let copied = false;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
+
+      let ws = null;
+      const sendWs = (obj) => {
+        if (ws && activeWebTabWs === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(obj));
+        }
+      };
+
+      const mkBtn = (txt, title, onClick, id) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "icon-btn";
+        b.textContent = txt;
+        b.title = title;
+        if (id) b.id = id;
+        b.onclick = onClick;
+        return b;
+      };
+
+      const backBtn = mkBtn("←", "Back", () => sendWs({ type: "history", action: "back" }));
+      const fwdBtn = mkBtn("→", "Forward", () => sendWs({ type: "history", action: "forward" }));
+      const reloadBtn = mkBtn("↻", "Reload", () => sendWs({ type: "history", action: "reload" }));
+
+      const urlInput = document.createElement("input");
+      urlInput.id = "web-tab-url-bar";
+      urlInput.className = "web-tab-url-input";
+      urlInput.type = "url";
+      urlInput.value = currentUrl;
+      urlInput.onkeydown = (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          let next = urlInput.value.trim();
+          if (!next) return;
+          if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(next)) {
+            next = `https://${next}`;
+            urlInput.value = next;
+          }
+          if (!/^https?:\/\//i.test(next)) {
+            flashSendPathBtn("⚠️ Only http:// or https:// URLs are allowed");
+            return;
+          }
+          sendWs({ type: "navigate", url: next });
+        }
+      };
+
+      const pill = document.createElement("span");
+      pill.className = "bctx-pill";
+      pill.innerHTML = `<span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}`;
+
+      const pasteBtn = mkBtn("📋", "Paste clipboard text into web tab", async () => {
+        if (navigator.clipboard && navigator.clipboard.readText) {
           try {
-            await navigator.clipboard.writeText(url);
-            copied = true;
+            const text = await navigator.clipboard.readText();
+            if (text) sendWs({ type: "insert_text", text });
           } catch (_) {
-            copied = false;
+            flashSendPathBtn("⚠️ Clipboard read unavailable");
           }
         }
-        flashSendPathBtn(copied ? "📋 Copied URL" : "⚠️ Clipboard unavailable");
-      };
-      bar.appendChild(copyBtn);
+      });
 
-      const stageBody = document.createElement("div");
-      stageBody.className = "web-tab-stage";
+      const mobInput = document.createElement("input");
+      mobInput.type = "text";
+      mobInput.autocomplete = "off";
+      mobInput.style.cssText = "position:absolute;opacity:0;pointer-events:none;width:1px;height:1px";
+      mobInput.oninput = () => {
+        if (mobInput.value) {
+          sendWs({ type: "insert_text", text: mobInput.value });
+          mobInput.value = "";
+        }
+      };
+      mobInput.onkeydown = (ev) => {
+        if (ev.key === "Enter" || ev.key === "Backspace") {
+          ev.preventDefault();
+          sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, modifiers: 0 });
+          sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: 0 });
+        }
+      };
+      const kbBtn = mkBtn("⌨️", "Type with mobile keyboard", () => mobInput.focus());
+
+      const chromeBtn = mkBtn("🚀", `Open in Chrome (${bctxName} profile) to sign in locally`, () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id), "btn-web-open-chrome");
+      const extLink = document.createElement("a");
+      extLink.href = safeHref;
+      extLink.target = "_blank";
+      extLink.rel = "noopener noreferrer";
+      extLink.className = "icon-btn";
+      extLink.style.cssText = "text-decoration:none;display:inline-flex;align-items:center";
+      extLink.title = "Open URL in host browser";
+      extLink.textContent = "↗";
+
+      bar.append(backBtn, fwdBtn, reloadBtn, urlInput, pill, pasteBtn, kbBtn, chromeBtn, extLink, mobInput);
+
+      const wrap = document.createElement("div");
+      wrap.className = "web-tab-canvas-wrap";
+      const canvas = document.createElement("canvas");
+      canvas.id = "web-tab-canvas";
+      canvas.className = "web-tab-canvas";
+      canvas.tabIndex = 0;
+      const ctx2d = canvas.getContext("2d");
+
+      const overlay = document.createElement("div");
+      overlay.id = "web-tab-overlay";
+      overlay.className = "web-tab-overlay";
       const card = document.createElement("div");
       card.className = "web-tab-card";
       card.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-          <strong style="font-size:15px">🌐 ${escapeHtml(tab.title)}</strong>
+          <strong style="font-size:14px">🌐 ${escapeHtml(tab.title)}</strong>
           <span class="bctx-pill"><span class="bctx-dot" style="background:${bctxColor}"></span>${escapeHtml(bctxName)}</span>
-        </div>
-        <div style="font-size:12.5px;color:var(--muted);word-break:break-all">${escapeHtml(url)}</div>
-        <div style="font-size:12px;color:var(--muted);line-height:1.5">
-          Bound to isolated host profile <code>browsing-contexts/${escapeHtml(bctxId)}</code>. Sign in once on the host desktop; cookies and sessions stay isolated per Browsing Context.
         </div>`;
-      const actions = document.createElement("div");
-      actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
-      const openChromeBtn = document.createElement("button");
-      openChromeBtn.type = "button";
-      openChromeBtn.id = "btn-web-open-chrome";
-      openChromeBtn.className = "primary";
-      openChromeBtn.textContent = `🚀 Open in Chrome (${bctxName} profile)`;
-      openChromeBtn.onclick = () => launchLocalChromeForWebTab(bctxId, url);
-      const openTabLink = document.createElement("a");
-      openTabLink.href = safeHref;
-      openTabLink.target = "_blank";
-      openTabLink.rel = "noopener noreferrer";
-      openTabLink.className = "xs-btn";
-      openTabLink.style.cssText = "text-decoration:none;display:inline-flex;align-items:center;padding:5px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text);background:var(--surface-2);font-size:12px";
-      openTabLink.textContent = "↗ Open in Browser";
-      actions.append(openChromeBtn, openTabLink);
-      const launchStatus = document.createElement("div");
-      launchStatus.id = "web-tab-launch-status";
-      launchStatus.style.cssText = "font-size:12px;color:var(--muted)";
-      card.append(actions, launchStatus);
-      stageBody.appendChild(card);
-      wv.append(bar, stageBody);
+      const statusMsg = document.createElement("div");
+      statusMsg.id = "web-tab-status-msg";
+      statusMsg.style.cssText = "font-size:12.5px;color:var(--muted);line-height:1.5";
+      statusMsg.textContent = "Connecting to isolated host Chrome...";
+      const cardActs = document.createElement("div");
+      cardActs.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "primary";
+      retryBtn.textContent = "↻ Reconnect";
+      retryBtn.onclick = () => {
+        if (/^https?:\/\//i.test(currentUrl)) tab.payload.url = currentUrl;
+        activeWebTabId = null;
+        renderWebTabViewer(tab);
+      };
+      const localBtn = document.createElement("button");
+      localBtn.type = "button";
+      localBtn.textContent = `🚀 Open in Chrome (${bctxName})`;
+      localBtn.onclick = () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id);
+      cardActs.append(retryBtn, localBtn);
+      card.append(statusMsg, cardActs);
+      overlay.appendChild(card);
+
+      wrap.append(canvas, overlay);
+      wv.append(bar, wrap);
       wv.style.display = "flex";
       updateMobileChrome();
+
+      let remoteW = 1280;
+      let remoteH = 800;
+      const mapCoords = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? remoteW / rect.width : 1;
+        const scaleY = rect.height > 0 ? remoteH / rect.height : 1;
+        return {
+          x: Math.max(0, Math.round((ev.clientX - rect.left) * scaleX)),
+          y: Math.max(0, Math.round((ev.clientY - rect.top) * scaleY)),
+        };
+      };
+
+      let lastMoveTs = 0;
+      canvas.onmousemove = (ev) => {
+        const now = Date.now();
+        if (now - lastMoveTs < 30) return;
+        lastMoveTs = now;
+        const pt = mapCoords(ev);
+        sendWs({ type: "mouse", action: "move", x: pt.x, y: pt.y, button: "left", click_count: 1 });
+      };
+      const mapBtn = (b) => (b === 2 ? "right" : b === 1 ? "middle" : "left");
+      canvas.onmousedown = (ev) => {
+        canvas.focus();
+        const pt = mapCoords(ev);
+        sendWs({ type: "mouse", action: "down", x: pt.x, y: pt.y, button: mapBtn(ev.button), click_count: ev.detail || 1 });
+      };
+      canvas.onmouseup = (ev) => {
+        const pt = mapCoords(ev);
+        sendWs({ type: "mouse", action: "up", x: pt.x, y: pt.y, button: mapBtn(ev.button), click_count: ev.detail || 1 });
+      };
+      canvas.oncontextmenu = (ev) => ev.preventDefault();
+      canvas.onwheel = (ev) => {
+        ev.preventDefault();
+        const pt = mapCoords(ev);
+        sendWs({ type: "wheel", x: pt.x, y: pt.y, delta_x: ev.deltaX, delta_y: ev.deltaY });
+      };
+
+      // Mobile touch-pan -> wheel scroll (cumulative >6px threshold), tap -> single click (suppress compat mouse)
+      let touchStart = null;
+      let touchLast = null;
+      let touchMoved = false;
+      canvas.addEventListener("touchstart", (ev) => {
+        if (ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        touchStart = { x: t.clientX, y: t.clientY };
+        touchLast = { x: t.clientX, y: t.clientY };
+        touchMoved = false;
+      }, { passive: true });
+      canvas.addEventListener("touchmove", (ev) => {
+        if (ev.touches.length !== 1 || !touchLast || !touchStart) return;
+        const t = ev.touches[0];
+        const totalDist = Math.hypot(t.clientX - touchStart.x, t.clientY - touchStart.y);
+        if (totalDist > 6) touchMoved = true;
+        const dx = touchLast.x - t.clientX;
+        const dy = touchLast.y - t.clientY;
+        touchLast = { x: t.clientX, y: t.clientY };
+        if (!touchMoved) return;
+        const pt = mapCoords(t);
+        sendWs({ type: "wheel", x: pt.x, y: pt.y, delta_x: dx * 1.4, delta_y: dy * 1.4 });
+      }, { passive: true });
+      canvas.addEventListener("touchend", (ev) => {
+        if (!touchMoved && touchStart) {
+          ev.preventDefault();
+          const pt = mapCoords({ clientX: touchStart.x, clientY: touchStart.y });
+          sendWs({ type: "mouse", action: "down", x: pt.x, y: pt.y, button: "left", click_count: 1 });
+          sendWs({ type: "mouse", action: "up", x: pt.x, y: pt.y, button: "left", click_count: 1 });
+        }
+        touchStart = null;
+        touchLast = null;
+        touchMoved = false;
+      }, { passive: false });
+      canvas.addEventListener("touchcancel", () => {
+        touchStart = null;
+        touchLast = null;
+        touchMoved = false;
+      }, { passive: true });
+
+      const keyMods = (ev) => (ev.altKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.metaKey ? 4 : 0) | (ev.shiftKey ? 8 : 0);
+      canvas.onkeydown = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const text = (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) ? ev.key : undefined;
+        sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, text, modifiers: keyMods(ev) });
+      };
+      canvas.onkeyup = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: keyMods(ev) });
+      };
+
+      const sendResize = () => {
+        const rect = wrap.getBoundingClientRect();
+        const w = Math.max(320, Math.min(2560, Math.round(rect.width || 1280)));
+        const h = Math.max(240, Math.min(2560, Math.round(rect.height || 800)));
+        const isMob = window.innerWidth <= 768;
+        remoteW = w;
+        remoteH = h;
+        sendWs({ type: "resize", width: w, height: h, dpr: Math.min(2, window.devicePixelRatio || 1), mobile: isMob });
+      };
+
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${window.location.host}/api/v1/browsing-contexts/${encodeURIComponent(bctxId)}/tabs/${encodeURIComponent(tab.id)}/ws?url=${encodeURIComponent(currentUrl)}`;
+      ws = new WebSocket(wsUrl);
+      activeWebTabWs = ws;
+
+      const frameImg = new Image();
+      ws.onopen = () => {
+        if (activeWebTabWs === ws) sendResize();
+      };
+      ws.onmessage = (ev) => {
+        if (activeWebTabWs !== ws) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "frame" && msg.data && ctx2d) {
+          remoteW = msg.width || remoteW;
+          remoteH = msg.height || remoteH;
+          frameImg.onload = () => {
+            if (activeWebTabWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+            if (canvas.width !== frameImg.naturalWidth || canvas.height !== frameImg.naturalHeight) {
+              canvas.width = frameImg.naturalWidth || remoteW;
+              canvas.height = frameImg.naturalHeight || remoteH;
+            }
+            ctx2d.drawImage(frameImg, 0, 0, canvas.width, canvas.height);
+            overlay.style.display = "none";
+          };
+          frameImg.src = `data:image/jpeg;base64,${msg.data}`;
+        } else if (msg.type === "navigated" && msg.url) {
+          if (/^https?:\/\//i.test(msg.url)) {
+            currentUrl = msg.url;
+            tab.payload.url = msg.url;
+            extLink.href = msg.url;
+            if (document.activeElement !== urlInput) urlInput.value = msg.url;
+          }
+        } else if (msg.type === "status") {
+          if (msg.state === "nav_error") {
+            flashSendPathBtn(`⚠️ ${msg.message || "Blocked URL"}`);
+            return;
+          }
+          statusMsg.textContent = msg.message || msg.state;
+          statusMsg.style.color = msg.state === "error" ? "var(--red)" : "var(--muted)";
+          if (msg.state === "error") overlay.style.display = "flex";
+        }
+      };
+      ws.onclose = () => {
+        frameImg.onload = null;
+        if (activeWebTabWs !== ws) return;
+        overlay.style.display = "flex";
+        if (statusMsg.style.color !== "var(--red)") {
+          statusMsg.textContent = "Disconnected from host browser stream.";
+          statusMsg.style.color = "var(--muted)";
+        }
+      };
+
+      if (window.ResizeObserver) {
+        activeWebTabResizeObs = new ResizeObserver(() => {
+          if (activeWebTabResizeTimer) clearTimeout(activeWebTabResizeTimer);
+          activeWebTabResizeTimer = setTimeout(() => {
+            activeWebTabResizeTimer = null;
+            if (activeWebTabWs === ws && wrap.isConnected) sendResize();
+          }, 250);
+        });
+        activeWebTabResizeObs.observe(wrap);
+      }
     }
 
     async function focusTabInCurrentContext(tabId, wsId, filePathOrTab) {
@@ -4748,6 +5052,7 @@
 
     function applyOpenFileToEditor() {
       if (!openFileState) return;
+      closeActiveWebTabStream();
       const wv = document.getElementById("web-tab-viewer");
       if (wv) { wv.style.display = "none"; wv.innerHTML = ""; }
       document.getElementById("editor-empty").style.display = "none";
@@ -7670,8 +7975,8 @@
       // 3. When shortcuts are OFF, leave 100% of shortcuts to the browser
       if (!shortcutsConfig.enabled) return;
 
-      // 4. Never fire background shortcuts while any modal is open or a text input has focus
-      if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput()) return;
+      // 4. Never fire background shortcuts while any modal is open, a text input has focus, or a live Web Tab canvas has focus
+      if (document.querySelector(".modal-bg.open") || isFocusInsideTextInput() || document.activeElement?.id === "web-tab-canvas") return;
 
       // Delete selected sketch shape ONLY when Sketchpad is active, Pane 1 is focused, and no text input/Monaco has focus
       if (activeSketchCtx && !isFocusInsideTerminal() && activeEditorSubpane === 1 && (ev.key === "Delete" || ev.key === "Backspace") && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
