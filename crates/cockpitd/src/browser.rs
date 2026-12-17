@@ -598,6 +598,8 @@ pub enum WebTabClientMsg {
         text: Option<String>,
         #[serde(default)]
         modifiers: u32,
+        #[serde(default)]
+        key_code: u32,
     },
     InsertText {
         text: String,
@@ -659,6 +661,30 @@ fn all_blocked_ports(base_blocked: &[u16], manager: &BrowserManager) -> Vec<u16>
     let mut ports = base_blocked.to_vec();
     ports.extend(manager.active_debug_ports());
     ports
+}
+
+fn default_virtual_key_code(key: &str) -> u32 {
+    match key {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Shift" => 16,
+        "Control" => 17,
+        "Alt" => 18,
+        "Escape" => 27,
+        " " => 32,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Insert" => 45,
+        "Delete" => 46,
+        _ => 0,
+    }
 }
 
 /// Handles a live Web Tab streaming WebSocket connection.
@@ -916,22 +942,41 @@ pub async fn handle_web_tab_ws(
                                 }));
                                 if cdp_tx.send(m).await.is_err() { break; }
                             }
-                            WebTabClientMsg::Key { action, key, code, text, modifiers } => {
-                                let ev_type = if action == "up" { "keyUp" } else { "keyDown" };
+                            WebTabClientMsg::Key { action, key, code, text, modifiers, key_code } => {
                                 let safe_key: String = key.chars().take(64).collect();
                                 let safe_code: String = code.chars().take(64).collect();
+                                let vk = if key_code > 0 {
+                                    key_code.min(255)
+                                } else {
+                                    default_virtual_key_code(&safe_key)
+                                };
+                                let safe_text = if action == "up" {
+                                    None
+                                } else if safe_key == "Enter" {
+                                    Some("\r".to_owned())
+                                } else {
+                                    text.map(|t| t.chars().take(256).collect::<String>())
+                                        .filter(|t| !t.is_empty())
+                                };
+                                let ev_type = if action == "up" {
+                                    "keyUp"
+                                } else if safe_text.is_some() {
+                                    "keyDown"
+                                } else {
+                                    "rawKeyDown"
+                                };
                                 let mut params = json!({
                                     "type": ev_type,
                                     "key": safe_key,
                                     "code": safe_code,
                                     "modifiers": modifiers & 0x0F,
+                                    "windowsVirtualKeyCode": vk,
+                                    "nativeVirtualKeyCode": vk,
                                 });
-                                if let Some(t) = text {
-                                    let safe_t: String = t.chars().take(256).collect();
-                                    if !safe_t.is_empty() && ev_type == "keyDown" {
-                                        if let Some(obj) = params.as_object_mut() {
-                                            obj.insert("text".to_owned(), Value::String(safe_t));
-                                        }
+                                if let Some(t) = safe_text {
+                                    if let Some(obj) = params.as_object_mut() {
+                                        obj.insert("text".to_owned(), Value::String(t.clone()));
+                                        obj.insert("unmodifiedText".to_owned(), Value::String(t));
                                     }
                                 }
                                 let (_, m) = make_cdp("Input.dispatchKeyEvent", params);

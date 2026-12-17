@@ -3751,10 +3751,12 @@
         }
       };
       mobInput.onkeydown = (ev) => {
-        if (ev.key === "Enter" || ev.key === "Backspace") {
+        if (ev.key === "Enter" || ev.key === "Backspace" || ev.key === "Delete") {
           ev.preventDefault();
-          sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, modifiers: 0 });
-          sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: 0 });
+          const kc = ev.key === "Enter" ? 13 : ev.key === "Backspace" ? 8 : 46;
+          const text = ev.key === "Enter" ? "\r" : undefined;
+          sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, text, modifiers: 0, key_code: kc });
+          sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: 0, key_code: kc });
         }
       };
       const kbBtn = mkBtn("⌨️", "Type with mobile keyboard", () => mobInput.focus());
@@ -3897,13 +3899,36 @@
       canvas.onkeydown = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        const text = (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) ? ev.key : undefined;
-        sendWs({ type: "key", action: "down", key: ev.key, code: ev.code, text, modifiers: keyMods(ev) });
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "v" && navigator.clipboard && navigator.clipboard.readText) {
+          navigator.clipboard.readText().then((t) => {
+            if (t) sendWs({ type: "insert_text", text: t });
+          }).catch(() => {});
+          return;
+        }
+        const text = ev.key === "Enter"
+          ? "\r"
+          : (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey ? ev.key : undefined);
+        sendWs({
+          type: "key",
+          action: "down",
+          key: ev.key,
+          code: ev.code,
+          text,
+          modifiers: keyMods(ev),
+          key_code: ev.keyCode || 0,
+        });
       };
       canvas.onkeyup = (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        sendWs({ type: "key", action: "up", key: ev.key, code: ev.code, modifiers: keyMods(ev) });
+        sendWs({
+          type: "key",
+          action: "up",
+          key: ev.key,
+          code: ev.code,
+          modifiers: keyMods(ev),
+          key_code: ev.keyCode || 0,
+        });
       };
 
       const sendResize = () => {
