@@ -485,40 +485,7 @@ async fn router_full_workspace_file_profile_session_and_sync_lifecycle(
         .and_then(Value::as_str)
         .is_some_and(|c| c.contains("echo hi")));
 
-    // Open, focus, close session tab
-    let (st, tab) = json_req(
-        &router,
-        Method::POST,
-        &format!("/api/v1/sessions/{sess_id}/tabs"),
-        Some(json!({ "title": "hello.md", "payload": { "kind": "markdown", "path": "hello.md" } })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::CREATED);
-    let tab_id = tab
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or("missing tab id")?
-        .to_owned();
-
-    let (st, _) = json_req(
-        &router,
-        Method::POST,
-        &format!("/api/v1/sessions/{sess_id}/tabs/{tab_id}/focus"),
-        None,
-    )
-    .await?;
-    assert!(st.is_success());
-
-    let (st, _) = json_req(
-        &router,
-        Method::DELETE,
-        &format!("/api/v1/sessions/{sess_id}/tabs/{tab_id}"),
-        None,
-    )
-    .await?;
-    assert!(st.is_success());
-
-    // Persisted NavigationContext CRUD + link to session
+    // Persisted NavigationContext CRUD + link to session + tab open/focus/close
     let (st, ctx) = json_req(
         &router,
         Method::POST,
@@ -551,25 +518,34 @@ async fn router_full_workspace_file_profile_session_and_sync_lifecycle(
     .await?;
     assert!(st.is_success());
 
-    // Ambient tab open/focus/close
-    let (st, atab) = json_req(
+    // Cannot delete a NavigationContext while a session is attached (409 Conflict)
+    let (st, _) = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/navigation-contexts/{ctx_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, tab) = json_req(
         &router,
         Method::POST,
-        "/api/v1/ambient/tabs",
-        Some(json!({ "workspace_id": ws_id, "title": "hello.md", "payload": { "kind": "markdown", "path": "hello.md" } })),
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs"),
+        Some(json!({ "title": "hello.md", "payload": { "kind": "markdown", "path": "hello.md" } })),
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
-    let atab_id = atab
+    let tab_id = tab
         .get("id")
         .and_then(Value::as_str)
-        .ok_or("missing ambient tab id")?
+        .ok_or("missing tab id")?
         .to_owned();
 
     let (st, _) = json_req(
         &router,
         Method::POST,
-        &format!("/api/v1/ambient/tabs/{atab_id}/focus"),
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs/{tab_id}/focus"),
         None,
     )
     .await?;
@@ -578,7 +554,7 @@ async fn router_full_workspace_file_profile_session_and_sync_lifecycle(
     let (st, _) = json_req(
         &router,
         Method::DELETE,
-        &format!("/api/v1/ambient/tabs/{atab_id}"),
+        &format!("/api/v1/navigation-contexts/{ctx_id}/tabs/{tab_id}"),
         None,
     )
     .await?;
@@ -774,15 +750,6 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
         .ok_or("missing sess id")?
         .to_owned();
 
-    let (st, _) = json_req(
-        &router,
-        Method::PATCH,
-        &format!("/api/v1/sessions/{sess_id}/navigation"),
-        Some(json!({ "expanded_dirs": ["src"] })),
-    )
-    .await?;
-    assert!(st.is_success());
-
     let (st, ctx) = json_req(
         &router,
         Method::POST,
@@ -796,6 +763,15 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
         .and_then(Value::as_str)
         .ok_or("missing ctx id")?
         .to_owned();
+
+    let (st, _) = json_req(
+        &router,
+        Method::PATCH,
+        &format!("/api/v1/navigation-contexts/{ctx_id}"),
+        Some(json!({ "expanded_dirs": ["src"] })),
+    )
+    .await?;
+    assert!(st.is_success());
 
     let (st, ctab) = json_req(
         &router,
@@ -819,20 +795,39 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
     )
     .await?;
     assert!(st.is_success());
+
+    // Clone navigation context into a new session
+    let (st, cloned_sess) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/sessions",
+        Some(json!({
+            "workspace_id": ws_id,
+            "name": "cloned-sess",
+            "clone_from_context_id": ctx_id
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let cloned_sess_id = cloned_sess
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or("missing cloned_sess id")?
+        .to_owned();
+    let _ = json_req(
+        &router,
+        Method::DELETE,
+        &format!("/api/v1/sessions/{cloned_sess_id}"),
+        None,
+    )
+    .await?;
+    let _ = sess_id;
+
     let (st, _) = json_req(
         &router,
         Method::DELETE,
         &format!("/api/v1/navigation-contexts/{ctx_id}/tabs/{ctab_id}"),
         None,
-    )
-    .await?;
-    assert!(st.is_success());
-
-    let (st, _) = json_req(
-        &router,
-        Method::PATCH,
-        "/api/v1/ambient",
-        Some(json!({ "workspace_id": ws_id, "expanded_dirs": ["docs"] })),
     )
     .await?;
     assert!(st.is_success());
@@ -1706,7 +1701,11 @@ async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dy
         &loopback,
         Method::POST,
         "/api/v1/workspaces",
-        Some(json!({ "name": "WebWS", "root_path": ws_root.to_string_lossy() })),
+        Some(json!({
+            "name": "WebWS",
+            "root_path": ws_root.to_string_lossy(),
+            "default_browsing_context_id": "work"
+        })),
     )
     .await?;
     assert_eq!(st, StatusCode::CREATED);
@@ -1715,13 +1714,45 @@ async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dy
         .and_then(Value::as_str)
         .ok_or("missing ws id")?
         .to_owned();
+    assert_eq!(
+        ws_val
+            .get("default_browsing_context_id")
+            .and_then(Value::as_str),
+        Some("work")
+    );
+
+    let (st, updated_ws) = json_req(
+        &loopback,
+        Method::PATCH,
+        &format!("/api/v1/workspaces/{ws_id}"),
+        Some(json!({ "default_browsing_context_id": null })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(updated_ws
+        .get("default_browsing_context_id")
+        .is_some_and(Value::is_null));
+
+    // Fetch auto-seeded Default NavigationContext for WebWS
+    let (st, snap) = json_req(&loopback, Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(st, StatusCode::OK);
+    let default_ctx_id = snap
+        .get("navigation_contexts")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|c| c.get("workspace_id").and_then(Value::as_str) == Some(ws_id.as_str()))
+        })
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .ok_or("missing auto-seeded workspace navigation context")?
+        .to_owned();
 
     let (st, web_tab_val) = json_req(
         &loopback,
         Method::POST,
-        "/api/v1/ambient/tabs",
+        &format!("/api/v1/navigation-contexts/{default_ctx_id}/tabs"),
         Some(json!({
-            "workspace_id": ws_id,
             "title": "Slides",
             "payload": {
                 "kind": "web",
@@ -1765,17 +1796,36 @@ async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dy
     assert!(blocked_port_err.is_err());
     srv.abort();
 
-    // Closing an ambient Web Tab cleans up cleanly
+    // Closing a Web Tab cleans up cleanly
     let (st, _) = json_req(
         &loopback,
         Method::DELETE,
-        &format!("/api/v1/ambient/tabs/{web_tab_id}"),
+        &format!("/api/v1/navigation-contexts/{default_ctx_id}/tabs/{web_tab_id}"),
         None,
     )
     .await?;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    // Delete & verify 404 on missing
+    // Cannot delete the last remaining browsing context (409 Conflict)
+    let (st, _) = json_req(
+        &loopback,
+        Method::DELETE,
+        "/api/v1/browsing-contexts/work",
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Add a second browsing context, then delete 'work' -> 204, and repeat -> 404
+    let (st, _) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/browsing-contexts",
+        Some(json!({ "id": "personal", "name": "Personal", "color": "#388bfd" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+
     let (st, _) = json_req(
         &loopback,
         Method::DELETE,

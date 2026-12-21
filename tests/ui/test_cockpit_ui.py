@@ -411,49 +411,60 @@ def test_mobile_responsive_layout(browser: Browser, live_daemon: str) -> None:
 
 
 def test_named_persistent_and_shared_navigation_contexts_and_ambient_mode(page: Page, live_daemon: str) -> None:
-    """Verify persistent Ambient mode, shared NavigationContexts across sessions, renaming, re-linking, and restoration after exit."""
-    # 1. Start with clean sessions so we are in Ambient mode
+    """Verify unified NavigationContexts (no Ambient mode), bidirectional switching, cloning, delete guards, and workspace default BrowsingContext."""
+    # 1. Start with clean sessions -> Default NavigationContext exists automatically per workspace
     state = page.request.get(f"{live_daemon}/api/v1/state").json()
     for s in state["sessions"]:
         page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
+    page.evaluate("() => { sessionStorage.removeItem('cockpit.navCtxByWs'); localStorage.removeItem('cockpit.navCtxByWs'); }")
     page.reload(wait_until="networkidle")
-    expect(page.locator("#nav-ctx-badge")).to_contain_text("Global")
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Default")
 
-    # Open notes.md in Ambient mode and verify persistence across full page reload
+    # Open notes.md in Default NavigationContext and verify persistence across full page reload
     page.locator('#file-tree .tree-node[data-path="notes.md"]').click()
     expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
     page.reload(wait_until="networkidle")
     expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
 
-    # 2. Launch Session A -> gets its own persisted named NavigationContext
+    # 2. Launch Session A -> wizard defaults to creating a new context; test cloning from Default!
     page.locator("#btn-new-session").click()
+    expect(page.locator("#sess-nav-ctx")).to_have_value("")
+    default_opt = page.locator("#sess-clone-nav-ctx option", has_text="Default").get_attribute("value")
+    assert default_opt, "Expected 'Default' in #sess-clone-nav-ctx"
+    page.select_option("#sess-clone-nav-ctx", default_opt)
     page.fill("#sess-name", "ctx-alpha")
     page.fill("#sess-cmd", "bash --norc")
     page.locator("#btn-submit-session").click()
     expect(page.locator("#active-session-label")).to_have_text("ctx-alpha")
     expect(page.locator("#nav-ctx-badge")).to_contain_text("ctx-alpha")
+    # Cloned tab notes.md is present in ctx-alpha!
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
 
     # Open file_a.txt in Session A
     page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
 
-    # 3. Switch into Global scope via unified header dropdown while Session A is active -> sees notes.md
+    # 3. Switch to standalone "Default" context -> terminal shows 0-session empty state
     page.locator("#nav-ctx-badge").click()
-    page.locator('#nav-ctx-dropdown [data-ctx-mode="ambient"]').click()
-    expect(page.locator("#nav-ctx-badge")).to_contain_text("Global")
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="Default").click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Default")
     expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_count(0)
+    expect(page.locator("#term-empty")).to_be_visible()
+    expect(page.locator("#empty-ws-name")).to_contain_text('No sessions attached to "Default"')
 
-    # Switch back to Session A scope via unified header dropdown -> sees file_a.txt again
+    # Bidirectional switch back to "ctx-alpha" -> auto-attaches to Session A!
     page.locator("#nav-ctx-badge").click()
     page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="ctx-alpha").click()
     expect(page.locator("#nav-ctx-badge")).to_contain_text("ctx-alpha")
+    expect(page.locator("#active-session-label")).to_have_text("ctx-alpha")
     expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
 
-    # 4. Rename Session A's NavigationContext via dropdown
-    page.once("dialog", lambda d: d.accept("Shared Research"))
+    # 4. Delete button is disabled on ctx-alpha while Session A is attached; rename works
     page.locator("#nav-ctx-badge").click()
     ctx_row = page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="ctx-alpha")
+    expect(ctx_row.locator("[data-delete-ctx]")).to_be_disabled()
+    page.once("dialog", lambda d: d.accept("Shared Research"))
     ctx_row.locator("[data-rename-ctx]").click()
     expect(page.locator("#nav-ctx-badge")).to_contain_text("Shared Research")
 
@@ -476,12 +487,29 @@ def test_named_persistent_and_shared_navigation_contexts_and_ambient_mode(page: 
     page.locator('#session-bar-pills .session-pill', has_text="ctx-alpha").click()
     expect(page.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
 
-    # 6. Create a new named NavigationContext mid-flight & re-link Session A to it
+    # 6. Create a new standalone NavigationContext mid-flight, then delete it and verify terminal syncs back to Shared Research!
     page.once("dialog", lambda d: d.accept("Isolated Context"))
     page.locator("#nav-ctx-badge").click()
     page.locator("#btn-new-nav-ctx").click()
     expect(page.locator("#nav-ctx-badge")).to_contain_text("Isolated Context")
     expect(page.locator("#tab-bar .tab")).to_have_count(0)
+    expect(page.locator("#term-empty")).to_be_visible()
+
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="Isolated Context").locator("[data-delete-ctx]").click()
+    expect(page.locator("#term-empty")).not_to_be_visible()
+    expect(page.locator("#active-session-label")).to_have_text(re.compile(r"ctx-(alpha|beta)"))
+
+    # Also test #empty-launch-btn from 0-session empty state
+    state = page.request.get(f"{live_daemon}/api/v1/state").json()
+    for s in state["sessions"]:
+        page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#empty-launch-btn")).to_be_visible()
+    page.locator("#empty-launch-btn").click()
+    expect(page.locator("#sess-modal")).to_be_visible()
+    page.locator("#sess-modal .modal-hdr button").click()
 
     # 7. Kill both sessions -> verify "Shared Research" persists & can be restored in Session C
     state = page.request.get(f"{live_daemon}/api/v1/state").json()
@@ -1426,7 +1454,7 @@ def test_browsing_contexts_and_web_tabs_lifecycle(browser: Browser, live_daemon:
 
 
 def test_ambient_navigation_context_isolated_per_workspace(browser: Browser, live_daemon: str, tmp_path: Path) -> None:
-    """Verify Ambient (Global) navigation contexts are strictly isolated per workspace."""
+    """Verify each workspace auto-seeds an isolated Default NavigationContext and supports a default BrowsingContext."""
     ws2_dir = tmp_path / "ws_isolated_2"
     ws2_dir.mkdir(exist_ok=True)
     (ws2_dir / "ws2_only.txt").write_text("workspace 2 file\n")
@@ -1451,24 +1479,44 @@ def test_ambient_navigation_context_isolated_per_workspace(browser: Browser, liv
     )
     pg.reload(wait_until="networkidle")
 
-    # Switch to Ambient mode in Workspace 1 and open file_a.txt
-    pg.locator("#nav-ctx-badge").click()
-    pg.locator('#nav-ctx-dropdown .nav-ctx-item[data-ctx-mode="ambient"]').click()
+    # Open file_a.txt in Workspace 1's Default NavigationContext
     pg.locator("#tab-btn-files").click()
     pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
 
-    # Switch to Workspace 2 -> its Ambient context must NOT show file_a.txt
+    # Switch to Workspace 2 -> its Default NavigationContext must NOT show file_a.txt
     pg.locator("#ws-picker-btn").click()
     pg.locator('#ws-dropdown .ws-opt', has_text="IsolatedWS2").click()
     expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_have_count(0)
 
-    # Open ws2_only.txt in Workspace 2's Ambient context -> switch back to WS1 -> WS1 still has file_a.txt only
+    # Open ws2_only.txt in Workspace 2 -> switch back to WS1 -> WS1 still has file_a.txt only
     pg.locator('#file-tree .tree-node[data-path="ws2_only.txt"]').click()
     expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_be_visible()
     pg.locator("#ws-picker-btn").click()
     pg.locator('#ws-dropdown .ws-opt', has_text=ws1_name).click()
     expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
     expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_have_count(0)
+
+    # Verify Workspace Default BrowsingContext checkbox in #web-tab-modal
+    pg.locator("#btn-new-web-tab").click()
+    pg.fill("#web-bctx-new-name", "WorkDefault")
+    pg.locator("#btn-create-bctx").click()
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value("workdefault")
+    pg.locator("#chk-web-tab-ws-default").check()
+    pg.fill("#web-tab-url", "https://example.com")
+    pg.locator("#btn-submit-web-tab").click()
+    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    pg.locator("#btn-new-web-tab").click()
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value("workdefault")
+    expect(pg.locator("#chk-web-tab-ws-default")).to_be_checked()
+    expect(pg.locator("#chk-web-tab-ws-default")).to_be_disabled()
+    pg.keyboard.press("Escape")
+
+    # Verify changing default BrowsingContext via Workspaces sidebar card
+    pg.locator("#tab-btn-workspaces").click()
+    ws_bctx_sel = pg.locator("#all-workspaces-list .ws-card.active .ws-default-bctx-select")
+    expect(ws_bctx_sel).to_have_value("workdefault")
+    ws_bctx_sel.select_option("personal")
+    expect(ws_bctx_sel).to_have_value("personal")
 
     ctx.close()

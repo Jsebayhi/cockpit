@@ -1171,7 +1171,7 @@
             <div class="empty-card">
               <div class="ws-big"><span class="folder-icon">📁</span><span id="empty-ws-name">Cockpit</span></div>
               <div id="empty-ws-path" class="ws-sub">Add a workspace or launch a tmux terminal session to start working.</div>
-              <button class="primary" onclick="openSessionWizard()">+ Launch Session</button>
+              <button id="empty-launch-btn" class="primary" onclick="openSessionWizard()">+ Launch Session</button>
             </div>
           </div>
         </div>
@@ -1228,9 +1228,13 @@
           <div class="field">
             <label for="web-tab-bctx-select">Browsing Context (isolated login/cookie jar)</label>
             <div style="display:flex;gap:6px;align-items:center">
-              <select id="web-tab-bctx-select" style="flex:1"></select>
+              <select id="web-tab-bctx-select" style="flex:1" onchange="syncWebTabDefaultCheckbox()"></select>
               <button type="button" id="btn-del-bctx" class="xs-btn danger" onclick="deleteSelectedBrowsingContext()" title="Delete selected Browsing Context">✕</button>
             </div>
+            <label id="web-tab-ws-default-row" style="display:none;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);margin-top:4px;cursor:pointer">
+              <input type="checkbox" id="chk-web-tab-ws-default" />
+              <span id="lbl-web-tab-ws-default">Set as default for workspace</span>
+            </label>
           </div>
           <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
             <label style="font-size:11.5px;color:var(--muted);font-weight:600">Create New Browsing Context</label>
@@ -1365,6 +1369,10 @@
         <label>Workspace Name (defaults to first folder name)</label>
         <input id="ws-name" placeholder="Auto-filled from first folder" oninput="wsNameManuallyEdited = this.value.trim().length > 0" />
       </div>
+      <div id="ws-default-bctx-field" class="field">
+        <label for="ws-default-bctx">Default Browsing Context (optional)</label>
+        <select id="ws-default-bctx"></select>
+      </div>
       <div class="modal-ftr">
         <button onclick="closeModals()">Cancel</button>
         <button id="btn-submit-ws" class="primary" onclick="submitWorkspace()">Add Workspace</button>
@@ -1397,8 +1405,12 @@
       </button>
       <div id="sess-adv-fields" class="sess-adv-fields">
       <div class="field">
-        <label>Navigation Context (Link or Restore)</label>
-        <select id="sess-nav-ctx"></select>
+        <label>Navigation Context (Link or Create)</label>
+        <select id="sess-nav-ctx" onchange="syncWizardCloneRow()"></select>
+      </div>
+      <div id="sess-clone-nav-row" class="field">
+        <label>Clone Tabs &amp; Folders From (optional)</label>
+        <select id="sess-clone-nav-ctx"></select>
       </div>
       <div class="field">
         <div style="display:flex;justify-content:space-between;align-items:center">
@@ -1534,11 +1546,12 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js"></script>
   <script>
-    let appState = { workspaces: [], sessions: [], active_session: null, profiles: [], navigation_contexts: [], ambient_context: null, ambient_contexts: {} };
+    let appState = { workspaces: [], sessions: [], active_session: null, profiles: [], navigation_contexts: [], browsing_contexts: [] };
     let clientSessionId = sessionStorage.getItem("cockpit.sessionId") || null;
+    let explicitNoSession = sessionStorage.getItem("cockpit.explicitNoSession") === "1";
     let selectedWorkspaceId = sessionStorage.getItem("cockpit.workspaceId") || null;
     let sidebarView = "files"; // "files" | "workspaces"
-    let navMode = "session"; // "session" | "ambient"
+    let pendingWizardCtxId = null;
     let wsNameManuallyEdited = false;
     let wsPathManuallyEdited = false;
     let wsModalTargetId = null; // non-null when adding a root folder to an existing workspace
@@ -2079,10 +2092,18 @@
       document.getElementById("status-text").textContent = text;
     }
 
-    function setClientSession(id) {
+    function setClientSession(id, isExplicitNone = false) {
       clientSessionId = id || null;
-      if (clientSessionId) sessionStorage.setItem("cockpit.sessionId", clientSessionId);
-      else sessionStorage.removeItem("cockpit.sessionId");
+      if (clientSessionId) {
+        explicitNoSession = false;
+        sessionStorage.setItem("cockpit.sessionId", clientSessionId);
+        sessionStorage.removeItem("cockpit.explicitNoSession");
+      } else {
+        explicitNoSession = Boolean(isExplicitNone);
+        sessionStorage.removeItem("cockpit.sessionId");
+        if (explicitNoSession) sessionStorage.setItem("cockpit.explicitNoSession", "1");
+        else sessionStorage.removeItem("cockpit.explicitNoSession");
+      }
     }
 
     function setSelectedWorkspace(wsId) {
@@ -2092,6 +2113,7 @@
     }
 
     function getActiveSession() {
+      if (explicitNoSession) return null;
       if (clientSessionId) {
         const local = appState.sessions.find((s) => s.id === clientSessionId);
         if (local) return local;
@@ -2111,34 +2133,84 @@
       return appState.workspaces.find((w) => w.id === id) || null;
     }
 
-    function isAmbientActive() {
-      return navMode === "ambient" || !getActiveSession();
+    const NAV_CTX_STORAGE_KEY = "cockpit.navCtxByWs";
+
+    function loadNavCtxMap(storage) {
+      try {
+        const raw = storage.getItem(NAV_CTX_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === "object") ? parsed : {};
+      } catch (_) {
+        return {};
+      }
     }
 
-    function getAmbientContextForActiveWorkspace() {
-      const wsId = getActiveWorkspace()?.id || getActiveSession()?.workspace_id || null;
-      const map = appState.ambient_contexts || {};
-      if (wsId && map[wsId]) return map[wsId];
-      if (!wsId && appState.ambient_context) return appState.ambient_context;
-      return { id: null, workspace_id: wsId, name: "Ambient", tabs: [], active_tab: null, expanded_dirs: [] };
+    function getSavedNavCtxId(wsId) {
+      if (!wsId) return null;
+      const sessMap = loadNavCtxMap(sessionStorage);
+      if (sessMap[wsId]) return sessMap[wsId];
+      const localMap = loadNavCtxMap(localStorage);
+      return localMap[wsId] || null;
+    }
+
+    function saveNavCtxId(wsId, ctxId) {
+      if (!wsId) return;
+      for (const store of [sessionStorage, localStorage]) {
+        const map = loadNavCtxMap(store);
+        if (ctxId) map[wsId] = ctxId;
+        else delete map[wsId];
+        try { store.setItem(NAV_CTX_STORAGE_KEY, JSON.stringify(map)); } catch (_) {}
+      }
+    }
+
+    function getWorkspaceNavContexts(wsId) {
+      return (appState.navigation_contexts || []).filter((c) => c.workspace_id === wsId);
+    }
+
+    function getActiveNavContext() {
+      const activeSess = getActiveSession();
+      const wsId = getActiveWorkspace()?.id || activeSess?.workspace_id || null;
+      if (!wsId) return null;
+      const wsCtxs = getWorkspaceNavContexts(wsId);
+      const savedId = getSavedNavCtxId(wsId);
+      if (savedId) {
+        const found = wsCtxs.find((c) => c.id === savedId);
+        if (found) return found;
+      }
+      if (activeSess && activeSess.workspace_id === wsId) {
+        const sessCtx = wsCtxs.find((c) => c.id === activeSess.navigation_context_id);
+        if (sessCtx) return sessCtx;
+      }
+      return wsCtxs[0] || null;
     }
 
     function getCurrentNav() {
-      if (isAmbientActive()) {
-        return getAmbientContextForActiveWorkspace();
-      }
-      const activeSess = getActiveSession();
-      return activeSess ? activeSess.navigation : null;
+      return getActiveNavContext();
     }
 
-    function toggleAmbientMode() {
-      const activeSess = getActiveSession();
-      if (!activeSess) {
-        navMode = "ambient";
-      } else {
-        navMode = navMode === "ambient" ? "session" : "ambient";
+    async function selectNavContext(ctxId, opts = {}) {
+      const ctx = (appState.navigation_contexts || []).find((c) => c.id === ctxId);
+      if (!ctx) return;
+      if (selectedWorkspaceId !== ctx.workspace_id) {
+        dirCache.clear();
+        expandedDirs.clear();
       }
-      refreshState();
+      setSelectedWorkspace(ctx.workspace_id);
+      saveNavCtxId(ctx.workspace_id, ctx.id);
+
+      if (!opts.skipSessionSync) {
+        const attached = (appState.sessions || []).filter((s) => s.navigation_context_id === ctx.id);
+        const curSess = getActiveSession();
+        if (attached.length > 0) {
+          if (!curSess || curSess.navigation_context_id !== ctx.id) {
+            setClientSession(attached[0].id);
+          }
+        } else {
+          // 0 sessions attached to this NavigationContext -> detach terminal to show context-aware empty state
+          setClientSession(null, true);
+        }
+      }
+      await refreshState();
     }
 
     function toggleNavCtxDropdown() {
@@ -2151,33 +2223,31 @@
     }
 
     function renderNavCtxControls() {
-      const activeSess = getActiveSession();
-      const ambientOn = isAmbientActive();
+      const nav = getActiveNavContext();
       const badge = document.getElementById("nav-ctx-badge");
       if (!badge) return;
-      badge.classList.toggle("ambient-active", ambientOn);
-      if (ambientOn) {
-        badge.textContent = "🌐 Global ▾";
-        badge.title = "Global scope: shared tabs & file tree across sessions";
-      } else {
-        const nav = activeSess.navigation;
-        const ctxName = (nav && nav.name) || activeSess.name;
-        const linkedCount = activeSess.navigation_context_id ? countSessionsForContext(activeSess.navigation_context_id) : 1;
-        const sharedTag = linkedCount > 1 ? ` (×${linkedCount})` : "";
-        badge.textContent = `🔗 ${ctxName}${sharedTag} ▾`;
-        badge.title = `Session scope: tabs & file tree linked to ${ctxName}`;
+      badge.classList.remove("ambient-active");
+      if (!nav) {
+        badge.textContent = "🗂 Default ▾";
+        badge.title = "Navigation Context";
+        return;
       }
+      const linkedCount = countSessionsForContext(nav.id);
+      const sharedTag = linkedCount > 1 ? ` (×${linkedCount})` : "";
+      badge.textContent = `🗂 ${nav.name}${sharedTag} ▾`;
+      badge.title = linkedCount > 0
+        ? `Navigation Context: ${nav.name} (${linkedCount} session${linkedCount > 1 ? "s" : ""} attached)`
+        : `Navigation Context: ${nav.name} (standalone)`;
     }
 
     function renderNavCtxDropdown() {
       const dd = document.getElementById("nav-ctx-dropdown");
       dd.innerHTML = "";
-      const activeSess = getActiveSession();
-      const ambientOn = isAmbientActive();
+      const activeNav = getActiveNavContext();
 
       const hdr = document.createElement("div");
       hdr.className = "nav-ctx-hdr";
-      hdr.innerHTML = `<span>Tabs &amp; Tree Scope</span>`;
+      hdr.innerHTML = `<span>Navigation Contexts</span>`;
       const newBtn = document.createElement("button");
       newBtn.id = "btn-new-nav-ctx";
       newBtn.className = "xs-btn primary";
@@ -2189,43 +2259,28 @@
       hdr.appendChild(newBtn);
       dd.appendChild(hdr);
 
-      const ambRow = document.createElement("div");
-      ambRow.className = "nav-ctx-item" + (ambientOn ? " active" : "");
-      ambRow.dataset.ctxMode = "ambient";
-      const ambTabs = getAmbientContextForActiveWorkspace()?.tabs?.length || 0;
-      ambRow.innerHTML = `<div style="display:flex;flex-direction:column;min-width:0;flex:1"><span>🌐 Workspace Ambient</span><span class="nav-ctx-meta">Shared tabs &amp; folders across sessions in this workspace</span></div><span class="nav-ctx-meta">${ambTabs} tabs</span>`;
-      ambRow.onclick = async () => {
-        dd.classList.remove("open");
-        navMode = "ambient";
-        await refreshState();
-      };
-      dd.appendChild(ambRow);
-
-      const sep = document.createElement("div");
-      sep.className = "ws-divider";
-      dd.appendChild(sep);
-
-      const activeWsId = activeSess ? activeSess.workspace_id : getActiveWorkspace()?.id;
+      const activeWsId = getActiveWorkspace()?.id || getActiveSession()?.workspace_id;
       const contexts = (appState.navigation_contexts || []).filter((c) => !activeWsId || c.workspace_id === activeWsId);
       if (contexts.length === 0) {
         const empty = document.createElement("div");
         empty.style.cssText = "padding:6px 8px;font-size:11.5px;color:var(--muted)";
-        empty.textContent = "No saved contexts yet.";
+        empty.textContent = "Add a workspace first.";
         dd.appendChild(empty);
         return;
       }
 
       for (const ctx of contexts) {
-        const isCurrent = !ambientOn && activeSess && activeSess.navigation_context_id === ctx.id;
+        const isCurrent = activeNav && activeNav.id === ctx.id;
         const linkedCount = countSessionsForContext(ctx.id);
+        const canDelete = linkedCount === 0 && contexts.length > 1;
         const row = document.createElement("div");
         row.className = "nav-ctx-item" + (isCurrent ? " active" : "");
         row.dataset.ctxId = ctx.id;
 
         const left = document.createElement("div");
         left.style.cssText = "display:flex;flex-direction:column;min-width:0;flex:1";
-        left.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🔗 ${escapeHtml(ctx.name)}</span>
-          <span class="nav-ctx-meta">${(ctx.tabs || []).length} tabs • ${linkedCount > 0 ? `${linkedCount} active` : "saved"}</span>`;
+        left.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🗂 ${escapeHtml(ctx.name)}</span>
+          <span class="nav-ctx-meta">${(ctx.tabs || []).length} tabs • ${linkedCount > 0 ? `${linkedCount} session${linkedCount > 1 ? "s" : ""}` : "standalone"}</span>`;
         row.appendChild(left);
 
         const acts = document.createElement("div");
@@ -2249,13 +2304,28 @@
         const delBtn = document.createElement("button");
         delBtn.className = "icon-btn danger";
         delBtn.textContent = "✕";
-        delBtn.title = `Delete ${ctx.name}`;
+        delBtn.disabled = !canDelete;
+        delBtn.title = linkedCount > 0
+          ? `Cannot delete while ${linkedCount} session(s) are attached`
+          : (contexts.length <= 1 ? "Cannot delete the last context in this workspace" : `Delete ${ctx.name}`);
         delBtn.dataset.deleteCtx = ctx.id;
         delBtn.onclick = async (ev) => {
           ev.stopPropagation();
+          if (!canDelete) return;
           if (!confirm(`Delete navigation context '${ctx.name}'?`)) return;
+          const deletingActive = activeNav && activeNav.id === ctx.id;
           await api(`/api/v1/navigation-contexts/${ctx.id}`, { method: "DELETE" });
           dd.classList.remove("open");
+          if (deletingActive) {
+            saveNavCtxId(ctx.workspace_id, null);
+            appState = await api("/api/v1/state");
+            const remaining = getWorkspaceNavContexts(ctx.workspace_id);
+            if (remaining.length > 0) {
+              const preferred = remaining.find((c) => countSessionsForContext(c.id) > 0) || remaining[0];
+              await selectNavContext(preferred.id);
+              return;
+            }
+          }
           await refreshState();
         };
         acts.appendChild(renBtn);
@@ -2264,14 +2334,7 @@
 
         row.onclick = async () => {
           dd.classList.remove("open");
-          if (activeSess) {
-            await api(`/api/v1/sessions/${activeSess.id}/navigation-context`, {
-              method: "POST",
-              body: JSON.stringify({ navigation_context_id: ctx.id }),
-            });
-            navMode = "session";
-            await refreshState();
-          }
+          await selectNavContext(ctx.id);
         };
         dd.appendChild(row);
       }
@@ -2286,15 +2349,11 @@
         method: "POST",
         body: JSON.stringify({ name: name.trim(), workspace_id: wsObj.id }),
       });
-      const activeSess = getActiveSession();
-      if (activeSess && created && created.id) {
-        await api(`/api/v1/sessions/${activeSess.id}/navigation-context`, {
-          method: "POST",
-          body: JSON.stringify({ navigation_context_id: created.id }),
-        });
-        navMode = "session";
-      }
       document.getElementById("nav-ctx-dropdown").classList.remove("open");
+      if (created && created.id) {
+        saveNavCtxId(wsObj.id, created.id);
+        setClientSession(null, true);
+      }
       await refreshState();
     }
 
@@ -2312,7 +2371,6 @@
         const activeSess = getActiveSession();
         const sessionChanged = lastRenderedSessionId !== (activeSess ? activeSess.id : null);
         lastRenderedSessionId = activeSess ? activeSess.id : null;
-        if (!activeSess) navMode = "ambient";
 
         const prevWsId = selectedWorkspaceId;
         if (activeSess && (sessionChanged || !selectedWorkspaceId || !appState.workspaces.some((w) => w.id === selectedWorkspaceId))) {
@@ -2320,15 +2378,16 @@
         } else if (!selectedWorkspaceId || !appState.workspaces.some((w) => w.id === selectedWorkspaceId)) {
           setSelectedWorkspace(appState.workspaces[0]?.id || null);
         }
+        if (activeSess && sessionChanged) {
+          saveNavCtxId(activeSess.workspace_id, activeSess.navigation_context_id);
+        }
         if (prevWsId !== selectedWorkspaceId) {
           dirCache.clear();
           expandedDirs.clear();
         }
 
-        const currentNav = getCurrentNav();
-        const navKey = isAmbientActive()
-          ? "ambient"
-          : `ctx:${activeSess?.navigation_context_id || activeSess?.id || "none"}`;
+        const currentNav = getActiveNavContext();
+        const navKey = `ctx:${currentNav ? currentNav.id : "none"}`;
         if (sessionChanged || lastRenderedNavKey !== navKey) {
           lastRenderedNavKey = navKey;
           expandedDirs = new Set((currentNav && currentNav.expanded_dirs) || []);
@@ -2343,8 +2402,22 @@
         const wsObj = getActiveWorkspace();
         document.getElementById("sidebar-ws-name").textContent = wsObj ? `📁 ${wsObj.name}` : "📁 No workspace";
         document.getElementById("btn-remove-active-ws").style.display = wsObj ? "inline-block" : "none";
-        document.getElementById("empty-ws-name").textContent = wsObj ? wsObj.name : "Cockpit";
-        document.getElementById("empty-ws-path").textContent = wsObj ? wsObj.root_path : "Add a workspace folder to start working.";
+        const launchEmptyBtn = document.getElementById("empty-launch-btn");
+        if (!activeSess && currentNav && wsObj) {
+          document.getElementById("empty-ws-name").textContent = `No sessions attached to "${currentNav.name}"`;
+          document.getElementById("empty-ws-path").textContent = `${wsObj.name} • ${wsObj.root_path}`;
+          if (launchEmptyBtn) {
+            launchEmptyBtn.textContent = `+ New Session in "${currentNav.name}"`;
+            launchEmptyBtn.onclick = () => openSessionWizard(wsObj.id, currentNav.id);
+          }
+        } else {
+          document.getElementById("empty-ws-name").textContent = wsObj ? wsObj.name : "Cockpit";
+          document.getElementById("empty-ws-path").textContent = wsObj ? wsObj.root_path : "Add a workspace folder to start working.";
+          if (launchEmptyBtn) {
+            launchEmptyBtn.textContent = "+ Launch Session";
+            launchEmptyBtn.onclick = () => openSessionWizard();
+          }
+        }
 
         if (wsObj) {
           if (!dirCache.has("")) await loadDirEntries(wsObj.id, "");
@@ -2354,9 +2427,8 @@
         }
         renderTree();
 
-        const navWsId = isAmbientActive()
-          ? (wsObj ? wsObj.id : null)
-          : (activeSess ? activeSess.workspace_id : null);
+        const navWsId = currentNav ? currentNav.workspace_id : (wsObj ? wsObj.id : null);
+        await syncEditorToCurrentNav(navWsId, currentNav);
 
         if (activeSess) {
           document.getElementById("term-empty").classList.add("hidden");
@@ -2369,7 +2441,6 @@
             lbl.style.display = "none";
           }
           document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
-          await syncEditorToCurrentNav(navWsId, currentNav);
           connectWs(activeSess.id);
         } else {
           document.getElementById("term-empty").classList.remove("hidden");
@@ -2378,7 +2449,6 @@
           document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
           if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
           if (ws) { ws.onclose = null; ws.close(); ws = null; }
-          await syncEditorToCurrentNav(navWsId, currentNav);
           setStatus("ok", "Ready");
         }
       } catch (e) {
@@ -2433,7 +2503,6 @@
         launchBtn.textContent = "+";
         launchBtn.title = `Launch session in ${w.name}`;
         launchBtn.onclick = async () => {
-          setSelectedWorkspace(w.id);
           openSessionWizard(w.id);
         };
         const delBtn = document.createElement("button");
@@ -2473,6 +2542,35 @@
           card.appendChild(pathRow);
         }
 
+        // Workspace default Browsing Context selector
+        const bctxRow = document.createElement("div");
+        bctxRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;font-size:11px;color:var(--muted)";
+        const bctxLbl = document.createElement("span");
+        bctxLbl.textContent = "🌐 Default Browser:";
+        const bctxSel = document.createElement("select");
+        bctxSel.className = "ws-default-bctx-select";
+        bctxSel.style.cssText = "font-size:11px;padding:2px 6px;border-radius:6px;background:var(--bg);color:var(--text);border:1px solid var(--border)";
+        const noneOpt = document.createElement("option");
+        noneOpt.value = "";
+        noneOpt.textContent = "Auto (first profile)";
+        bctxSel.appendChild(noneOpt);
+        for (const bc of (appState.browsing_contexts || [])) {
+          const opt = document.createElement("option");
+          opt.value = bc.id;
+          opt.textContent = bc.name;
+          if (w.default_browsing_context_id === bc.id) opt.selected = true;
+          bctxSel.appendChild(opt);
+        }
+        bctxSel.onchange = async () => {
+          await api(`/api/v1/workspaces/${w.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ default_browsing_context_id: bctxSel.value || null }),
+          });
+          await refreshState();
+        };
+        bctxRow.append(bctxLbl, bctxSel);
+        card.appendChild(bctxRow);
+
         if (wsSessions.length > 0) {
           const sessWrap = document.createElement("div");
           sessWrap.className = "ws-card-sessions";
@@ -2483,8 +2581,8 @@
             const tabCount = s.navigation?.tabs?.length || 0;
             row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
             row.onclick = async () => {
-              navMode = "session";
               setClientSession(s.id);
+              saveNavCtxId(s.workspace_id, s.navigation_context_id);
               await refreshState();
               setMobilePane("terminal");
             };
@@ -2497,31 +2595,21 @@
     }
 
     async function selectWorkspace(wsId) {
+      if (selectedWorkspaceId !== wsId) {
+        dirCache.clear();
+        expandedDirs.clear();
+      }
       setSelectedWorkspace(wsId);
-      dirCache.clear();
-      expandedDirs.clear();
       const wsObj = appState.workspaces.find((w) => w.id === wsId);
       if (!wsObj) return;
-      if (isAmbientActive()) {
-        const nav = getAmbientContextForActiveWorkspace();
-        for (const d of (nav && nav.expanded_dirs) || []) expandedDirs.add(d);
-      }
-      await loadDirEntries(wsObj.id, "");
-      for (const d of expandedDirs) {
-        await loadDirEntries(wsObj.id, d).catch(() => {});
-      }
-      renderWorkspacePicker();
-      renderAllWorkspacesView();
-      renderTree();
-      document.getElementById("sidebar-ws-name").textContent = `📁 ${wsObj.name}`;
-      document.getElementById("btn-remove-active-ws").style.display = "inline-block";
-      document.getElementById("empty-ws-name").textContent = wsObj.name;
-      document.getElementById("empty-ws-path").textContent = wsObj.root_path;
-      if (isAmbientActive()) {
-        const nav = getAmbientContextForActiveWorkspace();
-        renderNavCtxControls();
-        renderTabs(nav, wsObj.id);
-        await syncEditorToCurrentNav(wsObj.id, nav);
+      const wsCtxs = getWorkspaceNavContexts(wsId);
+      const savedId = getSavedNavCtxId(wsId);
+      const targetCtx = (savedId && wsCtxs.find((c) => c.id === savedId)) || wsCtxs[0] || null;
+      if (targetCtx) {
+        await selectNavContext(targetCtx.id);
+      } else {
+        setClientSession(null, true);
+        await refreshState();
       }
     }
 
@@ -2603,24 +2691,10 @@
 
     function persistExpandedDirs() {
       const dirs = Array.from(expandedDirs);
-      if (isAmbientActive()) {
-        const wsObj = getActiveWorkspace();
-        const amb = getAmbientContextForActiveWorkspace();
-        if (amb && wsObj) {
-          amb.expanded_dirs = dirs;
-          if (!appState.ambient_contexts) appState.ambient_contexts = {};
-          appState.ambient_contexts[wsObj.id] = amb;
-        }
-        api("/api/v1/ambient", {
-          method: "PATCH",
-          body: JSON.stringify({ workspace_id: wsObj ? wsObj.id : null, expanded_dirs: dirs }),
-        }).catch(() => {});
-        return;
-      }
-      const active = getActiveSession();
-      if (!active) return;
-      if (active.navigation) active.navigation.expanded_dirs = dirs;
-      api(`/api/v1/sessions/${active.id}/navigation`, {
+      const nav = getActiveNavContext();
+      if (!nav) return;
+      nav.expanded_dirs = dirs;
+      api(`/api/v1/navigation-contexts/${nav.id}`, {
         method: "PATCH",
         body: JSON.stringify({ expanded_dirs: dirs }),
       }).catch(() => {});
@@ -2709,20 +2783,14 @@
     }
 
     async function closeTabsMatchingPath(targetPath) {
-      const nav = getCurrentNav();
+      const nav = getActiveNavContext();
       if (!nav || !nav.tabs) return;
       const matching = nav.tabs.filter(
         (t) => t.payload && t.payload.path && (t.payload.path === targetPath || t.payload.path.startsWith(targetPath + "/"))
       );
       if (matching.length === 0) return;
-      const ambientOn = isAmbientActive();
-      const active = getActiveSession();
       for (const t of matching) {
-        if (ambientOn) {
-          await api(`/api/v1/ambient/tabs/${t.id}`, { method: "DELETE" }).catch(() => {});
-        } else if (active) {
-          await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" }).catch(() => {});
-        }
+        await api(`/api/v1/navigation-contexts/${nav.id}/tabs/${t.id}`, { method: "DELETE" }).catch(() => {});
       }
     }
 
@@ -3475,35 +3543,20 @@
     }
 
     async function openFileInSession(wsId, filePath, title) {
-      const ambientOn = isAmbientActive();
-      const currentNav = getCurrentNav();
-      const tabs = (currentNav && currentNav.tabs) || [];
+      const currentNav = getActiveNavContext();
+      if (!currentNav) return;
+      const tabs = currentNav.tabs || [];
       const existing = tabs.find((t) => t.payload && t.payload.path === filePath);
       if (existing) {
         await focusTabInCurrentContext(existing.id, wsId, filePath);
-      } else if (ambientOn) {
-        await api("/api/v1/ambient/tabs", {
-          method: "POST",
-          body: JSON.stringify({
-            workspace_id: wsId,
-            title,
-            payload: { kind: filePath.endsWith(".md") ? "markdown" : "file", path: filePath },
-          }),
-        });
-        appState = await api("/api/v1/state");
-        renderNavCtxControls();
-        renderTabs(getCurrentNav(), wsId);
-        await loadFileIntoEditor(wsId, filePath);
       } else {
-        const active = getActiveSession();
-        await api(`/api/v1/sessions/${active.id}/tabs`, {
+        await api(`/api/v1/navigation-contexts/${currentNav.id}/tabs`, {
           method: "POST",
           body: JSON.stringify({ title, payload: { kind: filePath.endsWith(".md") ? "markdown" : "file", path: filePath } }),
         });
         appState = await api("/api/v1/state");
-        const refreshed = getActiveSession();
         renderNavCtxControls();
-        renderTabs(refreshed?.navigation, refreshed?.workspace_id || wsId);
+        renderTabs(getActiveNavContext(), wsId);
         renderAllWorkspacesView();
         await loadFileIntoEditor(wsId, filePath);
       }
@@ -3528,20 +3581,57 @@
       return slug;
     }
 
+    function getWorkspacePreferredBrowsingContextId(wsObj) {
+      const list = appState.browsing_contexts || [];
+      if (wsObj && wsObj.default_browsing_context_id && list.some((c) => c.id === wsObj.default_browsing_context_id)) {
+        return wsObj.default_browsing_context_id;
+      }
+      const personal = list.find((c) => c.id === "personal");
+      return (personal || list[0])?.id || "";
+    }
+
+    function syncWebTabDefaultCheckbox() {
+      const row = document.getElementById("web-tab-ws-default-row");
+      const chk = document.getElementById("chk-web-tab-ws-default");
+      const lbl = document.getElementById("lbl-web-tab-ws-default");
+      const sel = document.getElementById("web-tab-bctx-select");
+      const wsObj = getActiveWorkspace();
+      if (!row || !chk || !lbl || !sel) return;
+      if (!wsObj || !sel.value) {
+        row.style.display = "none";
+        return;
+      }
+      row.style.display = "flex";
+      const isAlreadyDefault = wsObj.default_browsing_context_id === sel.value;
+      chk.checked = isAlreadyDefault;
+      chk.disabled = isAlreadyDefault;
+      lbl.textContent = isAlreadyDefault
+        ? `✓ Default for ${wsObj.name}`
+        : `Set as default for ${wsObj.name}`;
+    }
+
     function renderBrowsingContextOptions(selectedId) {
       const sel = document.getElementById("web-tab-bctx-select");
       if (!sel) return;
       const list = appState.browsing_contexts || [];
+      const wsObj = getActiveWorkspace();
+      const targetId = selectedId || getWorkspacePreferredBrowsingContextId(wsObj);
       sel.innerHTML = "";
       for (const c of list) {
         const opt = document.createElement("option");
         opt.value = c.id;
         opt.textContent = `${c.name} (${c.id})`;
-        if (selectedId && c.id === selectedId) opt.selected = true;
+        if (targetId && c.id === targetId) opt.selected = true;
         sel.appendChild(opt);
       }
       const delBtn = document.getElementById("btn-del-bctx");
-      if (delBtn) delBtn.disabled = list.length <= 1;
+      if (delBtn) {
+        delBtn.disabled = list.length <= 1;
+        delBtn.title = list.length <= 1
+          ? "Cannot delete the last remaining Browsing Context"
+          : "Delete selected Browsing Context";
+      }
+      syncWebTabDefaultCheckbox();
     }
 
     function openWebTabModal() {
@@ -3590,16 +3680,21 @@
       const sel = document.getElementById("web-tab-bctx-select");
       const err = document.getElementById("web-tab-modal-err");
       if (!sel || !sel.value) return;
+      const list = appState.browsing_contexts || [];
+      if (list.length <= 1) return;
       const bctx = getBrowsingContextById(sel.value);
       const label = bctx ? bctx.name : sel.value;
-      if (!window.confirm(`Delete browsing context "${label}" and its saved Chrome profile?`)) return;
+      const refCount = (appState.workspaces || []).filter((w) => w.default_browsing_context_id === sel.value).length;
+      const refNote = refCount > 0 ? `\n${refCount} workspace(s) using it as default will fall back to the default browsing context.` : "";
+      if (!window.confirm(`Delete browsing context "${label}" and its saved Chrome profile?${refNote}`)) return;
       try {
         if (err) err.style.display = "none";
         await api(`/api/v1/browsing-contexts/${encodeURIComponent(sel.value)}`, { method: "DELETE" });
         appState = await api("/api/v1/state");
         renderBrowsingContextOptions();
-        const nav = getCurrentNav();
-        const wsId = isAmbientActive() ? getActiveWorkspace()?.id : getActiveSession()?.workspace_id;
+        renderAllWorkspacesView();
+        const nav = getActiveNavContext();
+        const wsId = nav?.workspace_id || getActiveWorkspace()?.id;
         await syncEditorToCurrentNav(wsId, nav);
       } catch (e) {
         if (err) { err.textContent = e.message || "Failed to delete context"; err.style.display = "block"; }
@@ -3610,6 +3705,7 @@
       const urlInp = document.getElementById("web-tab-url");
       const titleInp = document.getElementById("web-tab-title");
       const sel = document.getElementById("web-tab-bctx-select");
+      const chkDefault = document.getElementById("chk-web-tab-ws-default");
       const err = document.getElementById("web-tab-modal-err");
       let rawUrl = (urlInp?.value || "").trim();
       const bctxId = sel?.value || "";
@@ -3626,32 +3722,30 @@
         try { title = new URL(rawUrl).hostname || rawUrl; } catch { title = rawUrl.slice(0, 32); }
       }
       const wsObj = getActiveWorkspace();
-      const active = getActiveSession();
-      const ambientOn = isAmbientActive();
+      const nav = getActiveNavContext();
       const payload = { kind: "web", url: rawUrl, browsing_context_id: bctxId };
       try {
         if (err) err.style.display = "none";
-        let createdTab;
-        if (ambientOn) {
-          if (!wsObj) throw new Error("Add a workspace first.");
-          createdTab = await api("/api/v1/ambient/tabs", {
-            method: "POST",
-            body: JSON.stringify({ workspace_id: wsObj.id, title, payload }),
+        if (!nav) throw new Error("Add a workspace first.");
+        if (wsObj && chkDefault && !chkDefault.disabled && chkDefault.checked && wsObj.default_browsing_context_id !== bctxId) {
+          await api(`/api/v1/workspaces/${wsObj.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ default_browsing_context_id: bctxId }),
           });
-        } else if (active) {
-          createdTab = await api(`/api/v1/sessions/${active.id}/tabs`, {
-            method: "POST",
-            body: JSON.stringify({ title, payload }),
-          });
-        } else {
-          throw new Error("Add a workspace or session first.");
+          wsObj.default_browsing_context_id = bctxId;
+          syncWebTabDefaultCheckbox();
+          renderAllWorkspacesView();
         }
+        const createdTab = await api(`/api/v1/navigation-contexts/${nav.id}/tabs`, {
+          method: "POST",
+          body: JSON.stringify({ title, payload }),
+        });
         closeWebTabModal();
         appState = await api("/api/v1/state");
         renderNavCtxControls();
-        const nav = getCurrentNav();
-        const resolvedWsId = ambientOn ? wsObj?.id : active?.workspace_id;
-        renderTabs(nav, resolvedWsId);
+        renderAllWorkspacesView();
+        const refreshedNav = getActiveNavContext();
+        renderTabs(refreshedNav, refreshedNav?.workspace_id || wsObj?.id);
         renderWebTabViewer(createdTab);
         renderTree();
         setMobilePane("editor");
@@ -3730,30 +3824,17 @@
     async function reopenWebTabInContext(tab, newBctxId) {
       const url = tab.payload?.url;
       if (!url || !newBctxId || newBctxId === tab.payload?.browsing_context_id) return;
-      const ambientOn = isAmbientActive();
-      const wsObj = getActiveWorkspace();
-      const active = getActiveSession();
+      const nav = getActiveNavContext();
+      if (!nav) return;
       const payload = { kind: "web", url, browsing_context_id: newBctxId };
       try {
-        let createdTab;
-        if (ambientOn) {
-          if (!wsObj) return;
-          createdTab = await api("/api/v1/ambient/tabs", {
-            method: "POST",
-            body: JSON.stringify({ workspace_id: wsObj.id, title: tab.title || "Web Tab", payload }),
-          });
-        } else if (active) {
-          createdTab = await api(`/api/v1/sessions/${active.id}/tabs`, {
-            method: "POST",
-            body: JSON.stringify({ title: tab.title || "Web Tab", payload }),
-          });
-        } else {
-          return;
-        }
+        const createdTab = await api(`/api/v1/navigation-contexts/${nav.id}/tabs`, {
+          method: "POST",
+          body: JSON.stringify({ title: tab.title || "Web Tab", payload }),
+        });
         appState = await api("/api/v1/state");
-        const nav = getCurrentNav();
-        const resolvedWsId = ambientOn ? wsObj?.id : active?.workspace_id;
-        renderTabs(nav, resolvedWsId);
+        const refreshedNav = getActiveNavContext();
+        renderTabs(refreshedNav, refreshedNav?.workspace_id);
         renderWebTabViewer(createdTab);
       } catch (e) {
         flashSendPathBtn(`⚠️ ${e.message || "Failed to switch context"}`);
@@ -4459,18 +4540,11 @@
     async function focusTabInCurrentContext(tabId, wsId, filePathOrTab) {
       const tabObj = (filePathOrTab && typeof filePathOrTab === "object") ? filePathOrTab : null;
       const filePath = tabObj ? tabObj.payload?.path : filePathOrTab;
-      if (isAmbientActive()) {
-        const amb = getAmbientContextForActiveWorkspace();
-        if (amb) amb.active_tab = tabId;
-        renderTabs(getCurrentNav(), wsId);
-        await api(`/api/v1/ambient/tabs/${tabId}/focus`, { method: "POST" });
-      } else {
-        const active = getActiveSession();
-        if (active && active.navigation) {
-          active.navigation.active_tab = tabId;
-          renderTabs(active.navigation, active.workspace_id);
-          await api(`/api/v1/sessions/${active.id}/tabs/${tabId}/focus`, { method: "POST" });
-        }
+      const nav = getActiveNavContext();
+      if (nav) {
+        nav.active_tab = tabId;
+        renderTabs(nav, wsId || nav.workspace_id);
+        await api(`/api/v1/navigation-contexts/${nav.id}/tabs/${tabId}/focus`, { method: "POST" });
       }
       if (tabObj && tabObj.payload && tabObj.payload.kind === "web") {
         renderWebTabViewer(tabObj);
@@ -6449,22 +6523,17 @@
       if (!tabs.length) return;
       const idx = Math.max(0, tabs.findIndex((t) => t.id === nav.active_tab));
       const rect = ev.currentTarget.getBoundingClientRect();
-      const active = getActiveSession();
-      const wsId = isAmbientActive() ? getActiveWorkspace()?.id : active?.workspace_id;
+      const wsId = nav.workspace_id || getActiveWorkspace()?.id;
       openTabContextMenu(rect.right - 220, rect.bottom + 4, tabs[idx], idx, tabs, wsId);
     }
 
     async function closeTabsBulk(tabIds) {
       if (!tabIds || !tabIds.length) return;
-      const ambient = isAmbientActive();
-      const active = getActiveSession();
+      const nav = getActiveNavContext();
+      if (!nav) return;
       try {
         for (const id of tabIds) {
-          if (ambient) {
-            await api(`/api/v1/ambient/tabs/${id}`, { method: "DELETE" }).catch(() => {});
-          } else if (active) {
-            await api(`/api/v1/sessions/${active.id}/tabs/${id}`, { method: "DELETE" }).catch(() => {});
-          }
+          await api(`/api/v1/navigation-contexts/${nav.id}/tabs/${id}`, { method: "DELETE" }).catch(() => {});
         }
       } finally {
         await refreshState();
@@ -6572,8 +6641,7 @@
         return;
       }
       if (moreBtn) moreBtn.style.display = nav.tabs.length > 0 ? "inline-flex" : "none";
-      const active = getActiveSession();
-      const resolvedWsId = isAmbientActive() ? wsId : active?.workspace_id;
+      const resolvedWsId = nav.workspace_id || wsId || getActiveWorkspace()?.id;
       nav.tabs.forEach((t, idx) => {
         const el = document.createElement("div");
         el.className = "tab" + (t.id === nav.active_tab ? " active" : "");
@@ -6623,8 +6691,8 @@
           const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
           pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${labelPart}`;
           pill.onclick = async () => {
-            navMode = "session";
             setClientSession(s.id);
+            saveNavCtxId(s.workspace_id, s.navigation_context_id);
             await refreshState();
             setMobilePane("terminal");
           };
@@ -7089,7 +7157,7 @@
                 </span>`;
               row.onclick = async () => {
                 setClientSession(s.id);
-                navMode = "session";
+                saveNavCtxId(s.workspace_id, s.navigation_context_id);
                 closeMobileSheet();
                 setMobilePane("terminal");
                 await refreshState();
@@ -7111,11 +7179,8 @@
             chip.className = "mob-chip" + (w.id === selectedWorkspaceId ? " active" : "");
             chip.textContent = `📁 ${w.name}`;
             chip.onclick = async () => {
-              setSelectedWorkspace(w.id);
-              dirCache.clear();
-              expandedDirs.clear();
               closeMobileSheet();
-              await refreshState();
+              await selectWorkspace(w.id);
             };
             chips.appendChild(chip);
           }
@@ -7131,38 +7196,27 @@
     }
 
     function openMobileTabsSheet() {
-      const nav = getCurrentNav();
+      const nav = getActiveNavContext();
       const tabs = (nav && nav.tabs) || [];
+      const wsObj = getActiveWorkspace();
+      const wsCtxs = wsObj ? getWorkspaceNavContexts(wsObj.id) : [];
       openMobileSheet(
-        `Open Files (${tabs.length})`,
+        `Open Tabs (${tabs.length})`,
         `<button type="button" class="xs-btn" onclick="closeMobileSheet();setMobilePane('files')">+ Browse</button>`,
         (body) => {
           const modeRow = document.createElement("div");
           modeRow.className = "mob-chip-row";
-          const sessChip = document.createElement("button");
-          sessChip.type = "button";
-          sessChip.className = "mob-chip" + (!isAmbientActive() ? " active" : "");
-          sessChip.textContent = "🔗 Session Context";
-          sessChip.onclick = async () => {
-            if (isAmbientActive() && getActiveSession()) {
-              navMode = "session";
-              await refreshState();
+          for (const ctx of wsCtxs) {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "mob-chip" + (nav && nav.id === ctx.id ? " active" : "");
+            chip.textContent = `🗂 ${ctx.name}`;
+            chip.onclick = async () => {
+              await selectNavContext(ctx.id);
               openMobileTabsSheet();
-            }
-          };
-          const ambChip = document.createElement("button");
-          ambChip.type = "button";
-          ambChip.className = "mob-chip" + (isAmbientActive() ? " active" : "");
-          ambChip.textContent = "🌐 Ambient Context";
-          ambChip.onclick = async () => {
-            if (!isAmbientActive()) {
-              navMode = "ambient";
-              await refreshState();
-              openMobileTabsSheet();
-            }
-          };
-          modeRow.appendChild(sessChip);
-          modeRow.appendChild(ambChip);
+            };
+            modeRow.appendChild(chip);
+          }
           const newWebChip = document.createElement("button");
           newWebChip.type = "button";
           newWebChip.className = "xs-btn";
@@ -7178,7 +7232,6 @@
             body.appendChild(empty);
             return;
           }
-          const wsObj = getActiveWorkspace();
           for (const t of tabs) {
             const isAct = nav && t.id === nav.active_tab;
             const isWeb = Boolean(t.payload && t.payload.kind === "web");
@@ -7194,12 +7247,7 @@
               <button type="button" class="icon-btn" data-close-tab="1" title="Close">✕</button>`;
             row.onclick = async (ev) => {
               if (ev.target.closest("[data-close-tab]")) {
-                if (isAmbientActive()) {
-                  await api(`/api/v1/ambient/tabs/${t.id}`, { method: "DELETE" });
-                } else {
-                  const active = getActiveSession();
-                  if (active) await api(`/api/v1/sessions/${active.id}/tabs/${t.id}`, { method: "DELETE" });
-                }
+                if (nav) await api(`/api/v1/navigation-contexts/${nav.id}/tabs/${t.id}`, { method: "DELETE" });
                 await refreshState();
                 openMobileTabsSheet();
                 return;
@@ -7417,6 +7465,22 @@
       syncWsNameFromPath();
     }
 
+    function renderWsDefaultBctxOptions() {
+      const sel = document.getElementById("ws-default-bctx");
+      if (!sel) return;
+      sel.innerHTML = "";
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "";
+      noneOpt.textContent = "Auto (Personal / first profile)";
+      sel.appendChild(noneOpt);
+      for (const bc of (appState.browsing_contexts || [])) {
+        const opt = document.createElement("option");
+        opt.value = bc.id;
+        opt.textContent = `${bc.name} (${bc.id})`;
+        sel.appendChild(opt);
+      }
+    }
+
     function openWorkspaceModal() {
       wsModalTargetId = null;
       pendingWsRoots = [];
@@ -7426,6 +7490,9 @@
       document.getElementById("btn-submit-ws").textContent = "Add Workspace";
       document.getElementById("btn-ws-add-root").style.display = "inline-block";
       document.getElementById("ws-name-field").style.display = "flex";
+      const bctxField = document.getElementById("ws-default-bctx-field");
+      if (bctxField) bctxField.style.display = "flex";
+      renderWsDefaultBctxOptions();
       document.getElementById("ws-name").value = "";
       document.getElementById("ws-path").value = "";
       renderPendingWsRoots();
@@ -7446,6 +7513,8 @@
       document.getElementById("btn-submit-ws").textContent = "Add Folder";
       document.getElementById("btn-ws-add-root").style.display = "none";
       document.getElementById("ws-name-field").style.display = "none";
+      const bctxField = document.getElementById("ws-default-bctx-field");
+      if (bctxField) bctxField.style.display = "none";
       document.getElementById("ws-path").value = "";
       renderPendingWsRoots();
       const box = document.getElementById("ws-dir-browser");
@@ -7508,11 +7577,12 @@
       } catch (_) {}
     }
 
-    function openSessionWizard(preferredWsId = null) {
+    function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
       if (appState.workspaces.length === 0) {
         openWorkspaceModal();
         return;
       }
+      pendingWizardCtxId = preferredCtxId || null;
       const sel = document.getElementById("sess-ws");
       sel.innerHTML = "";
       const targetWsId = preferredWsId || getActiveWorkspace()?.id;
@@ -7524,6 +7594,7 @@
         sel.appendChild(opt);
       }
       syncWizardNavContexts();
+      pendingWizardCtxId = null;
 
       document.getElementById("sess-args").value = "";
       document.getElementById("sess-label").value = "";
@@ -7551,22 +7622,50 @@
       if (w) document.getElementById("sess-workdir").value = w.root_path;
     }
 
+    function syncWizardCloneRow() {
+      const navSel = document.getElementById("sess-nav-ctx");
+      const cloneRow = document.getElementById("sess-clone-nav-row");
+      if (cloneRow && navSel) {
+        cloneRow.style.display = navSel.value === "" ? "flex" : "none";
+      }
+    }
+
     function syncWizardNavContexts() {
       const wsId = document.getElementById("sess-ws").value;
       const navSel = document.getElementById("sess-nav-ctx");
+      const cloneSel = document.getElementById("sess-clone-nav-ctx");
       navSel.innerHTML = "";
       const freshOpt = document.createElement("option");
       freshOpt.value = "";
-      freshOpt.textContent = "✨ New Context (named after session)";
+      freshOpt.textContent = "✨ + Create new context (named after session)";
       navSel.appendChild(freshOpt);
-      for (const ctx of (appState.navigation_contexts || []).filter((c) => !wsId || c.workspace_id === wsId)) {
+
+      if (cloneSel) {
+        cloneSel.innerHTML = "";
+        const emptyOpt = document.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "Start empty";
+        cloneSel.appendChild(emptyOpt);
+      }
+
+      const wsContexts = (appState.navigation_contexts || []).filter((c) => !wsId || c.workspace_id === wsId);
+      for (const ctx of wsContexts) {
         const opt = document.createElement("option");
         opt.value = ctx.id;
         const linkedCount = countSessionsForContext(ctx.id);
-        const statusTag = linkedCount > 0 ? `${linkedCount} active` : "idle";
-        opt.textContent = `🔗 ${ctx.name} (${(ctx.tabs || []).length} tabs, ${statusTag})`;
+        const statusTag = linkedCount > 0 ? `${linkedCount} active` : "standalone";
+        opt.textContent = `🗂 ${ctx.name} (${(ctx.tabs || []).length} tabs, ${statusTag})`;
+        if (pendingWizardCtxId && ctx.id === pendingWizardCtxId) opt.selected = true;
         navSel.appendChild(opt);
+
+        if (cloneSel) {
+          const cOpt = document.createElement("option");
+          cOpt.value = ctx.id;
+          cOpt.textContent = `Clone from: ${ctx.name} (${(ctx.tabs || []).length} tabs)`;
+          cloneSel.appendChild(cOpt);
+        }
       }
+      syncWizardCloneRow();
     }
 
     async function toggleDirBrowser() {
@@ -8102,9 +8201,10 @@
       const root_path = allRoots[0];
       const extra_roots = allRoots.slice(1);
       const name = document.getElementById("ws-name").value.trim() || folderBasename(root_path);
+      const default_browsing_context_id = document.getElementById("ws-default-bctx")?.value || null;
       await api("/api/v1/workspaces", {
         method: "POST",
-        body: JSON.stringify({ name, root_path, extra_roots }),
+        body: JSON.stringify({ name, root_path, extra_roots, default_browsing_context_id }),
       });
       closeModals();
       await refreshState();
@@ -8120,6 +8220,9 @@
       const env = collectEnvRows("env-rows");
       const mouse_mode = document.getElementById("chk-sess-mouse").checked;
       const navigation_context_id = document.getElementById("sess-nav-ctx").value || null;
+      const clone_from_context_id = !navigation_context_id
+        ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
+        : null;
 
       if (document.getElementById("chk-save-profile").checked) {
         const pname = document.getElementById("save-profile-name").value.trim() || name;
@@ -8128,10 +8231,9 @@
           body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode }),
         });
       }
-      navMode = "session";
       const created = await api("/api/v1/sessions", {
         method: "POST",
-        body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, navigation_context_id }),
+        body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, navigation_context_id, clone_from_context_id }),
       });
       if (created && created.session_id) {
         setClientSession(created.session_id);

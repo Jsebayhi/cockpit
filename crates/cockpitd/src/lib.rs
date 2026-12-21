@@ -35,7 +35,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/events", get(api::get_events_sse))
         .route("/api/v1/fs/browse", get(api::browse_host_dirs))
         .route("/api/v1/workspaces", post(api::create_workspace))
-        .route("/api/v1/workspaces/{id}", delete(api::delete_workspace))
+        .route(
+            "/api/v1/workspaces/{id}",
+            axum::routing::patch(api::update_workspace).delete(api::delete_workspace),
+        )
         .route(
             "/api/v1/workspaces/{id}/roots",
             post(api::add_workspace_root).delete(api::remove_workspace_root),
@@ -97,19 +100,6 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             patch(api::rename_session).delete(api::delete_session),
         )
         .route(
-            "/api/v1/sessions/{id}/navigation",
-            patch(api::update_navigation),
-        )
-        .route("/api/v1/sessions/{id}/tabs", post(api::open_tab))
-        .route(
-            "/api/v1/sessions/{id}/tabs/{tab_id}",
-            delete(api::close_tab),
-        )
-        .route(
-            "/api/v1/sessions/{id}/tabs/{tab_id}/focus",
-            post(api::focus_tab),
-        )
-        .route(
             "/api/v1/navigation-contexts",
             post(api::create_navigation_context),
         )
@@ -144,16 +134,6 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/navigation-contexts/{id}/tabs/{tab_id}/focus",
             post(api::focus_context_tab),
-        )
-        .route("/api/v1/ambient", patch(api::update_ambient_navigation))
-        .route("/api/v1/ambient/tabs", post(api::open_ambient_tab))
-        .route(
-            "/api/v1/ambient/tabs/{tab_id}",
-            delete(api::close_ambient_tab),
-        )
-        .route(
-            "/api/v1/ambient/tabs/{tab_id}/focus",
-            post(api::focus_ambient_tab),
         )
         .route("/api/v1/sessions/{id}/input", post(api::send_session_input))
         .route(

@@ -612,7 +612,6 @@ pub struct SessionStatusView {
     #[serde(flatten)]
     pub metadata: SessionMetadata,
     pub alive: bool,
-    pub navigation_context_id: Option<NavigationContextId>,
     pub navigation: Option<NavigationContext>,
 }
 
@@ -628,8 +627,6 @@ pub struct StateSnapshotResponse {
     pub active_session: Option<SessionId>,
     pub profiles: Vec<SessionProfile>,
     pub navigation_contexts: Vec<NavigationContext>,
-    pub ambient_context: Option<NavigationContext>,
-    pub ambient_contexts: HashMap<WorkspaceId, NavigationContext>,
     pub browsing_contexts: Vec<BrowsingContext>,
 }
 
@@ -689,9 +686,7 @@ pub async fn get_state(
 
     let workspaces = guard.workspaces().to_vec();
     let profiles = guard.profiles().to_vec();
-    let navigation_contexts = guard.saved_contexts().to_vec();
-    let ambient_context = guard.ambient_context().cloned();
-    let ambient_contexts = guard.ambient_contexts().clone();
+    let navigation_contexts = guard.navigation_contexts().to_vec();
     let browsing_contexts = guard.browsing_contexts().to_vec();
     let active_session = guard.registry().active_session();
     let sessions = guard
@@ -700,8 +695,9 @@ pub async fn get_state(
         .map(|meta| SessionStatusView {
             metadata: meta.clone(),
             alive: live_names.contains(&meta.tmux_target),
-            navigation_context_id: guard.session_context_id(meta.id),
-            navigation: guard.effective_session_context(meta.id).cloned(),
+            navigation: guard
+                .navigation_context(meta.navigation_context_id)
+                .cloned(),
         })
         .collect();
 
@@ -718,8 +714,6 @@ pub async fn get_state(
         active_session,
         profiles,
         navigation_contexts,
-        ambient_context,
-        ambient_contexts,
         browsing_contexts,
     }))
 }
@@ -821,6 +815,8 @@ pub struct CreateWorkspaceRequest {
     pub root_path: String,
     #[serde(default)]
     pub extra_roots: Vec<String>,
+    #[serde(default)]
+    pub default_browsing_context_id: Option<String>,
 }
 
 pub async fn create_workspace(
@@ -855,18 +851,82 @@ pub async fn create_workspace(
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     }
 
+    if let Some(raw_bc) = req
+        .default_browsing_context_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let bc_id = BrowsingContextId::new(raw_bc)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        ws.set_default_browsing_context_id(Some(bc_id));
+    }
+
     let mut guard = app
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .add_workspace(ws.clone())
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.to_string()))?;
+    guard.add_workspace(ws.clone()).map_err(|e| match e {
+        cockpit_core::DomainError::BrowsingContextNotFound { .. } => {
+            ApiError::new(StatusCode::BAD_REQUEST, e.to_string())
+        }
+        _ => ApiError::new(StatusCode::CONFLICT, e.to_string()),
+    })?;
     app.store
         .save(&guard)
         .map_err(|e| ApiError::internal(e.to_string()))?;
 
     Ok((StatusCode::CREATED, Json(ws)))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateWorkspaceRequest {
+    pub default_browsing_context_id: Option<String>,
+}
+
+pub async fn update_workspace(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<UpdateWorkspaceRequest>,
+) -> Result<Json<Workspace>, ApiError> {
+    let _ = &headers;
+
+    let ws_id = WorkspaceId(raw_id);
+    let bctx_id = match req
+        .default_browsing_context_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            BrowsingContextId::new(raw)
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?,
+        ),
+        None => None,
+    };
+
+    let mut guard = app
+        .state
+        .lock()
+        .map_err(|_| ApiError::internal("state lock poisoned"))?;
+    guard
+        .set_workspace_default_browsing_context(ws_id, bctx_id)
+        .map_err(|e| match e {
+            cockpit_core::DomainError::WorkspaceNotFound { .. } => {
+                ApiError::new(StatusCode::NOT_FOUND, e.to_string())
+            }
+            _ => ApiError::new(StatusCode::BAD_REQUEST, e.to_string()),
+        })?;
+    let updated = guard
+        .find_workspace(ws_id)
+        .cloned()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+    app.store
+        .save(&guard)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+
+    Ok(Json(updated))
 }
 
 #[derive(Deserialize)]
@@ -986,17 +1046,9 @@ pub async fn delete_workspace(
                 }
             }
         };
-        if let Some(amb) = guard.ambient_context_for(ws_id) {
-            collect_tabs(amb, &mut web_tabs);
-        }
-        for ctx in guard.saved_contexts() {
+        for ctx in guard.navigation_contexts() {
             if ctx.workspace_id() == ws_id {
                 collect_tabs(ctx, &mut web_tabs);
-            }
-        }
-        for sid in &session_ids {
-            if let Some(nav) = guard.effective_session_context(*sid) {
-                collect_tabs(nav, &mut web_tabs);
             }
         }
         guard
@@ -1035,6 +1087,7 @@ pub struct CreateSessionRequest {
     pub mouse_mode: Option<bool>,
     pub navigation_context_id: Option<Uuid>,
     pub navigation_context_name: Option<String>,
+    pub clone_from_context_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -1059,6 +1112,7 @@ pub async fn create_session(
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
+    let clone_from_ctx_id = req.clone_from_context_id.map(NavigationContextId);
     let workspace_root = {
         let guard = app
             .state
@@ -1067,8 +1121,8 @@ pub async fn create_session(
         let ws = guard
             .find_workspace(workspace_id)
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
-        if let Some(ctx_id) = requested_ctx_id {
-            let Some(ctx) = guard.navigation_context(ctx_id) else {
+        for check_ctx_id in [requested_ctx_id, clone_from_ctx_id].into_iter().flatten() {
+            let Some(ctx) = guard.navigation_context(check_ctx_id) else {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "navigation context not found",
@@ -1140,12 +1194,6 @@ pub async fn create_session(
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
         let mut staged = guard.clone();
         let session_name = req.name.clone();
-        staged
-            .register_session(session_id, workspace_id, req.name, display_cmd)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
-        staged
-            .set_session_options(session_id, req.label, mouse_mode)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
         let ctx_id = match requested_ctx_id {
             Some(existing_id) => existing_id,
             None => {
@@ -1155,14 +1203,23 @@ pub async fn create_session(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| session_name.trim());
-                staged
-                    .create_navigation_context(ctx_name, workspace_id)
-                    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+                if let Some(src_id) = clone_from_ctx_id {
+                    staged
+                        .clone_navigation_context(src_id, ctx_name, workspace_id)
+                        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+                } else {
+                    staged
+                        .create_navigation_context(ctx_name, workspace_id)
+                        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?
+                }
             }
         };
         staged
-            .link_session_to_context(session_id, ctx_id)
+            .register_session_in_context(session_id, workspace_id, ctx_id, req.name, display_cmd)
             .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        staged
+            .set_session_options(session_id, req.label, mouse_mode)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
         app.store
             .save(&staged)
             .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1206,14 +1263,10 @@ pub async fn switch_session(
         .state
         .lock()
         .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let _ = guard
-        .registry_mut()
-        .switch_session(session_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
     let ctx = guard
-        .effective_session_context(session_id)
-        .cloned()
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "session context not found"))?;
+        .switch_session(session_id)
+        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
+        .clone();
     app.store
         .save(&guard)
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1367,9 +1420,12 @@ pub async fn delete_browsing_context(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        guard
-            .remove_browsing_context(&id)
-            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        guard.remove_browsing_context(&id).map_err(|e| match e {
+            cockpit_core::DomainError::CannotDeleteLastBrowsingContext => {
+                ApiError::new(StatusCode::CONFLICT, e.to_string())
+            }
+            _ => ApiError::new(StatusCode::NOT_FOUND, e.to_string()),
+        })?;
         app.store
             .save(&guard)
             .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1473,25 +1529,10 @@ fn tab_exists_for_browsing_context(
                 TabKind::Web { browsing_context_id, .. } if browsing_context_id == bctx_id
             )
     };
-    if state
-        .ambient_contexts()
-        .values()
-        .any(|amb| amb.tabs().iter().any(matches_tab))
-    {
-        return true;
-    }
-    if state
-        .saved_contexts()
+    state
+        .navigation_contexts()
         .iter()
         .any(|ctx| ctx.tabs().iter().any(matches_tab))
-    {
-        return true;
-    }
-    state.sessions().iter().any(|sess| {
-        state
-            .effective_session_context(sess.id)
-            .is_some_and(|ctx| ctx.tabs().iter().any(matches_tab))
-    })
 }
 
 /// Live CDP WebSocket stream for a `TabKind::Web` tab (`Page.startScreencast` + `Input.dispatch*`).
@@ -1551,128 +1592,6 @@ pub async fn web_tab_ws(
 pub struct OpenTabRequest {
     pub title: String,
     pub payload: TabKind,
-}
-
-pub async fn open_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath(raw_id): AxumPath<Uuid>,
-    Json(req): Json<OpenTabRequest>,
-) -> Result<(StatusCode, Json<Tab>), ApiError> {
-    let _ = &headers;
-
-    let session_id = SessionId(raw_id);
-    let tab = Tab {
-        id: TabId::new(),
-        title: req.title,
-        payload: req.payload,
-    };
-
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .effective_session_context_mut(session_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .open_tab(tab.clone())
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-
-    Ok((StatusCode::CREATED, Json(tab)))
-}
-
-pub async fn close_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath((raw_session_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let session_id = SessionId(raw_session_id);
-    let tab_id = TabId(raw_tab_id);
-
-    let closed_web_bctx = {
-        let mut guard = app
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        let nav = guard
-            .effective_session_context_mut(session_id)
-            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-        let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
-            TabKind::Web {
-                browsing_context_id,
-                ..
-            } if t.id == tab_id => Some(browsing_context_id.clone()),
-            _ => None,
-        });
-        nav.close_tab(tab_id)
-            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-        app.store
-            .save(&guard)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        web_bctx
-    };
-    if let Some(bctx_id) = closed_web_bctx {
-        app.browser.close_tab(&bctx_id, tab_id).await;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn focus_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath((raw_session_id, raw_tab_id)): AxumPath<(Uuid, Uuid)>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let session_id = SessionId(raw_session_id);
-    let tab_id = TabId(raw_tab_id);
-
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .effective_session_context_mut(session_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .focus_tab(tab_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-pub struct UpdateNavigationRequest {
-    pub expanded_dirs: Vec<String>,
-}
-
-pub async fn update_navigation(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath(raw_session_id): AxumPath<Uuid>,
-    Json(req): Json<UpdateNavigationRequest>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let session_id = SessionId(raw_session_id);
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .effective_session_context_mut(session_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .set_expanded_dirs(req.expanded_dirs);
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1756,16 +1675,43 @@ pub async fn delete_navigation_context(
     let _ = &headers;
 
     let ctx_id = NavigationContextId(raw_id);
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    guard
-        .delete_navigation_context(ctx_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let web_tabs_to_close: Vec<(BrowsingContextId, TabId)> = {
+        let mut guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let web_tabs = guard
+            .navigation_context(ctx_id)
+            .map(|ctx| {
+                ctx.tabs()
+                    .iter()
+                    .filter_map(|t| match &t.payload {
+                        TabKind::Web {
+                            browsing_context_id,
+                            ..
+                        } => Some((browsing_context_id.clone(), t.id)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        guard
+            .delete_navigation_context(ctx_id)
+            .map_err(|e| match e {
+                cockpit_core::DomainError::NavigationContextInUse { .. }
+                | cockpit_core::DomainError::CannotDeleteLastNavigationContext { .. } => {
+                    ApiError::new(StatusCode::CONFLICT, e.to_string())
+                }
+                _ => ApiError::new(StatusCode::NOT_FOUND, e.to_string()),
+            })?;
+        app.store
+            .save(&guard)
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        web_tabs
+    };
+    for (bctx_id, tab_id) in web_tabs_to_close {
+        app.browser.close_tab(&bctx_id, tab_id).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1881,7 +1827,12 @@ pub async fn link_session_navigation_context(
         .map_err(|_| ApiError::internal("state lock poisoned"))?;
     guard
         .link_session_to_context(session_id, ctx_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
+        .map_err(|e| match e {
+            cockpit_core::DomainError::CrossWorkspaceContextLink { .. } => {
+                ApiError::new(StatusCode::BAD_REQUEST, e.to_string())
+            }
+            _ => ApiError::new(StatusCode::NOT_FOUND, e.to_string()),
+        })?;
     let ctx = guard
         .navigation_context(ctx_id)
         .cloned()
@@ -1890,137 +1841,6 @@ pub async fn link_session_navigation_context(
         .save(&guard)
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Json(ctx))
-}
-
-#[derive(Deserialize)]
-pub struct OpenAmbientTabRequest {
-    pub workspace_id: Option<Uuid>,
-    pub title: String,
-    pub payload: TabKind,
-}
-
-pub async fn open_ambient_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    Json(req): Json<OpenAmbientTabRequest>,
-) -> Result<(StatusCode, Json<Tab>), ApiError> {
-    let _ = &headers;
-
-    let tab = Tab {
-        id: TabId::new(),
-        title: req.title,
-        payload: req.payload,
-    };
-
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let ws_id = req
-        .workspace_id
-        .map(WorkspaceId)
-        .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
-    guard
-        .ensure_ambient_context(ws_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .open_tab(tab.clone())
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok((StatusCode::CREATED, Json(tab)))
-}
-
-pub async fn close_ambient_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath(raw_tab_id): AxumPath<Uuid>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let tab_id = TabId(raw_tab_id);
-    let closed_web_bctx = {
-        let mut guard = app
-            .state
-            .lock()
-            .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        let nav = guard
-            .find_ambient_context_for_tab_mut(tab_id)
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ambient tab not found"))?;
-        let web_bctx = nav.tabs().iter().find_map(|t| match &t.payload {
-            TabKind::Web {
-                browsing_context_id,
-                ..
-            } if t.id == tab_id => Some(browsing_context_id.clone()),
-            _ => None,
-        });
-        nav.close_tab(tab_id)
-            .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-        app.store
-            .save(&guard)
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        web_bctx
-    };
-    if let Some(bctx_id) = closed_web_bctx {
-        app.browser.close_tab(&bctx_id, tab_id).await;
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn focus_ambient_tab(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    AxumPath(raw_tab_id): AxumPath<Uuid>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let tab_id = TabId(raw_tab_id);
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let nav = guard
-        .find_ambient_context_for_tab_mut(tab_id)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "ambient tab not found"))?;
-    nav.focus_tab(tab_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?;
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-pub struct UpdateAmbientRequest {
-    pub workspace_id: Option<Uuid>,
-    pub expanded_dirs: Vec<String>,
-}
-
-pub async fn update_ambient_navigation(
-    headers: HeaderMap,
-    State(app): State<Arc<AppState>>,
-    Json(req): Json<UpdateAmbientRequest>,
-) -> Result<StatusCode, ApiError> {
-    let _ = &headers;
-
-    let mut guard = app
-        .state
-        .lock()
-        .map_err(|_| ApiError::internal("state lock poisoned"))?;
-    let ws_id = req
-        .workspace_id
-        .map(WorkspaceId)
-        .or_else(|| guard.workspaces().first().map(Workspace::id))
-        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no workspace registered"))?;
-    guard
-        .ensure_ambient_context(ws_id)
-        .map_err(|e| ApiError::new(StatusCode::NOT_FOUND, e.to_string()))?
-        .set_expanded_dirs(req.expanded_dirs);
-    app.store
-        .save(&guard)
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

@@ -70,16 +70,13 @@ fn atomic_state_store_roundtrips_and_rejects_corrupt_json() -> Result<(), Box<dy
     let session_id = SessionId::new();
     let nav_id = state.register_session(session_id, ws_id, "agy-main", "agy")?;
     let file_tab = TabId::new();
-    state
-        .registry_mut()
-        .context_mut(session_id)?
-        .open_tab(Tab {
-            id: file_tab,
-            title: "README.md".to_owned(),
-            payload: TabKind::Markdown {
-                path: "README.md".to_owned(),
-            },
-        })?;
+    state.navigation_context_mut(nav_id)?.open_tab(Tab {
+        id: file_tab,
+        title: "README.md".to_owned(),
+        payload: TabKind::Markdown {
+            path: "README.md".to_owned(),
+        },
+    })?;
 
     store.save(&state)?;
 
@@ -87,8 +84,7 @@ fn atomic_state_store_roundtrips_and_rejects_corrupt_json() -> Result<(), Box<dy
     let reloaded = AtomicStateStore::new(state_path.clone()).load()?;
     assert_eq!(reloaded, state);
     let ctx = reloaded
-        .registry()
-        .context(session_id)
+        .session_context(session_id)
         .ok_or("reloaded session context missing")?;
     assert_eq!(ctx.id(), nav_id);
     assert_eq!(ctx.active_tab(), Some(file_tab));
@@ -98,7 +94,8 @@ fn atomic_state_store_roundtrips_and_rejects_corrupt_json() -> Result<(), Box<dy
     assert!(store.load().is_err());
 
     // Unsupported schema version must be rejected on deserialize.
-    let bad_version = r#"{"version":99,"workspaces":[],"sessions":[],"registry":{"contexts":{},"active_session":null}}"#;
+    let bad_version =
+        r#"{"version":99,"workspaces":[],"sessions":[],"registry":{"active_session":null}}"#;
     fs::write(&state_path, bad_version)?;
     assert!(store.load().is_err());
     Ok(())
@@ -127,17 +124,14 @@ fn private_tmux_session_and_open_files_survive_daemon_restart(
         let ws_id = ws.id();
         let mut state = CockpitState::new();
         state.add_workspace(ws)?;
-        state.register_session(session_id, ws_id, "agy-bootstrap", "sleep 30")?;
-        state
-            .registry_mut()
-            .context_mut(session_id)?
-            .open_tab(Tab {
-                id: file_tab,
-                title: "Cargo.toml".to_owned(),
-                payload: TabKind::File {
-                    path: "Cargo.toml".to_owned(),
-                },
-            })?;
+        let nav_id = state.register_session(session_id, ws_id, "agy-bootstrap", "sleep 30")?;
+        state.navigation_context_mut(nav_id)?.open_tab(Tab {
+            id: file_tab,
+            title: "Cargo.toml".to_owned(),
+            payload: TabKind::File {
+                path: "Cargo.toml".to_owned(),
+            },
+        })?;
 
         runtime.launch_session(SessionLaunchConfig {
             session_id,
@@ -165,8 +159,7 @@ fn private_tmux_session_and_open_files_survive_daemon_restart(
 
         let reloaded = store.load()?;
         let ctx = reloaded
-            .registry()
-            .context(session_id)
+            .session_context(session_id)
             .ok_or("session navigation context lost across restart")?;
         assert_eq!(ctx.active_tab(), Some(file_tab));
 

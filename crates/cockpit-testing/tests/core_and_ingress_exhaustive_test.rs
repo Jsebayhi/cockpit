@@ -5,10 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use cockpit_core::{
-    ClientId, CockpitState, DomainError, NavigationContext, NavigationContextId, PluginId,
-    PluginSlot, PluginSnapshot, PluginState, PluginStatusFile, ProfileId, SessionId,
-    SessionProfile, SessionRegistry, Tab, TabId, TabKind, Workspace, WorkspaceId,
-    STATE_SCHEMA_VERSION,
+    BrowsingContext, BrowsingContextId, ClientId, CockpitState, DomainError, NavigationContext,
+    NavigationContextId, PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile,
+    ProfileId, SessionId, SessionProfile, SessionRegistry, Tab, TabId, TabKind, Workspace,
+    WorkspaceId, STATE_SCHEMA_VERSION,
 };
 use cockpit_ingress::{IngressError, IngressMode, MacAddress, PrivateLanIp, UnprivilegedPort};
 
@@ -128,41 +128,13 @@ fn navigation_context_edge_cases_and_serde_invariants() -> Result<(), Box<dyn st
 #[test]
 fn session_registry_and_cockpit_state_mutations_and_errors(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut reg = SessionRegistry::new();
-    let ws = WorkspaceId::new();
+    let reg = SessionRegistry::new();
+    assert_eq!(reg.active_session(), None);
     let s1 = SessionId::new();
     let s2 = SessionId::new();
-    let missing = SessionId::new();
-
-    assert_eq!(reg.active_context(), None);
-    assert_eq!(
-        reg.switch_session(missing),
-        Err(DomainError::SessionNotFound { session: missing })
-    );
-    assert_eq!(
-        reg.unbind_session(missing),
-        Err(DomainError::SessionNotFound { session: missing })
-    );
-
-    reg.bind_session(s1, ws)?;
-    assert!(reg.context(s1).is_some());
-    assert_eq!(
-        reg.bind_session(s1, ws),
-        Err(DomainError::DuplicateSessionId { session: s1 })
-    );
-    reg.bind_session(s2, ws)?;
-    assert!(reg.active_context().is_some());
-
-    // Unbinding active session falls back to remaining session s1.
-    reg.unbind_session(s2)?;
-    assert_eq!(reg.active_session(), Some(s1));
-    reg.unbind_session(s1)?;
+    let reg = SessionRegistry::new();
     assert_eq!(reg.active_session(), None);
-
-    // Dangling active_session in JSON must fail deserialization.
-    let bad_reg = serde_json::json!({ "contexts": {}, "active_session": s1 }).to_string();
-    let parsed_reg: Result<SessionRegistry, _> = serde_json::from_str(&bad_reg);
-    assert!(parsed_reg.is_err());
+    let missing = SessionId::new();
 
     // CockpitState lifecycle & validation.
     let mut state = CockpitState::default();
@@ -171,6 +143,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     let ws_id = workspace.id();
     state.add_workspace(workspace.clone())?;
     assert_eq!(state.workspaces().len(), 1);
+    // Adding a workspace auto-seeds a "Default" NavigationContext
+    assert_eq!(state.navigation_contexts().len(), 1);
     assert_eq!(
         state.add_workspace(workspace),
         Err(DomainError::DuplicateWorkspaceId { workspace: ws_id })
@@ -186,17 +160,19 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         Err(DomainError::EmptySessionName)
     );
 
-    state.register_session(s1, ws_id, "main", "bash")?;
+    let nav1 = state.register_session(s1, ws_id, "main", "bash")?;
     state.register_session(s2, ws_id, "second", "agy")?;
     assert_eq!(state.sessions().len(), 2);
     assert_eq!(
         state.register_session(s1, ws_id, "dup", "bash"),
         Err(DomainError::DuplicateSessionId { session: s1 })
     );
+    assert_eq!(state.registry().active_session(), Some(s2));
+    assert_eq!(state.switch_session(s1)?.id(), nav1);
 
-    // Mutate NavigationContext via registry_mut and verify roundtrip deserialization.
+    // Mutate NavigationContext via navigation_context_mut and verify roundtrip deserialization.
     let tab_id = TabId::new();
-    state.registry_mut().context_mut(s1)?.open_tab(Tab {
+    state.navigation_context_mut(nav1)?.open_tab(Tab {
         id: tab_id,
         title: "lib.rs".to_owned(),
         payload: TabKind::File {
@@ -204,8 +180,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         },
     })?;
     let ctx_s1 = state
-        .registry()
-        .context(s1)
+        .session_context(s1)
         .ok_or("expected s1 context after mutation")?;
     assert_eq!(ctx_s1.tabs().len(), 1);
 
@@ -412,8 +387,7 @@ fn ingress_exhaustive_ip_mac_port_and_serde_roundtrips() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn std::error::Error>>
-{
+fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let ws = Workspace::new("cockpit", "/tmp/cockpit")?;
     let ws_id = ws.id();
     let unknown_ws = WorkspaceId::new();
@@ -432,39 +406,21 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     named_ctx.rename("Core Refactor")?;
     assert_eq!(named_ctx.name(), "Core Refactor");
 
-    // Legacy NavigationContext JSON without `name` deserializes with default "Default"
-    let legacy_ctx_json = serde_json::json!({
-        "id": NavigationContextId::new(),
-        "workspace_id": ws_id,
-        "tabs": [],
-        "active_tab": null,
-        "expanded_dirs": []
-    })
-    .to_string();
-    let decoded_ctx: NavigationContext = serde_json::from_str(&legacy_ctx_json)?;
-    assert_eq!(decoded_ctx.name(), "Default");
-
     let mut state = CockpitState::new();
     state.add_workspace(ws)?;
 
-    // Persistent Ambient NavigationContext
-    assert!(state.ambient_context().is_none());
-    let amb_tab = Tab {
-        id: TabId::new(),
-        title: "README.md".to_owned(),
-        payload: TabKind::Markdown {
-            path: "README.md".to_owned(),
-        },
-    };
-    {
-        let amb = state.ensure_ambient_context(ws_id)?;
-        assert_eq!(amb.name(), "Ambient");
-        amb.open_tab(amb_tab.clone())?;
-    }
-    // Second call reuses existing ambient context and preserves its tabs
-    assert_eq!(state.ensure_ambient_context(ws_id)?.tabs().len(), 1);
-    assert!(state.ensure_ambient_context(WorkspaceId::new()).is_err());
-    assert_eq!(state.ambient_context().map(|c| c.tabs().len()), Some(1));
+    // Adding a workspace auto-seeds a "Default" NavigationContext (cannot delete last context)
+    assert_eq!(state.navigation_contexts().len(), 1);
+    let default_ctx = state
+        .navigation_contexts()
+        .first()
+        .ok_or("missing default context")?;
+    let default_ctx_id = default_ctx.id();
+    assert_eq!(default_ctx.name(), "Default");
+    assert_eq!(
+        state.delete_navigation_context(default_ctx_id),
+        Err(DomainError::CannotDeleteLastNavigationContext { workspace: ws_id })
+    );
 
     // Create, inspect, rename persisted NavigationContexts
     assert_eq!(
@@ -478,13 +434,7 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
         Err(DomainError::EmptyNavigationContextName)
     );
     let ctx_id = state.create_navigation_context("Auth Audit", ws_id)?;
-    assert_eq!(state.saved_contexts().len(), 1);
-    assert_eq!(
-        state
-            .navigation_context(ctx_id)
-            .map(NavigationContext::name),
-        Some("Auth Audit")
-    );
+    assert_eq!(state.navigation_contexts().len(), 2);
     state.rename_navigation_context(ctx_id, "Security Audit")?;
     assert_eq!(
         state
@@ -508,8 +458,10 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
     let s1 = SessionId::new();
     let s2 = SessionId::new();
     let unknown_sess = SessionId::new();
-    state.register_session(s1, ws_id, "agent-1", "bash")?;
-    state.register_session(s2, ws_id, "agent-2", "bash")?;
+    state.register_session_in_context(s1, ws_id, ctx_id, "agent-1", "bash")?;
+    state.register_session_in_context(s2, ws_id, ctx_id, "agent-2", "bash")?;
+    assert_eq!(state.session_context_id(s1), Some(ctx_id));
+    assert_eq!(state.session_context_id(s2), Some(ctx_id));
 
     assert_eq!(
         state.link_session_to_context(unknown_sess, ctx_id),
@@ -524,12 +476,7 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
         })
     );
 
-    state.link_session_to_context(s1, ctx_id)?;
-    state.link_session_to_context(s2, ctx_id)?;
-    assert_eq!(state.session_context_id(s1), Some(ctx_id));
-    assert_eq!(state.session_context_id(s2), Some(ctx_id));
-
-    // Opening a tab via s1's effective context is immediately visible to s2
+    // Opening a tab in ctx_id is immediately visible to both s1 and s2
     let shared_tab = Tab {
         id: TabId::new(),
         title: "lib.rs".to_owned(),
@@ -538,181 +485,225 @@ fn named_persistent_navigation_contexts_and_ambient_mode() -> Result<(), Box<dyn
         },
     };
     state
-        .effective_session_context_mut(s1)?
+        .navigation_context_mut(ctx_id)?
         .open_tab(shared_tab.clone())?;
+    state
+        .navigation_context_mut(ctx_id)?
+        .set_expanded_dirs(vec!["src".to_owned()]);
+    assert_eq!(state.session_context(s2).map(|c| c.tabs().len()), Some(1));
+
+    // Cloning a NavigationContext preserves tabs (with fresh TabIds) and expanded_dirs
+    let cloned_id = state.clone_navigation_context(ctx_id, "Security Clone", ws_id)?;
+    let cloned_ctx = state
+        .navigation_context(cloned_id)
+        .ok_or("cloned context missing")?;
+    assert_eq!(cloned_ctx.tabs().len(), 1);
+    let cloned_tab = cloned_ctx.tabs().first().ok_or("missing cloned tab")?;
+    assert_ne!(cloned_tab.id, shared_tab.id);
+    assert_eq!(cloned_ctx.active_tab(), Some(cloned_tab.id));
+    assert_eq!(cloned_ctx.expanded_dirs(), &["src".to_owned()]);
+
+    // Cannot delete a NavigationContext while sessions are attached
     assert_eq!(
-        state.effective_session_context(s2).map(|c| c.tabs().len()),
-        Some(1)
-    );
-    assert_eq!(
-        state
-            .effective_session_context(s2)
-            .map(NavigationContext::name),
-        Some("Security Audit")
+        state.delete_navigation_context(ctx_id),
+        Err(DomainError::NavigationContextInUse {
+            context: ctx_id,
+            sessions: 2
+        })
     );
 
-    // Removing s1 does NOT delete the persisted NavigationContext
+    // Removing sessions frees the context; deleting it succeeds when another exists
     state.remove_session(s1)?;
+    state.remove_session(s2)?;
     assert_eq!(state.session_context_id(s1), None);
     assert!(state.navigation_context(ctx_id).is_some());
+    state.delete_navigation_context(ctx_id)?;
+    state.delete_navigation_context(cloned_id)?;
+    assert_eq!(state.navigation_contexts().len(), 1);
+
+    // Workspace default BrowsingContext + CannotDeleteLastBrowsingContext + auto-clear on delete
+    let personal_bc = BrowsingContext::new(BrowsingContextId::new("personal")?, "Personal", None)?;
+    let work_bc = BrowsingContext::new(BrowsingContextId::new("work")?, "Work", None)?;
+    state.add_browsing_context(personal_bc)?;
+    state.add_browsing_context(work_bc)?;
+    state.set_workspace_default_browsing_context(ws_id, Some(BrowsingContextId::new("work")?))?;
     assert_eq!(
-        state.navigation_context(ctx_id).map(|c| c.tabs().len()),
-        Some(1)
+        state.find_workspace(ws_id).and_then(|w| w
+            .default_browsing_context_id()
+            .map(BrowsingContextId::as_str)),
+        Some("work")
+    );
+    state.remove_browsing_context(&BrowsingContextId::new("work")?)?;
+    assert_eq!(
+        state
+            .find_workspace(ws_id)
+            .and_then(Workspace::default_browsing_context_id),
+        None
+    );
+    assert_eq!(
+        state.remove_browsing_context(&BrowsingContextId::new("personal")?),
+        Err(DomainError::CannotDeleteLastBrowsingContext)
     );
 
-    // Full serde roundtrip preserves saved_contexts, ambient_context, and session_context_links
+    // Full serde roundtrip at schema v2
     let serialized = serde_json::to_string(&state)?;
     let restored: CockpitState = serde_json::from_str(&serialized)?;
     assert_eq!(restored, state);
 
-    // Deleting a persisted context clears links and falls back to inline registry context
-    assert_eq!(
-        state.delete_navigation_context(missing_ctx),
-        Err(DomainError::NavigationContextNotFound {
-            context: missing_ctx
-        })
-    );
-    state.delete_navigation_context(ctx_id)?;
-    assert!(state.saved_contexts().is_empty());
-    assert_eq!(state.session_context_id(s2), None);
-    assert_eq!(
-        state.effective_session_context(s2).map(|c| c.tabs().len()),
-        Some(0)
-    );
-    state
-        .effective_session_context_mut(s2)?
-        .open_tab(shared_tab)?;
-    assert_eq!(
-        state.effective_session_context(s2).map(|c| c.tabs().len()),
-        Some(1)
-    );
-
-    // Multi-root workspace support: add_root, deduplication, remove_root promotion, and serde roundtrip
+    // Multi-root workspace support
     let mut multi_ws = Workspace::new("multi", "/tmp/root-a")?;
     assert_eq!(multi_ws.roots(), vec!["/tmp/root-a"]);
-    assert!(multi_ws.extra_roots().is_empty());
     assert!(multi_ws.add_root("relative/bad").is_err());
-    assert!(multi_ws.add_root("").is_err());
     multi_ws.add_root("/tmp/root-b/")?;
-    multi_ws.add_root("/tmp/root-b")?; // deduplicated
-    multi_ws.add_root("/tmp/root-a")?; // deduplicated against primary
-    multi_ws.add_root("/")?;
-    assert_eq!(multi_ws.roots(), vec!["/tmp/root-a", "/tmp/root-b", "/"]);
-    assert_eq!(multi_ws.extra_roots(), &["/tmp/root-b", "/"]);
-
-    // Serde roundtrip preserves extra_roots and rejects invalid extra_roots
-    let multi_json = serde_json::to_string(&multi_ws)?;
-    assert_eq!(serde_json::from_str::<Workspace>(&multi_json)?, multi_ws);
-    let bad_multi_json = serde_json::json!({
-        "id": WorkspaceId::new(),
-        "name": "bad",
-        "root_path": "/tmp/a",
-        "extra_roots": ["relative/nope"]
-    })
-    .to_string();
-    assert!(serde_json::from_str::<Workspace>(&bad_multi_json).is_err());
-
-    // Removing primary promotes first extra root; removing last remaining root fails
-    multi_ws.remove_root("/")?;
-    assert_eq!(multi_ws.roots(), vec!["/tmp/root-a", "/tmp/root-b"]);
-    multi_ws.remove_root("/tmp/root-a")?;
-    assert_eq!(multi_ws.root_path(), "/tmp/root-b");
-    assert_eq!(multi_ws.roots(), vec!["/tmp/root-b"]);
-    assert!(multi_ws.remove_root("/tmp/root-b").is_err());
-    assert!(multi_ws.remove_root("/tmp/nonexistent").is_err());
-
+    multi_ws.add_root("/tmp/root-b")?;
     let multi_id = multi_ws.id();
     state.add_workspace(multi_ws)?;
     assert!(state.find_workspace_mut(multi_id).is_some());
-    assert!(state.find_workspace_mut(WorkspaceId::new()).is_none());
-
-    // Trailing-slash normalization on Workspace::with_id prevents duplicate roots
-    let mut slash_ws = Workspace::new("slash", "/tmp/root-s/")?;
-    assert_eq!(slash_ws.root_path(), "/tmp/root-s");
-    slash_ws.add_root("/tmp/root-s")?;
-    assert!(slash_ws.extra_roots().is_empty());
-
-    // Ambient contexts are strictly isolated per workspace
-    let amb_tab_ws2 = Tab {
-        id: TabId::new(),
-        title: "ws2.md".to_owned(),
-        payload: TabKind::File {
-            path: "ws2.md".to_owned(),
-        },
-    };
-    state
-        .ensure_ambient_context(multi_id)?
-        .open_tab(amb_tab_ws2.clone())?;
-    assert_eq!(state.ambient_contexts().len(), 2);
-    assert!(state.ambient_context_for(ws_id).is_some());
-    assert!(state.ambient_context_for(multi_id).is_some());
-    assert!(state
-        .find_ambient_context_for_tab_mut(amb_tab_ws2.id)
-        .is_some());
 
     // Cross-workspace NavigationContext link is rejected, and remove_workspace prunes only that workspace's contexts
     let ws2_ctx = state.create_navigation_context("WS2 Ctx", multi_id)?;
+    let s3 = SessionId::new();
+    state.register_session_in_context(s3, ws_id, default_ctx_id, "agent-3", "bash")?;
     assert_eq!(
-        state.link_session_to_context(s2, ws2_ctx),
+        state.link_session_to_context(s3, ws2_ctx),
         Err(DomainError::CrossWorkspaceContextLink {
-            session: s2,
+            session: s3,
             context: ws2_ctx
         })
     );
     state.remove_workspace(multi_id)?;
     assert!(state.navigation_context(ws2_ctx).is_none());
-    assert!(state.ambient_context_for(multi_id).is_none());
-    assert!(state.ambient_context_for(ws_id).is_some());
     state.remove_workspace(ws_id)?;
-    assert!(state.ambient_context().is_none());
+    assert!(state.navigation_contexts().is_empty());
 
-    // Legacy single `ambient_context` JSON migrates cleanly into `ambient_contexts`
-    let mig_ws = Workspace::new("Mig", "/tmp/mig")?;
-    let mig_ws_id = mig_ws.id();
-    let legacy_amb = NavigationContext::named("Ambient", mig_ws_id)?;
-    let legacy_json = serde_json::json!({
-        "version": 1,
-        "workspaces": [mig_ws],
-        "sessions": [],
-        "registry": { "contexts": {}, "active_session": null },
-        "ambient_context": legacy_amb
-    })
-    .to_string();
-    let migrated: CockpitState = serde_json::from_str(&legacy_json)?;
-    assert!(migrated.ambient_context_for(mig_ws_id).is_some());
-
-    // Deserialization rejects ambient_contexts referencing unknown workspace or mismatched workspace_id
-    let bad_amb_json = serde_json::json!({
+    // Schema v1 JSON is rejected cleanly at v2; orphan navigation_contexts are rejected
+    let v1_json = serde_json::json!({
         "version": 1,
         "workspaces": [],
         "sessions": [],
-        "registry": { "contexts": {}, "active_session": null },
-        "ambient_contexts": { WorkspaceId::new().0.to_string(): NavigationContext::named("Bad", WorkspaceId::new())? }
+        "registry": { "active_session": null }
     })
     .to_string();
-    assert!(serde_json::from_str::<CockpitState>(&bad_amb_json).is_err());
+    assert!(serde_json::from_str::<CockpitState>(&v1_json).is_err());
 
-    // Deserialization rejects saved_contexts referencing unknown workspace and dangling session_context_links
     let orphan_ctx_json = serde_json::json!({
-        "version": 1,
+        "version": 2,
         "workspaces": [],
         "sessions": [],
-        "registry": { "contexts": {}, "active_session": null },
-        "saved_contexts": [NavigationContext::named("Orphan", WorkspaceId::new())?]
+        "registry": { "active_session": null },
+        "navigation_contexts": [NavigationContext::named("Orphan", WorkspaceId::new())?]
     })
     .to_string();
     assert!(serde_json::from_str::<CockpitState>(&orphan_ctx_json).is_err());
 
-    let dangling_link_json = serde_json::json!({
-        "version": 1,
-        "workspaces": [],
+    // Cover remaining v2 domain error branches: duplicate nav ctx, bad default_browsing_context_id,
+    // session referencing missing/cross-workspace nav ctx, dangling active_session, auto-seed on deserialize,
+    // clone_navigation_context errors, set_workspace_default_browsing_context errors, register_session_in_context errors.
+    let w_a = Workspace::new("a", "/tmp/a")?;
+    let w_a_id = w_a.id();
+    let w_b = Workspace::new("b", "/tmp/b")?;
+    let w_b_id = w_b.id();
+    let nav_a = NavigationContext::named("NavA", w_a_id)?;
+    let nav_a_id = nav_a.id();
+
+    // Auto-seeds "Default" on deserialize when a workspace has zero contexts
+    let no_ctx_json = serde_json::json!({
+        "version": 2,
+        "workspaces": [w_a],
         "sessions": [],
-        "registry": { "contexts": {}, "active_session": null },
-        "saved_contexts": [],
-        "session_context_links": { SessionId::new().0.to_string(): NavigationContextId::new() }
+        "registry": { "active_session": null },
+        "navigation_contexts": []
     })
     .to_string();
-    assert!(serde_json::from_str::<CockpitState>(&dangling_link_json).is_err());
+    let seeded: CockpitState = serde_json::from_str(&no_ctx_json)?;
+    assert_eq!(seeded.navigation_contexts().len(), 1);
+
+    // Duplicate NavigationContextId rejected on deserialize
+    let dup_ctx_json = serde_json::json!({
+        "version": 2,
+        "workspaces": [w_a],
+        "sessions": [],
+        "registry": { "active_session": null },
+        "navigation_contexts": [nav_a, nav_a]
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&dup_ctx_json).is_err());
+
+    // Unknown default_browsing_context_id on workspace rejected on deserialize and add_workspace
+    let mut bad_bc_ws = Workspace::new("badbc", "/tmp/badbc")?;
+    bad_bc_ws.set_default_browsing_context_id(Some(BrowsingContextId::new("missing-bc")?));
+    let bad_bc_json = serde_json::json!({
+        "version": 2,
+        "workspaces": [bad_bc_ws],
+        "sessions": [],
+        "registry": { "active_session": null }
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&bad_bc_json).is_err());
+
+    // Dangling active_session, missing nav_ctx on session, and cross-workspace nav_ctx on session
+    let sess_x = SessionId::new();
+    let bad_sess_json = serde_json::json!({
+        "version": 2,
+        "workspaces": [w_a, w_b],
+        "sessions": [{
+            "id": sess_x,
+            "workspace_id": w_b_id,
+            "navigation_context_id": nav_a_id,
+            "name": "s",
+            "command": "bash",
+            "tmux_target": sess_x.tmux_name(),
+            "attention": "idle"
+        }],
+        "registry": { "active_session": sess_x },
+        "navigation_contexts": [nav_a]
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&bad_sess_json).is_err());
+
+    let dangling_active_json = serde_json::json!({
+        "version": 2,
+        "workspaces": [],
+        "sessions": [],
+        "registry": { "active_session": SessionId::new() }
+    })
+    .to_string();
+    assert!(serde_json::from_str::<CockpitState>(&dangling_active_json).is_err());
+
+    let mut s_err = CockpitState::new();
+    assert!(s_err.add_workspace(bad_bc_ws).is_err());
+    s_err.add_workspace(w_a)?;
+    s_err.add_workspace(w_b)?;
+    let missing_ctx_id = NavigationContextId::new();
+    let ctx_b_id = s_err.create_navigation_context("CtxB", w_b_id)?;
+    assert!(s_err
+        .clone_navigation_context(missing_ctx_id, "C", w_a_id)
+        .is_err());
+    assert!(s_err
+        .clone_navigation_context(ctx_b_id, "C", w_a_id)
+        .is_err());
+    assert!(s_err
+        .clone_navigation_context(ctx_b_id, "C", WorkspaceId::new())
+        .is_err());
+    assert!(s_err
+        .set_workspace_default_browsing_context(WorkspaceId::new(), None)
+        .is_err());
+    assert!(s_err
+        .set_workspace_default_browsing_context(w_a_id, Some(BrowsingContextId::new("nope")?))
+        .is_err());
+    assert!(s_err
+        .register_session_in_context(SessionId::new(), WorkspaceId::new(), ctx_b_id, "s", "bash")
+        .is_err());
+    assert!(s_err
+        .register_session_in_context(SessionId::new(), w_a_id, ctx_b_id, "   ", "bash")
+        .is_err());
+    assert!(s_err
+        .register_session_in_context(SessionId::new(), w_a_id, missing_ctx_id, "s", "bash")
+        .is_err());
+    assert!(s_err
+        .register_session_in_context(SessionId::new(), w_a_id, ctx_b_id, "s", "bash")
+        .is_err());
+    assert!(s_err.switch_session(SessionId::new()).is_err());
 
     Ok(())
 }

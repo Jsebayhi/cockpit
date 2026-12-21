@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use cockpit_core::{
-    BrowsingContextId, ClientId, DomainError, NavigationContext, SessionId, SessionRegistry, Tab,
-    TabId, TabKind, ViewportGeometry, ViewportLease, WebTabUrl, WorkspaceId,
+    BrowsingContextId, ClientId, CockpitState, DomainError, NavigationContext, SessionId, Tab,
+    TabId, TabKind, ViewportGeometry, ViewportLease, WebTabUrl, Workspace, WorkspaceId,
 };
 use cockpit_ingress::{IngressError, IngressMode};
 use cockpit_session::{SessionLaunchConfig, SessionRuntime};
@@ -150,15 +150,20 @@ fn navigation_context_enforces_unique_tabs_and_valid_active_tab(
 #[test]
 fn session_registry_preserves_navigation_context_across_session_switches(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut registry = SessionRegistry::new();
-    let ws_a = WorkspaceId::new();
-    let ws_b = WorkspaceId::new();
+    let mut state = CockpitState::new();
+    let ws_a = Workspace::new("ws-a", "/tmp/ws-a")?;
+    let ws_a_id = ws_a.id();
+    let ws_b = Workspace::new("ws-b", "/tmp/ws-b")?;
+    let ws_b_id = ws_b.id();
+    state.add_workspace(ws_a)?;
+    state.add_workspace(ws_b)?;
+
     let session_a = SessionId::new();
     let session_b = SessionId::new();
 
-    let ctx_a_id = registry.bind_session(session_a, ws_a)?;
+    let ctx_a_id = state.register_session(session_a, ws_a_id, "sess-a", "bash")?;
     let tab_a = TabId::new();
-    registry.context_mut(session_a)?.open_tab(Tab {
+    state.navigation_context_mut(ctx_a_id)?.open_tab(Tab {
         id: tab_a,
         title: "main.rs".to_owned(),
         payload: TabKind::File {
@@ -166,11 +171,11 @@ fn session_registry_preserves_navigation_context_across_session_switches(
         },
     })?;
 
-    let ctx_b_id = registry.bind_session(session_b, ws_b)?;
+    let ctx_b_id = state.register_session(session_b, ws_b_id, "sess-b", "bash")?;
     assert_ne!(ctx_a_id, ctx_b_id);
-    assert_eq!(registry.active_session(), Some(session_b));
+    assert_eq!(state.registry().active_session(), Some(session_b));
 
-    let restored = registry.switch_session(session_a)?;
+    let restored = state.switch_session(session_a)?;
     assert_eq!(restored.id(), ctx_a_id);
     assert_eq!(restored.active_tab(), Some(tab_a));
     assert_eq!(restored.tabs().len(), 1);

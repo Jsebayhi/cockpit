@@ -142,6 +142,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = tx.send(true);
                 }
             }
+            let browser_for_shutdown = Arc::clone(&shutdown_state.browser);
+            tokio::spawn(async move {
+                browser_for_shutdown.stop_all().await;
+            });
         })
         .await?;
 
