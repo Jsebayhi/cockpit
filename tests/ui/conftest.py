@@ -99,6 +99,7 @@ def live_daemon(request: pytest.FixtureRequest) -> Generator[str, None, None]:
     env["XDG_STATE_HOME"] = str(tmp / "state")
     env["XDG_RUNTIME_DIR"] = str(tmp / "run")
     env["XDG_CONFIG_HOME"] = str(tmp / "config")
+    env["COCKPIT_IDLE_SECS"] = "2"
     (tmp / "state").mkdir(parents=True)
     (tmp / "run").mkdir(parents=True)
     systemd_dir = tmp / "config" / "systemd" / "user"

@@ -45,9 +45,8 @@ pub use ingress::{
 pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloadRequest};
 pub use sessions::{
     create_session, delete_session, get_session_scrollback, rename_session, send_session_input,
-    session_ws, set_session_attention, switch_session, CreateSessionRequest, CreateSessionResponse,
-    RenameSessionRequest, ScrollbackQuery, ScrollbackResponse, SessionAttentionRequest,
-    SessionInputRequest, WsQuery,
+    session_ws, switch_session, CreateSessionRequest, CreateSessionResponse, RenameSessionRequest,
+    ScrollbackQuery, ScrollbackResponse, SessionInputRequest, WsQuery,
 };
 pub use workspaces::{
     add_workspace_root, browse_host_dirs, create_workspace, delete_workspace, get_state,

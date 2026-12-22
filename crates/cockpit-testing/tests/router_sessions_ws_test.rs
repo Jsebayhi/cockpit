@@ -399,11 +399,13 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
 }
 
 #[tokio::test]
-async fn session_attention_endpoint_and_monitor_poll_emit_sse(
-) -> Result<(), Box<dyn std::error::Error>> {
-    use cockpit_core::{AttentionState, CockpitState, SessionId, ViewportGeometry, Workspace};
+async fn monitor_poll_and_attention_updates_emit_sse() -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{
+        AttentionState, CockpitState, DomainError, SessionId, ViewportGeometry, Workspace,
+    };
     use cockpit_session::{SessionLaunchConfig, SessionRuntime};
     use cockpitd::monitor::{poll_sessions_once, SessionMonitorTracker};
+    use cockpitd::state::StateMutateError;
 
     let dir = TempDir::new("cockpit-attn-sse")?;
     let ws_dir = dir.0.join("ws");
@@ -431,17 +433,13 @@ async fn session_attention_endpoint_and_monitor_poll_emit_sse(
     app.idle_threshold_secs = 5;
     let app = Arc::new(app);
     let mut rx = app.events_tx.subscribe();
-    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
 
-    // POST /api/v1/sessions/{id}/attention -> Working emits SSE
-    let (st, _) = json_req(
-        &router,
-        Method::POST,
-        &format!("/api/v1/sessions/{}/attention", sid.0),
-        Some(serde_json::json!({ "attention": "working" })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::NO_CONTENT);
+    // update_session_attention_async -> Working emits SSE
+    let prev = app
+        .update_session_attention_async(sid, AttentionState::Working)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(prev, Some(AttentionState::Idle));
     let ev1: serde_json::Value = serde_json::from_str(&rx.recv().await?)?;
     assert_eq!(
         ev1.get("type").and_then(serde_json::Value::as_str),
@@ -475,15 +473,16 @@ async fn session_attention_endpoint_and_monitor_poll_emit_sse(
         Some("working")
     );
 
-    // Missing session -> 404
-    let (st_missing, _) = json_req(
-        &router,
-        Method::POST,
-        &format!("/api/v1/sessions/{}/attention", Uuid::new_v4()),
-        Some(serde_json::json!({ "attention": "idle" })),
-    )
-    .await?;
-    assert_eq!(st_missing, StatusCode::NOT_FOUND);
+    // Missing session -> SessionNotFound
+    let err = app
+        .update_session_attention_async(SessionId::new(), AttentionState::Idle)
+        .await;
+    assert!(matches!(
+        err,
+        Err(StateMutateError::Action(
+            DomainError::SessionNotFound { .. }
+        ))
+    ));
     assert_eq!(
         app.read_state_async(move |g| g.sessions().first().map(|s| s.attention))
             .await

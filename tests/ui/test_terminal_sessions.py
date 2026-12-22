@@ -382,7 +382,7 @@ def test_ambient_navigation_context_isolated_per_workspace(ensure_demo_workspace
 def test_session_idle_emoji_badge_and_notification_toggle(
     ensure_demo_workspace: str, make_context, live_daemon: str
 ) -> None:
-    """Verify idle sessions display the 💤 emoji in desktop & mobile session lists and notification toggle works."""
+    """Verify real tmux inactivity triggers 💤 emoji in desktop & mobile session lists and notification toggle works."""
     _, pg = make_context(viewport={"width": 1440, "height": 900})
 
     # Launch a session so it appears in the session bar
@@ -395,24 +395,18 @@ def test_session_idle_emoji_badge_and_notification_toggle(
     state = pg.request.get(f"{live_daemon}/api/v1/state").json()
     sid = next(s["id"] for s in state["sessions"] if s["name"] == "idle-watch")
 
-    # Mark working -> no 💤 badge
-    resp_w = pg.request.post(
-        f"{live_daemon}/api/v1/sessions/{sid}/attention",
-        data=json.dumps({"attention": "working"}),
+    # Send real terminal input -> Working (no 💤 badge)
+    resp_in = pg.request.post(
+        f"{live_daemon}/api/v1/sessions/{sid}/input",
+        data=json.dumps({"text": "echo IDLE_CHECK", "press_enter": True}),
         headers={"Content-Type": "application/json"},
     )
-    assert resp_w.status == 204
+    assert resp_in.status == 204
     pill = pg.locator(f'#session-bar-pills .session-pill[data-session-id="{sid}"]')
     expect(pill.locator(".sess-idle-badge")).to_have_count(0)
 
-    # Mark idle -> 💤 badge renders via SSE
-    resp_i = pg.request.post(
-        f"{live_daemon}/api/v1/sessions/{sid}/attention",
-        data=json.dumps({"attention": "idle"}),
-        headers={"Content-Type": "application/json"},
-    )
-    assert resp_i.status == 204
-    expect(pill.locator(".sess-idle-badge")).to_be_visible()
+    # Real 2s tmux inactivity monitor transitions Working -> Idle and renders 💤 via SSE
+    expect(pill.locator(".sess-idle-badge")).to_be_visible(timeout=10000)
     expect(pill.locator(".sess-idle-badge")).to_have_text("💤")
 
     # Notification toggle button works cleanly between 🔔 and 🔕
@@ -423,16 +417,10 @@ def test_session_idle_emoji_badge_and_notification_toggle(
     toggle_btn.click()
     expect(toggle_btn).to_have_text("🔔")
 
-    # Mobile Sessions sheet also displays 💤 next to the session name
+    # Mobile Sessions sheet live-updates to display 💤 next to the session name after inactivity
     _, mpg = make_context(viewport={"width": 390, "height": 844})
-    resp_m = mpg.request.post(
-        f"{live_daemon}/api/v1/sessions/{sid}/attention",
-        data=json.dumps({"attention": "idle"}),
-        headers={"Content-Type": "application/json"},
-    )
-    assert resp_m.status == 204
     mpg.locator("#mnav-sessions").click()
     expect(mpg.locator("#mob-sheet-backdrop.open")).to_be_visible()
     mob_row = mpg.locator("#mob-sheet-body .mob-sheet-row", has_text="idle-watch")
-    expect(mob_row.locator(".sess-idle-badge")).to_be_visible()
+    expect(mob_row.locator(".sess-idle-badge")).to_be_visible(timeout=10000)
     expect(mob_row.locator(".sess-idle-badge")).to_have_text("💤")

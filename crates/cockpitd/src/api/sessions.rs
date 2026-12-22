@@ -277,22 +277,6 @@ pub async fn send_session_input(
 }
 
 #[derive(Deserialize)]
-pub struct SessionAttentionRequest {
-    pub attention: AttentionState,
-}
-
-pub async fn set_session_attention(
-    State(app): State<Arc<AppState>>,
-    AxumPath(raw_id): AxumPath<Uuid>,
-    Json(req): Json<SessionAttentionRequest>,
-) -> Result<StatusCode, ApiError> {
-    let session_id = SessionId(raw_id);
-    app.update_session_attention_async(session_id, req.attention)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
 pub struct ScrollbackQuery {
     pub lines: Option<u32>,
 }

@@ -141,10 +141,6 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/sessions/{id}/input", post(api::send_session_input))
         .route(
-            "/api/v1/sessions/{id}/attention",
-            post(api::set_session_attention),
-        )
-        .route(
             "/api/v1/sessions/{id}/scrollback",
             get(api::get_session_scrollback),
         )
