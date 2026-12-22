@@ -43,32 +43,6 @@ pub enum AttentionState {
     Errored,
 }
 
-/// Supported CLI agent types for conversation-ID capture and reboot restoration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentKind {
-    #[default]
-    Generic,
-    Agy,
-    Gemini,
-}
-
-impl AgentKind {
-    /// Detects the agent kind from a persisted command string (e.g. `"agy"`, `"/usr/bin/gemini --yolo"`).
-    #[must_use]
-    pub fn detect_from_command(command: &str) -> Self {
-        let Some(first) = command.split_whitespace().next() else {
-            return Self::Generic;
-        };
-        let bin = first.rsplit('/').next().unwrap_or(first);
-        match bin {
-            "agy" => Self::Agy,
-            "gemini" => Self::Gemini,
-            _ => Self::Generic,
-        }
-    }
-}
-
 /// Persisted metadata for an Execution Session (decoupled from daemon PID).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMetadata {
@@ -84,13 +58,53 @@ pub struct SessionMetadata {
     #[serde(default = "default_true")]
     pub mouse_mode: bool,
     #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default, alias = "agent_session_id")]
+    pub resume_id: Option<String>,
+}
+
+/// Persisted snapshot of a session interrupted by a host reboot, awaiting user restore or discard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverableSession {
+    pub id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub navigation_context_id: NavigationContextId,
+    pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default = "default_true")]
+    pub mouse_mode: bool,
+    #[serde(default)]
     pub working_dir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
     #[serde(default)]
-    pub agent_kind: AgentKind,
-    #[serde(default)]
-    pub agent_session_id: Option<String>,
+    pub resume_id: Option<String>,
+}
+
+impl From<&SessionMetadata> for RecoverableSession {
+    fn from(meta: &SessionMetadata) -> Self {
+        Self {
+            id: meta.id,
+            workspace_id: meta.workspace_id,
+            navigation_context_id: meta.navigation_context_id,
+            name: meta.name.clone(),
+            label: meta.label.clone(),
+            command: meta.command.clone(),
+            argv: meta.argv.clone(),
+            mouse_mode: meta.mouse_mode,
+            working_dir: meta.working_dir.clone(),
+            env: meta.env.clone(),
+            resume_id: meta.resume_id.clone(),
+        }
+    }
 }
 
 /// Tracks the currently focused Execution Session.

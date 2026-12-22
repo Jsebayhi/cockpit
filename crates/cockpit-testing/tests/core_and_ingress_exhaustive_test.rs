@@ -986,19 +986,7 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
 #[test]
 fn session_launch_metadata_runtime_tracking_and_attention_transitions(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use cockpit_core::{AgentKind, AttentionState, SessionMetadata};
-
-    assert_eq!(AgentKind::detect_from_command("agy"), AgentKind::Agy);
-    assert_eq!(
-        AgentKind::detect_from_command("/usr/local/bin/agy --continue"),
-        AgentKind::Agy
-    );
-    assert_eq!(
-        AgentKind::detect_from_command("gemini --yolo"),
-        AgentKind::Gemini
-    );
-    assert_eq!(AgentKind::detect_from_command("shell"), AgentKind::Generic);
-    assert_eq!(AgentKind::detect_from_command("   "), AgentKind::Generic);
+    use cockpit_core::{AttentionState, SessionMetadata};
 
     // Legacy SessionMetadata JSON without new fields deserializes with defaults.
     let legacy_json = r#"{
@@ -1011,10 +999,24 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         "attention": "idle"
     }"#;
     let legacy: SessionMetadata = serde_json::from_str(legacy_json)?;
-    assert_eq!(legacy.agent_kind, AgentKind::Generic);
+    assert!(legacy.argv.is_empty());
     assert_eq!(legacy.working_dir, None);
-    assert_eq!(legacy.agent_session_id, None);
+    assert_eq!(legacy.resume_id, None);
     assert!(legacy.env.is_empty());
+
+    // Legacy `agent_session_id` alias maps cleanly into `resume_id`.
+    let aliased_json = r#"{
+        "id": "11111111-1111-1111-1111-111111111111",
+        "workspace_id": "22222222-2222-2222-2222-222222222222",
+        "navigation_context_id": "33333333-3333-3333-3333-333333333333",
+        "name": "legacy",
+        "command": "agy",
+        "tmux_target": "cockpit-1111",
+        "attention": "idle",
+        "agent_session_id": "uuid-legacy"
+    }"#;
+    let aliased: SessionMetadata = serde_json::from_str(aliased_json)?;
+    assert_eq!(aliased.resume_id.as_deref(), Some("uuid-legacy"));
 
     let mut state = CockpitState::new();
     let ws = Workspace::new("ws", "/tmp/ws")?;
@@ -1027,15 +1029,15 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     env.insert("FOO".to_owned(), "bar".to_owned());
     state.set_session_launch_metadata(
         sid,
+        vec!["agy".to_owned(), "--model".to_owned(), "pro".to_owned()],
         Some(" /tmp/ws/sub ".to_owned()),
         env,
-        AgentKind::Agy,
         Some("  ".to_owned()),
     )?;
     let meta = state.sessions().first().ok_or("missing session")?;
     assert_eq!(meta.working_dir.as_deref(), Some("/tmp/ws/sub"));
-    assert_eq!(meta.agent_kind, AgentKind::Agy);
-    assert_eq!(meta.agent_session_id, None);
+    assert_eq!(meta.argv, vec!["agy", "--model", "pro"]);
+    assert_eq!(meta.resume_id, None);
     assert_eq!(meta.env.get("FOO").map(String::as_str), Some("bar"));
 
     // Runtime tracking returns true only when something changes.
@@ -1054,33 +1056,54 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         state
             .sessions()
             .first()
-            .and_then(|s| s.agent_session_id.as_deref()),
+            .and_then(|s| s.resume_id.as_deref()),
         Some("conv-123")
     );
 
+    // Boot ID reboot archival & double-reboot preservation + take/discard.
+    assert!(state.archive_sessions_for_reboot("boot-1"));
+    assert_eq!(state.boot_id(), Some("boot-1"));
+    assert_eq!(state.sessions().len(), 1);
+    assert!(state.recoverable_sessions().is_empty());
+    assert!(!state.archive_sessions_for_reboot("boot-1"));
+
+    assert!(state.archive_sessions_for_reboot("boot-2"));
+    assert_eq!(state.boot_id(), Some("boot-2"));
+    assert!(state.sessions().is_empty());
+    assert_eq!(state.registry().active_session(), None);
+    assert_eq!(state.recoverable_sessions().len(), 1);
+
+    // Double reboot preserves existing recoverable sessions.
+    let s2 = SessionId::new();
+    state.register_session(s2, ws_id, "s2", "bash")?;
+    assert!(state.archive_sessions_for_reboot("boot-3"));
+    assert_eq!(state.recoverable_sessions().len(), 2);
+
+    let taken = state.take_recoverable_session(sid).ok_or("missing rec")?;
+    assert_eq!(taken.id, sid);
+    assert_eq!(taken.resume_id.as_deref(), Some("conv-123"));
+    assert_eq!(state.discard_recoverable_sessions(Some(&[s2])), 1);
+    assert!(state.recoverable_sessions().is_empty());
+
     // Attention transitions return Some(previous) only on change.
+    let s3 = SessionId::new();
+    state.register_session(s3, ws_id, "s3", "agy")?;
     assert_eq!(
-        state.set_session_attention(sid, AttentionState::Idle)?,
+        state.set_session_attention(s3, AttentionState::Idle)?,
         None
     );
     assert_eq!(
-        state.set_session_attention(sid, AttentionState::Working)?,
+        state.set_session_attention(s3, AttentionState::Working)?,
         Some(AttentionState::Idle)
     );
     assert_eq!(
-        state.set_session_attention(sid, AttentionState::NeedsInput)?,
+        state.set_session_attention(s3, AttentionState::NeedsInput)?,
         Some(AttentionState::Working)
     );
 
     let missing = SessionId::new();
     assert!(matches!(
-        state.set_session_launch_metadata(
-            missing,
-            None,
-            std::collections::HashMap::new(),
-            AgentKind::Generic,
-            None
-        ),
+        state.set_session_launch_metadata(missing, vec![], None, std::collections::HashMap::new(), None),
         Err(DomainError::SessionNotFound { .. })
     ));
     assert!(matches!(

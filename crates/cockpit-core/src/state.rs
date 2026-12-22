@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentKind, AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
-    NavigationContextId, ProfileId, SessionId, SessionMetadata, SessionProfile, SessionRegistry,
-    Tab, TabId, Workspace, WorkspaceId,
+    AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
+    NavigationContextId, ProfileId, RecoverableSession, SessionId, SessionMetadata, SessionProfile,
+    SessionRegistry, Tab, TabId, Workspace, WorkspaceId,
 };
 
 /// Current schema version for persisted `CockpitState`.
@@ -27,6 +27,10 @@ struct RawCockpitState {
     navigation_contexts: Vec<NavigationContext>,
     #[serde(default)]
     browsing_contexts: Vec<BrowsingContext>,
+    #[serde(default)]
+    boot_id: Option<String>,
+    #[serde(default)]
+    recoverable_sessions: Vec<RecoverableSession>,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -45,6 +49,10 @@ pub struct CockpitState {
     navigation_contexts: Vec<NavigationContext>,
     #[serde(default)]
     browsing_contexts: Vec<BrowsingContext>,
+    #[serde(default)]
+    boot_id: Option<String>,
+    #[serde(default)]
+    recoverable_sessions: Vec<RecoverableSession>,
 }
 
 impl Default for CockpitState {
@@ -139,6 +147,8 @@ impl TryFrom<RawCockpitState> for CockpitState {
             profiles_seeded: raw.profiles_seeded,
             navigation_contexts,
             browsing_contexts: raw.browsing_contexts,
+            boot_id: raw.boot_id,
+            recoverable_sessions: raw.recoverable_sessions,
         })
     }
 }
@@ -155,6 +165,8 @@ impl CockpitState {
             profiles_seeded: false,
             navigation_contexts: Vec::new(),
             browsing_contexts: Vec::new(),
+            boot_id: None,
+            recoverable_sessions: Vec::new(),
         }
     }
 
@@ -481,8 +493,61 @@ impl CockpitState {
         }
         self.navigation_contexts
             .retain(|c| c.workspace_id() != workspace_id);
+        self.recoverable_sessions
+            .retain(|r| r.workspace_id != workspace_id);
         self.workspaces.remove(pos);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn boot_id(&self) -> Option<&str> {
+        self.boot_id.as_deref()
+    }
+
+    #[must_use]
+    pub fn recoverable_sessions(&self) -> &[RecoverableSession] {
+        &self.recoverable_sessions
+    }
+
+    /// Detects a host reboot (`current_boot_id != self.boot_id`) and moves any persisted
+    /// sessions into `recoverable_sessions` without losing earlier un-acted entries on double reboot.
+    pub fn archive_sessions_for_reboot(&mut self, current_boot_id: impl Into<String>) -> bool {
+        let next = current_boot_id.into();
+        let trimmed = next.trim();
+        if trimmed.is_empty() || self.boot_id.as_deref() == Some(trimmed) {
+            return false;
+        }
+        let had_prev_boot = self.boot_id.is_some();
+        self.boot_id = Some(trimmed.to_owned());
+        if had_prev_boot && !self.sessions.is_empty() {
+            let mut seen: HashSet<SessionId> =
+                self.recoverable_sessions.iter().map(|r| r.id).collect();
+            for meta in self.sessions.drain(..) {
+                if seen.insert(meta.id) {
+                    self.recoverable_sessions.push(RecoverableSession::from(&meta));
+                }
+            }
+            self.registry.set_active_session(None);
+        }
+        true
+    }
+
+    pub fn take_recoverable_session(&mut self, id: SessionId) -> Option<RecoverableSession> {
+        let pos = self.recoverable_sessions.iter().position(|r| r.id == id)?;
+        Some(self.recoverable_sessions.remove(pos))
+    }
+
+    pub fn discard_recoverable_sessions(&mut self, ids: Option<&[SessionId]>) -> usize {
+        let before = self.recoverable_sessions.len();
+        match ids {
+            None => self.recoverable_sessions.clear(),
+            Some(targets) => {
+                let target_set: HashSet<SessionId> = targets.iter().copied().collect();
+                self.recoverable_sessions
+                    .retain(|r| !target_set.contains(&r.id));
+            }
+        }
+        before.saturating_sub(self.recoverable_sessions.len())
     }
 
     #[must_use]
@@ -617,22 +682,20 @@ impl CockpitState {
                 context: navigation_context_id,
             });
         }
-        let command_str: String = command.into();
-        let agent_kind = AgentKind::detect_from_command(&command_str);
         self.sessions.push(SessionMetadata {
             id: session_id,
             workspace_id,
             navigation_context_id,
             name: trimmed.to_owned(),
             label: None,
-            command: command_str,
+            command: command.into(),
             tmux_target: session_id.tmux_name(),
             attention: AttentionState::Idle,
             mouse_mode: true,
+            argv: Vec::new(),
             working_dir: None,
             env: HashMap::new(),
-            agent_kind,
-            agent_session_id: None,
+            resume_id: None,
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())
@@ -684,16 +747,17 @@ impl CockpitState {
     pub fn set_session_launch_metadata(
         &mut self,
         session_id: SessionId,
+        argv: Vec<String>,
         working_dir: Option<String>,
         env: HashMap<String, String>,
-        agent_kind: AgentKind,
-        agent_session_id: Option<String>,
+        resume_id: Option<String>,
     ) -> Result<(), DomainError> {
         let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
             return Err(DomainError::SessionNotFound {
                 session: session_id,
             });
         };
+        meta.argv = argv;
         meta.working_dir = working_dir.and_then(|s| {
             let t = s.trim().to_owned();
             if t.is_empty() {
@@ -703,8 +767,7 @@ impl CockpitState {
             }
         });
         meta.env = env;
-        meta.agent_kind = agent_kind;
-        meta.agent_session_id = agent_session_id.and_then(|s| {
+        meta.resume_id = resume_id.and_then(|s| {
             let t = s.trim().to_owned();
             if t.is_empty() {
                 None
@@ -715,12 +778,12 @@ impl CockpitState {
         Ok(())
     }
 
-    /// Updates live-discovered `working_dir` and/or `agent_session_id` only when changed.
+    /// Updates live-discovered `working_dir` and/or `resume_id` only when changed.
     pub fn update_session_runtime_tracking(
         &mut self,
         session_id: SessionId,
         working_dir: Option<String>,
-        agent_session_id: Option<String>,
+        resume_id: Option<String>,
     ) -> Result<bool, DomainError> {
         let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
             return Err(DomainError::SessionNotFound {
@@ -737,12 +800,12 @@ impl CockpitState {
                 changed = true;
             }
         }
-        if let Some(aid) = agent_session_id
+        if let Some(rid) = resume_id
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
         {
-            if meta.agent_session_id.as_deref() != Some(aid.as_str()) {
-                meta.agent_session_id = Some(aid);
+            if meta.resume_id.as_deref() != Some(rid.as_str()) {
+                meta.resume_id = Some(rid);
                 changed = true;
             }
         }
