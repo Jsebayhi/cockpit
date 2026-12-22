@@ -2,8 +2,12 @@
 //!
 //! Zero host shell processes are ever spawned by `MockSessionRuntime`.
 
+pub mod client;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+pub use client::{TempDir, TestClient};
 
 use cockpit_core::{SessionId, ViewportGeometry};
 use cockpit_session::{LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError};
