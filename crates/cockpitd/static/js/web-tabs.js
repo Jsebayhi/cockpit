@@ -298,10 +298,6 @@ export function renderWebTabViewer(tab) {
       popover.classList.add("open");
     }
   };
-  const onDocPointerDown = (ev) => {
-    if (!pillWrap.contains(ev.target)) closePopover();
-  };
-  document.addEventListener("pointerdown", onDocPointerDown, true);
   pillWrap.append(pillBtn, popover);
 
   const vpToggleBtn = mkBtn("🖥️", "Toggle Desktop 1280px viewport mode (for Google Slides, etc.)", () => {
@@ -701,7 +697,6 @@ export function renderWebTabViewer(tab) {
   };
 
   store.activeWebTabCleanup = () => {
-    document.removeEventListener("pointerdown", onDocPointerDown, true);
     pendingFrameMsg = null;
   };
 

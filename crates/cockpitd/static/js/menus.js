@@ -20,28 +20,16 @@ const closeCallbacks = {
     if (el) el.classList.remove("open");
   },
   mobileSheet: () => {
-    const bd = document.getElementById("mobile-sheet-backdrop");
+    const bd = document.getElementById("mob-sheet-backdrop");
     if (bd) bd.classList.remove("open");
   },
   modals: () => {
-    const bd = document.getElementById("modal-backdrop");
-    if (bd) bd.classList.remove("open");
-    document.querySelectorAll("#modal-backdrop .modal").forEach((m) => {
-      m.style.display = "none";
-    });
-  },
-  quickOpen: () => {
-    const bd = document.getElementById("quick-open-backdrop");
-    if (bd) bd.classList.remove("open");
-  },
-  shortcutsModal: () => {
-    const bd = document.getElementById("shortcuts-modal-backdrop");
-    if (bd) bd.classList.remove("open");
+    document.querySelectorAll(".modal-bg.open").forEach((m) => m.classList.remove("open"));
     store.recordingShortcutId = null;
   },
   scrollbackModal: () => {
-    const bd = document.getElementById("mob-scrollback-backdrop");
-    if (bd) bd.classList.remove("open");
+    const ov = document.getElementById("mob-reader-overlay");
+    if (ov) ov.classList.remove("open");
   },
 };
 
@@ -59,7 +47,7 @@ const FLOATING_OVERLAYS = [
     close: () => closeCallbacks.tabContextMenu(),
   },
   {
-    selector: "#pane2-file-menu, #btn-pane2-picker",
+    selector: "#pane2-file-menu, #pane2-file-btn",
     close: () => {
       const el = document.getElementById("pane2-file-menu");
       if (el) el.classList.remove("open");
@@ -136,25 +124,16 @@ export function initOverlayDismissal() {
       if (webModal && webModal.classList.contains("open")) {
         closeCallbacks.webTabModal();
       }
-      const mobSheet = document.getElementById("mobile-sheet-backdrop");
+      const mobSheet = document.getElementById("mob-sheet-backdrop");
       if (mobSheet && mobSheet.classList.contains("open")) {
         closeCallbacks.mobileSheet();
       }
-      const modalBd = document.getElementById("modal-backdrop");
-      if (modalBd && modalBd.classList.contains("open")) {
-        closeCallbacks.modals();
-      }
-      const qo = document.getElementById("quick-open-backdrop");
-      if (qo && qo.classList.contains("open")) {
-        closeCallbacks.quickOpen();
-      }
-      const sc = document.getElementById("shortcuts-modal-backdrop");
-      if (sc && sc.classList.contains("open") && !store.recordingShortcutId) {
-        closeCallbacks.shortcutsModal();
-      }
-      const sb = document.getElementById("mob-scrollback-backdrop");
-      if (sb && sb.classList.contains("open")) {
+      const mobReader = document.getElementById("mob-reader-overlay");
+      if (mobReader && mobReader.classList.contains("open")) {
         closeCallbacks.scrollbackModal();
+      }
+      if (document.querySelector(".modal-bg.open") && !store.recordingShortcutId) {
+        closeCallbacks.modals();
       }
     },
     true,

@@ -325,6 +325,7 @@ registerMenuClosers({
   webTabModal: closeWebTabModal,
   mobileSheet: closeMobileSheet,
   modals: closeModals,
+  scrollbackModal: closeMobileScrollbackReader,
 });
 initOverlayDismissal();
 
@@ -351,7 +352,7 @@ const CLICK_ACTIONS = {
   "fit-and-resize": () => fitAndResize(true),
   "jump-terminal-to-live": () => {
     if (store.term) store.term.scrollToBottom();
-    const btn = document.getElementById("term-jump-live");
+    const btn = document.getElementById("btn-term-live");
     if (btn) btn.style.display = "none";
   },
   "kill-active-session": () => killActiveSession(),
