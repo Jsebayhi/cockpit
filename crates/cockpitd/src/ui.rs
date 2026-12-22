@@ -1,12 +1,13 @@
 //! Embedded responsive Phone-First & Desktop UI served directly by `cockpitd`.
 
-use axum::http::header;
-use axum::response::{Html, IntoResponse};
+use axum::extract::Path as AxumPath;
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 
 const CSP_HEADER: &str = "default-src 'self' https://cdn.jsdelivr.net blob: data:; \
-    script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net blob:; \
+    script-src 'self' https://cdn.jsdelivr.net blob:; \
     style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
     connect-src 'self' ws: wss: https://cdn.jsdelivr.net; \
     worker-src 'self' blob: https://cdn.jsdelivr.net; \
@@ -48,6 +49,106 @@ pub async fn index() -> impl IntoResponse {
         ],
         Html(INDEX_HTML),
     )
+}
+
+pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
+    let (content_type, body): (&'static str, &'static str) = match path.as_str() {
+        "css/tokens.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/tokens.css"),
+        ),
+        "css/layout.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/layout.css"),
+        ),
+        "css/editor.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/editor.css"),
+        ),
+        "css/sketchpad.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/sketchpad.css"),
+        ),
+        "css/terminal.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/terminal.css"),
+        ),
+        "css/modals.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/modals.css"),
+        ),
+        "css/mobile.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/mobile.css"),
+        ),
+        "js/state.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/state.js"),
+        ),
+        "js/api.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/api.js"),
+        ),
+        "js/menus.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/menus.js"),
+        ),
+        "js/terminal.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/terminal.js"),
+        ),
+        "js/files.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/files.js"),
+        ),
+        "js/editor.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/editor.js"),
+        ),
+        "js/split-markdown.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/split-markdown.js"),
+        ),
+        "js/media-viewer.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/media-viewer.js"),
+        ),
+        "js/sketchpad.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/sketchpad.js"),
+        ),
+        "js/web-tabs.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/web-tabs.js"),
+        ),
+        "js/shortcuts.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/shortcuts.js"),
+        ),
+        "js/mobile.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/mobile.js"),
+        ),
+        "js/modals.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/modals.js"),
+        ),
+        "js/app.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/app.js"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 pub async fn manifest() -> impl IntoResponse {

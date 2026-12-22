@@ -210,7 +210,8 @@ pub async fn enforce_channel_auth(
         || path == "/manifest.webmanifest"
         || path == "/icon.svg"
         || path == "/healthz"
-        || path == "/api/v1/auth/pair";
+        || path == "/api/v1/auth/pair"
+        || path.starts_with("/static/");
     if !is_public {
         let Some(channel) = req.extensions().get::<IngressChannel>().copied() else {
             return ApiError::new(

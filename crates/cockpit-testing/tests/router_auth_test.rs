@@ -79,6 +79,36 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
         Some("DENY")
     );
 
+    // Modular static CSS & ES module routes (public + strict MIME + 404 for unknown)
+    let (st, hdrs, css_body) = send_req(
+        &loopback,
+        Request::get("/static/css/tokens.css").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(css_body.contains(":root"));
+    assert_eq!(
+        hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/css; charset=utf-8")
+    );
+    let (st, hdrs, js_body) = send_req(
+        &loopback,
+        Request::get("/static/js/app.js").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(js_body.contains("initOverlayDismissal"));
+    assert_eq!(
+        hdrs.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/javascript; charset=utf-8")
+    );
+    let (st, _, _) = send_req(
+        &loopback,
+        Request::get("/static/js/does-not-exist.js").body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
     let (st, hdrs, manifest) = send_req(
         &loopback,
         Request::get("/manifest.webmanifest").body(Body::empty())?,

@@ -1,0 +1,109 @@
+    /* Keyboard Shortcuts Pill & Modal */
+    .keys-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px;
+      padding: 2px 8px; border-radius: 99px; cursor: pointer;
+    }
+    .keys-pill.enabled { background: #23863626; border-color: #2ea04388; color: var(--text); }
+    .keys-pill.disabled { background: var(--surface-2); border-color: var(--border); color: var(--muted); }
+    .shortcuts-list {
+      display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; padding-right: 2px;
+    }
+    .shortcut-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 7px 10px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .shortcut-row.conflict { border-color: var(--red); }
+    .shortcut-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .shortcut-label { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+    .shortcut-scope {
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+      padding: 1px 5px; border-radius: 4px; background: var(--bg); color: var(--muted); border: 1px solid var(--border);
+    }
+    .shortcut-hint { font-size: 11px; color: #d29922; }
+    .shortcut-controls { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .kbd-btn {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      padding: 4px 10px; min-width: 110px; text-align: center;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+      cursor: pointer;
+    }
+    .kbd-btn:hover { border-color: var(--accent); }
+    .kbd-btn.recording {
+      border-color: var(--accent); background: #1f6feb26; color: #79c0ff;
+      box-shadow: 0 0 0 2px #58a6ff33;
+    }
+    .kbd-btn.unbound { color: var(--muted); font-style: italic; }
+    .shortcut-warn {
+      font-size: 11.5px; color: #f85149; background: #f8514918; border: 1px solid #f8514955;
+      border-radius: 6px; padding: 6px 10px; display: none;
+    }
+    .shortcut-warn.open { display: block; }
+
+
+    /* Mobile Nav */
+    .mobile-nav {
+      display: none; background: var(--surface); border-top: 1px solid var(--border);
+      padding: 6px; gap: 6px; flex-shrink: 0;
+    }
+    .mobile-nav button { flex: 1; padding: 9px 6px; font-weight: 600; font-size: 12.5px; }
+    .mobile-nav button.active { background: var(--accent-bg); color: #fff; border-color: var(--accent); }
+
+    /* Modals */
+    .modal-bg {
+      position: fixed; inset: 0; background: #000a; display: none;
+      align-items: center; justify-content: center; padding: 16px; z-index: 80;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 18px; width: 100%; max-width: 560px; max-height: 90dvh; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 700; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .field input, .field select, .field textarea {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 7px 10px; font-size: 13px; width: 100%;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row-3 { display: grid; grid-template-columns: 70px 1fr; gap: 10px; }
+    .preset-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .preset-pill {
+      padding: 4px 10px; border-radius: 99px; font-size: 12px;
+      background: var(--surface-2); border: 1px solid var(--border); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .preset-pill.active { background: #1f6feb33; border-color: var(--accent); color: #79c0ff; }
+    .env-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+    .modal-ftr { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+
+    /* Host Folder Browser */
+    .dir-browser {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 8px; display: none; flex-direction: column; gap: 6px; max-height: 200px;
+    }
+    .dir-browser.open { display: flex; }
+    .dir-shortcuts { display: flex; flex-wrap: wrap; gap: 4px; }
+    .dir-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; max-height: 130px; }
+    .dir-item {
+      padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 12px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .dir-item:hover { background: #21262d; }
+
+    /* Profiles Management Cards */
+    .profiles-grid { display: flex; flex-direction: column; gap: 8px; }
+    .profile-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .profile-card-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .profile-card-title { font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .profile-card-cmd { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, monospace; }
+    .profile-form-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; display: none; flex-direction: column; gap: 10px;
+    }
+    .profile-form-card.open { display: flex; }
+

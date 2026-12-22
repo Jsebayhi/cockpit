@@ -1,0 +1,636 @@
+import { getSavedMobileFontSize, isMobileViewport, store } from "./state.js";
+import { api, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
+import { setMobilePane } from "./app.js";
+import { openFileInSession } from "./editor.js";
+import { isMediaPath } from "./files.js";
+import { escapeHtml } from "./modals.js";
+
+// --- xterm.js Initialization ---
+store.term = new window.Terminal({
+  cursorBlink: true,
+  fontSize: isMobileViewport() ? getSavedMobileFontSize() : 13,
+  lineHeight: isMobileViewport() ? 1.18 : 1.0,
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  theme: { background: '#010409', foreground: '#e6edf3', cursor: '#58a6ff' },
+  scrollback: 5000,
+});
+store.fitAddon = new window.FitAddon.FitAddon();
+store.term.loadAddon(store.fitAddon);
+if (window.WebLinksAddon && window.WebLinksAddon.WebLinksAddon) {
+  store.term.loadAddon(new window.WebLinksAddon.WebLinksAddon((ev, uri) => {
+    if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
+    try {
+      const parsed = new URL(uri);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+      window.open(parsed.href, "_blank", "noopener,noreferrer");
+    } catch (_) {}
+  }));
+}
+store.term.open(document.getElementById("xterm-container"));
+
+// Terminal Ctrl+Click workspace file link provider (supports path, ./path, path:line, path:line:col)
+export async function openTerminalFileLink(rawToken) {
+  const wsObj = getActiveWorkspace();
+  if (!wsObj || !rawToken) return false;
+  const m = /^(.+?)(?::(\d+)(?::(\d+))?)?$/.exec(rawToken.trim());
+  if (!m) return false;
+  let rel = m[1].replace(/^\.\//, "");
+  const lineNum = m[2] ? parseInt(m[2], 10) : 0;
+  const colNum = m[3] ? parseInt(m[3], 10) : 1;
+  if (wsObj.root_path && rel.startsWith(wsObj.root_path + "/")) {
+    rel = rel.slice(wsObj.root_path.length + 1);
+  }
+  if (!rel || rel.startsWith("/") || rel.includes("..")) return false;
+  const title = rel.split("/").pop() || rel;
+  try {
+    // Verify file exists inside workspace before creating a tab (prevents orphaned tabs on false positives like application/json)
+    const probeUrl = isMediaPath(rel)
+      ? `/api/v1/workspaces/${wsObj.id}/file/raw?path=${encodeURIComponent(rel)}`
+      : `/api/v1/workspaces/${wsObj.id}/file?path=${encodeURIComponent(rel)}`;
+    const probe = await fetch(probeUrl, { method: isMediaPath(rel) ? "HEAD" : "GET", cache: "no-store" });
+    if (!probe.ok) return false;
+    await openFileInSession(wsObj.id, rel, title);
+    if (lineNum > 0 && store.monacoReady && store.monacoEditor) {
+      store.monacoEditor.revealLineInCenter(lineNum);
+      store.monacoEditor.setPosition({ lineNumber: lineNum, column: Math.max(1, colNum) });
+      store.monacoEditor.focus();
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+if (typeof store.term.registerLinkProvider === "function") {
+  const FILE_LINK_RE = /(?<![A-Za-z0-9_:/.-])(?:\.\/)?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+(?::\d+(?::\d+)?)?|(?<![A-Za-z0-9_:/.-])[A-Za-z0-9_.-]+\.(?:rs|ts|tsx|js|jsx|py|md|toml|json|ya?ml|html|css|sh|txt|go|sql|png|jpe?g|gif|webp|svg|bmp|ico|avif|pdf)(?::\d+(?::\d+)?)?/g;
+  store.term.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      const line = store.term.buffer.active.getLine(bufferLineNumber - 1);
+      if (!line) { callback(undefined); return; }
+      const text = line.translateToString(true);
+      const links = [];
+      FILE_LINK_RE.lastIndex = 0;
+      let match;
+      while ((match = FILE_LINK_RE.exec(text)) !== null) {
+        const token = match[0];
+        if (token.startsWith("http://") || token.startsWith("https://")) continue;
+        const startX = match.index + 1;
+        const endX = startX + token.length - 1;
+        links.push({
+          range: { start: { x: startX, y: bufferLineNumber }, end: { x: endX, y: bufferLineNumber } },
+          text: token,
+          activate(ev, linkText) {
+            if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
+            openTerminalFileLink(linkText);
+          },
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  });
+}
+// GPU-accelerated WebGL terminal renderer (same as ttyd) with safe fallback if unavailable.
+if (window.WebglAddon && window.WebglAddon.WebglAddon) {
+  try {
+    const webglAddon = new window.WebglAddon.WebglAddon();
+    webglAddon.onContextLoss(() => {
+      try { webglAddon.dispose(); } catch (_) {}
+    });
+    store.term.loadAddon(webglAddon);
+  } catch (_) {}
+}
+store.fitAddon.fit();
+
+export function setMobileCtrlArmed(armed) {
+  store.mobileCtrlArmed = armed;
+  const btn = document.getElementById("btn-mob-ctrl");
+  if (btn) btn.classList.toggle("ctrl-armed", armed);
+}
+
+store.term.onData((data) => {
+  if (!store.ws || store.ws.readyState !== WebSocket.OPEN) return;
+  if (store.mobileCtrlArmed && data.length === 1) {
+    const code = data.toUpperCase().charCodeAt(0);
+    setMobileCtrlArmed(false);
+    if (code >= 64 && code <= 95) {
+      store.ws.send(String.fromCharCode(code - 64));
+      return;
+    }
+  }
+  store.ws.send(data);
+});
+
+
+export function updateTerminalLivePill() {
+  const pill = document.getElementById("btn-term-live");
+  if (!pill) return;
+  const buf = store.term.buffer.active;
+  const scrolledUp = store.inTmuxHistoryScroll || (buf.viewportY < buf.baseY - 1);
+  pill.classList.toggle("visible", scrolledUp);
+}
+store.term.onScroll(updateTerminalLivePill);
+store.term.onWriteParsed(updateTerminalLivePill);
+
+export function jumpTerminalToLive() {
+  if (store.inTmuxHistoryScroll && store.ws && store.ws.readyState === WebSocket.OPEN) {
+    // Exit tmux copy-mode cleanly and snap immediately back to live bottom
+    store.ws.send("q");
+  }
+  store.inTmuxHistoryScroll = false;
+  store.term.scrollToBottom();
+  updateTerminalLivePill();
+}
+
+// Crisp, zero-lag mobile touch-scrolling for BOTH tmux mouse mode (SGR wheel) and normal scrollback.
+// Note: Never run an inertia burst over tmux/network — bursting wheel events queues full-screen
+// PTY redraws over Tailscale and causes laggy overshoot.
+(function setupMobileTerminalTouchScroll() {
+  const el = document.getElementById("xterm-container");
+  if (!el) return;
+  let lastY = null;
+  let startY = null;
+  let lastTs = 0;
+  let velocity = 0; // EMA px/ms
+  let lastTouch = null;
+  let accumY = 0;
+  let totalMoved = 0;
+  let scrollRaf = null;
+  let pinchStartDist = null;
+  let pinchStartFont = 11;
+  let zoomToastTimer = null;
+  const TMUX_STEP_PX = 36;
+  const NORMAL_STEP_PX = 13;
+
+  function speedMultiplier(absVelPxPerMs) {
+    // 1x for slow careful reading (<0.35 px/ms), ramping smoothly up to 5.5x on fast swipes.
+    if (absVelPxPerMs <= 0.35) return 1;
+    const extra = (absVelPxPerMs - 0.35) * 3.2;
+    return Math.min(5.5, 1 + extra);
+  }
+
+  function touchDist(t1, t2) {
+    return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+  }
+
+  function showZoomToast(px) {
+    const toast = document.getElementById("mob-zoom-toast");
+    if (!toast) return;
+    toast.textContent = `${px}px · ${store.term.cols} cols`;
+    toast.classList.add("visible");
+    if (zoomToastTimer) clearTimeout(zoomToastTimer);
+    zoomToastTimer = setTimeout(() => toast.classList.remove("visible"), 900);
+  }
+
+  function isTmuxMouseMode() {
+    return (
+      store.term.buffer.active.type === "alternate" ||
+      (store.term.modes && store.term.modes.mouseTrackingMode && store.term.modes.mouseTrackingMode !== "none")
+    );
+  }
+
+  function touchToCell(touch) {
+    const rect = el.getBoundingClientRect();
+    const cols = Math.max(1, store.term.cols || 80);
+    const rows = Math.max(1, store.term.rows || 24);
+    const rx = Math.max(0, Math.min(rect.width - 1, touch.clientX - rect.left));
+    const ry = Math.max(0, Math.min(rect.height - 1, touch.clientY - rect.top));
+    const col = Math.max(1, Math.min(cols, Math.floor((rx / Math.max(1, rect.width)) * cols) + 1));
+    const row = Math.max(1, Math.min(rows, Math.floor((ry / Math.max(1, rect.height)) * rows) + 1));
+    return { col, row };
+  }
+
+  function flushTouchScroll() {
+    scrollRaf = null;
+    const useMouseWheel = isTmuxMouseMode();
+    const stepPx = useMouseWheel ? TMUX_STEP_PX : NORMAL_STEP_PX;
+    const steps = Math.trunc(accumY / stepPx);
+    if (steps === 0) return;
+
+    if (useMouseWheel && store.ws && store.ws.readyState === WebSocket.OPEN) {
+      const count = Math.min(Math.abs(steps), 36);
+      const applied = steps > 0 ? count : -count;
+      accumY -= applied * stepPx;
+      const { col, row } = lastTouch ? touchToCell(lastTouch) : { col: 1, row: 1 };
+      // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
+      // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (SGR button 65).
+      const btn = steps > 0 ? 64 : 65;
+      if (steps > 0) {
+        store.inTmuxHistoryScroll = true;
+        updateTerminalLivePill();
+      }
+      // Send all steps for this frame in ONE single WebSocket packet (zero dropped pixels).
+      store.ws.send(`\x1b[<${btn};${col};${row}M`.repeat(count));
+      if (Math.abs(accumY) >= stepPx) {
+        scrollRaf = requestAnimationFrame(flushTouchScroll);
+      }
+    } else {
+      accumY -= steps * stepPx;
+      store.term.scrollLines(-steps);
+    }
+  }
+
+  el.addEventListener("touchstart", (ev) => {
+    if (ev.touches.length === 2) {
+      lastY = null;
+      pinchStartDist = touchDist(ev.touches[0], ev.touches[1]);
+      pinchStartFont = store.term.options.fontSize || getSavedMobileFontSize();
+      return;
+    }
+    pinchStartDist = null;
+    if (ev.touches.length !== 1) { lastY = null; return; }
+    lastTouch = ev.touches[0];
+    startY = lastTouch.clientY;
+    lastY = startY;
+    lastTs = performance.now();
+    velocity = 0;
+    accumY = 0;
+    totalMoved = 0;
+  }, { passive: true });
+
+  el.addEventListener("touchmove", (ev) => {
+    if (ev.touches.length === 2 && pinchStartDist !== null) {
+      ev.preventDefault();
+      const ratio = touchDist(ev.touches[0], ev.touches[1]) / Math.max(1, pinchStartDist);
+      const nextFont = Math.max(9, Math.min(16, Math.round(pinchStartFont * ratio)));
+      if (nextFont !== store.term.options.fontSize) {
+        store.term.options.fontSize = nextFont;
+        store.fitAddon.fit();
+        showZoomToast(nextFont);
+      }
+      return;
+    }
+    if (ev.touches.length !== 1 || lastY === null) return;
+    const touch = ev.touches[0];
+    lastTouch = touch;
+    const now = performance.now();
+    const dy = touch.clientY - lastY;
+    const dt = Math.max(now - lastTs, 1);
+    lastY = touch.clientY;
+    lastTs = now;
+    const instVel = Math.abs(dy) / dt;
+    velocity = velocity * 0.55 + instVel * 0.45;
+    accumY += dy * speedMultiplier(velocity);
+    totalMoved += Math.abs(dy);
+    if (totalMoved > 4) {
+      // Claim gesture immediately so xterm never processes stray touch selection mid-drag
+      ev.preventDefault();
+    }
+    if (scrollRaf === null && Math.abs(accumY) >= NORMAL_STEP_PX) {
+      scrollRaf = requestAnimationFrame(flushTouchScroll);
+    }
+  }, { passive: false });
+
+  el.addEventListener("touchend", (ev) => {
+    if (pinchStartDist !== null && ev.touches.length < 2) {
+      pinchStartDist = null;
+      const saved = store.term.options.fontSize || 11;
+      localStorage.setItem("cockpit.mobFontSize", String(saved));
+      fitAndResize(true);
+      showZoomToast(saved);
+      return;
+    }
+    if (scrollRaf !== null) {
+      cancelAnimationFrame(scrollRaf);
+      flushTouchScroll();
+    }
+    if (totalMoved > 12) {
+      ev.preventDefault();
+    }
+    lastY = null;
+    startY = null;
+    lastTouch = null;
+    accumY = 0;
+    totalMoved = 0;
+  }, { passive: false });
+})();
+
+export function fitAndResize(claim = false) {
+  try {
+    store.fitAddon.fit();
+    document.getElementById("term-dims").textContent = `${store.term.cols} × ${store.term.rows}`;
+    if (store.ws && store.ws.readyState === WebSocket.OPEN) {
+      store.ws.send(JSON.stringify({ type: "resize", cols: store.term.cols, rows: store.term.rows, claim }));
+    }
+  } catch (_) {}
+}
+
+new ResizeObserver(() => fitAndResize()).observe(document.getElementById("xterm-container"));
+
+document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
+  const ctrlBtn = ev.target.closest("button[data-ctrl]");
+  if (ctrlBtn) {
+    ev.preventDefault();
+    setMobileCtrlArmed(!store.mobileCtrlArmed);
+    store.term.focus();
+    return;
+  }
+  const btn = ev.target.closest("button[data-seq]");
+  if (!btn) return;
+  ev.preventDefault();
+  const seq = btn.dataset.seq
+    .replace(/\\x1b/g, "\x1b").replace(/\\x03/g, "\x03")
+    .replace(/\\x04/g, "\x04").replace(/\\t/g, "\t").replace(/\\r/g, "\r");
+  if (store.ws && store.ws.readyState === WebSocket.OPEN) store.ws.send(seq);
+  store.term.focus();
+});
+
+export function toggleMobileRawKeys(raw) {
+  const dock = document.getElementById("mob-kb-dock");
+  if (!dock) return;
+  dock.classList.toggle("raw-mode", Boolean(raw));
+  if (raw) {
+    store.term.focus();
+  } else {
+    setMobileCtrlArmed(false);
+    const inp = document.getElementById("mob-composer-input");
+    if (inp) inp.focus();
+  }
+  setTimeout(() => fitAndResize(false), 30);
+}
+
+export function sendMobileComposer(pressEnter = true) {
+  const inp = document.getElementById("mob-composer-input");
+  if (!inp || !store.ws || store.ws.readyState !== WebSocket.OPEN) return;
+  const text = inp.value;
+  if (!text && pressEnter) {
+    store.ws.send("\r");
+    return;
+  }
+  if (!text) return;
+  // Wrap in bracketed paste so multi-line prompts never prematurely trigger submit in TUI agents.
+  store.ws.send(`\x1b[200~${text}\x1b[201~`);
+  if (pressEnter) {
+    setTimeout(() => {
+      if (store.ws && store.ws.readyState === WebSocket.OPEN) store.ws.send("\r");
+    }, 30);
+  }
+  inp.value = "";
+  inp.style.height = "auto";
+  store.term.scrollToBottom();
+}
+
+store.mobComposerEl = document.getElementById("mob-composer-input");
+if (store.mobComposerEl) {
+  store.mobComposerEl.addEventListener("input", () => {
+    store.mobComposerEl.style.height = "auto";
+    store.mobComposerEl.style.height = Math.min(store.mobComposerEl.scrollHeight, 88) + "px";
+  });
+  store.mobComposerEl.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      ev.preventDefault();
+      sendMobileComposer(true);
+    }
+  });
+}
+
+
+// --- Universal Send File Path to Terminal ---
+export function flashSendPathBtn(label) {
+  const statusEl = document.getElementById("status-text");
+  if (!statusEl) return;
+  const prev = statusEl.dataset.prevLabel || statusEl.textContent || "Ready";
+  if (!store.sendPathToastTimer) statusEl.dataset.prevLabel = prev;
+  statusEl.textContent = label;
+  if (store.sendPathToastTimer) clearTimeout(store.sendPathToastTimer);
+  store.sendPathToastTimer = setTimeout(() => {
+    statusEl.textContent = statusEl.dataset.prevLabel || "Ready";
+    delete statusEl.dataset.prevLabel;
+    store.sendPathToastTimer = null;
+  }, 1500);
+}
+
+export function formatShellSafePath(token) {
+  const clean = String(token || "").replace(/[\r\n\x00-\x1f\x7f]/g, "");
+  if (!clean) return "";
+  if (/[\s"'`$\\;|&<>(){}\[\]*?~#!]/.test(clean)) {
+    return `'${clean.replace(/'/g, "'\\''")}'`;
+  }
+  return clean;
+}
+
+export function sendPathToTerminal(token) {
+  const safe = formatShellSafePath(token);
+  if (!safe) return false;
+  const text = `${safe} `;
+  if (store.term && store.ws && store.ws.readyState === WebSocket.OPEN) {
+    store.term.paste(text);
+    store.term.focus();
+    flashSendPathBtn("✓ Sent");
+    return true;
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(safe).catch(() => {});
+    flashSendPathBtn("📋 Copied");
+    return true;
+  }
+  return false;
+}
+
+export function getActiveFileTerminalRef() {
+  const usePane2 = store.isEditorSplit && store.activeEditorSubpane === 2 && store.pane2FileState && store.pane2FileState.path;
+  const fsObj = usePane2 ? store.pane2FileState : store.openFileState;
+  const edObj = usePane2 ? store.monacoEditor2 : store.monacoEditor;
+  if (!fsObj || !fsObj.path) return null;
+  if (fsObj.isSketch && fsObj.previewMode) {
+    return fsObj.path.replace(/\.sketch\.json$/i, ".png");
+  }
+  let ref = fsObj.path;
+  if (!fsObj.isBinary && !fsObj.mediaKind && !fsObj.previewMode && store.monacoReady && edObj) {
+    const sel = edObj.getSelection();
+    if (sel && !sel.isEmpty()) {
+      ref += sel.startLineNumber === sel.endLineNumber
+        ? `:${sel.startLineNumber}`
+        : `:${sel.startLineNumber}-${sel.endLineNumber}`;
+    }
+  }
+  return ref;
+}
+
+export function sendActiveFilePathToTerminal() {
+  const ref = getActiveFileTerminalRef();
+  if (!ref) return false;
+  return sendPathToTerminal(ref);
+}
+
+
+// --- Bottom Session Bar & WebSocket ---
+export function renderSessionBar() {
+  const bar = document.getElementById("session-bar-pills");
+  bar.innerHTML = '<span style="color:var(--muted);font-size:12px;margin-right:4px">Sessions:</span>';
+  if (store.appState.sessions.length === 0) {
+    const empty = document.createElement("span");
+    empty.style.color = "var(--muted)";
+    empty.style.fontSize = "12px";
+    empty.textContent = "None active";
+    bar.appendChild(empty);
+  } else {
+    const activeLocal = getActiveSession();
+    for (const s of store.appState.sessions) {
+      const pill = document.createElement("div");
+      pill.className = "session-pill" + (activeLocal && s.id === activeLocal.id ? " active" : "");
+      pill.dataset.sessionId = s.id;
+      const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
+      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${labelPart}`;
+      pill.onclick = async () => {
+        setClientSession(s.id);
+        saveNavCtxId(s.workspace_id, s.navigation_context_id);
+        await refreshState();
+        setMobilePane("terminal");
+      };
+      pill.ondblclick = () => renameSessionById(s.id, s.name);
+      bar.appendChild(pill);
+    }
+  }
+}
+
+export async function renameActiveSession() {
+  const s = getActiveSession();
+  if (s) await renameSessionById(s.id, s.name);
+}
+
+export async function renameSessionById(id, currentName) {
+  const next = prompt("Rename session:", currentName);
+  if (!next || !next.trim() || next.trim() === currentName) return;
+  await api(`/api/v1/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ name: next.trim() }) });
+  await refreshState();
+}
+
+export async function killActiveSession() {
+  const active = getActiveSession();
+  if (!active || !confirm(`Kill session '${active.name}'?`)) return;
+  await api(`/api/v1/sessions/${active.id}`, { method: "DELETE" });
+  await refreshState();
+}
+
+
+export function connectWs(sessionId, force = false) {
+  if (!force && store.ws && store.ws._sessionId === sessionId && store.ws.readyState === WebSocket.OPEN) return;
+  if (!force && store.ws && store.ws._sessionId === sessionId && store.ws.readyState === WebSocket.CONNECTING) {
+    const ageMs = Date.now() - (store.ws._createdAt || 0);
+    if (ageMs < 4000) return;
+  }
+  if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
+  if (store.wsConnectTimer) { clearTimeout(store.wsConnectTimer); store.wsConnectTimer = null; }
+  if (store.wsPingTimer) { clearTimeout(store.wsPingTimer); store.wsPingTimer = null; }
+  if (store.ws) { store.ws.onclose = null; store.ws.onerror = null; try { store.ws.close(); } catch (_) {} store.ws = null; }
+
+  store.term.reset();
+  store.fitAddon.fit();
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const url = `${proto}${location.host}/api/v1/sessions/${sessionId}/ws?cols=${store.term.cols}&rows=${store.term.rows}`;
+  const sock = new WebSocket(url);
+  sock.binaryType = "arraybuffer";
+  sock._sessionId = sessionId;
+  sock._createdAt = Date.now();
+  store.ws = sock;
+
+  // Never allow a mobile WebSocket to hang forever in CONNECTING after phone sleep.
+  store.wsConnectTimer = setTimeout(() => {
+    if (store.ws === sock && sock.readyState === WebSocket.CONNECTING) {
+      try { sock.close(); } catch (_) {}
+    }
+  }, 5000);
+
+  sock.onopen = () => {
+    if (store.wsConnectTimer) { clearTimeout(store.wsConnectTimer); store.wsConnectTimer = null; }
+    store.reconnectDelay = 500;
+    setStatus("ok", "Connected");
+    fitAndResize(isMobileViewport());
+    if (!isMobileViewport()) store.term.focus();
+  };
+  sock.onmessage = (ev) => {
+    if (typeof ev.data === "string" && ev.data === '{"type":"pong"}') {
+      if (store.wsPingTimer) { clearTimeout(store.wsPingTimer); store.wsPingTimer = null; }
+      return;
+    }
+    if (ev.data instanceof ArrayBuffer) store.term.write(new Uint8Array(ev.data));
+    else if (typeof ev.data === "string") store.term.write(ev.data);
+  };
+  sock.onclose = (ev) => {
+    if (store.wsConnectTimer) { clearTimeout(store.wsConnectTimer); store.wsConnectTimer = null; }
+    if (store.wsPingTimer) { clearTimeout(store.wsPingTimer); store.wsPingTimer = null; }
+    if (store.ws === sock) store.ws = null;
+    if (ev.code === 4000 || ev.reason === "session_exited") {
+      store.term.reset();
+      setStatus("ok", "Session exited");
+      refreshState();
+      return;
+    }
+    setStatus("err", "Reconnecting...");
+    store.reconnectTimer = setTimeout(() => {
+      store.reconnectDelay = Math.min(store.reconnectDelay * 1.5, 5000);
+      refreshState();
+    }, store.reconnectDelay);
+  };
+}
+
+// --- Bulletproof Mobile Wake-Up / Focus Auto-Restore (Health Probe + Ping/Pong Watchdog) ---
+export async function waitForDaemonReachable(maxAttempts = 4) {
+  for (let i = 0; i < maxAttempts; i++) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 2500);
+      const res = await fetch("/healthz", { cache: "no-store", signal: ctrl.signal });
+      clearTimeout(t);
+      if (res.ok) return true;
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
+export async function verifyOrReconnectOnResume(forceImmediately = false) {
+  if (store.resumeInFlight) return;
+  store.resumeInFlight = true;
+  try {
+    const reachable = await waitForDaemonReachable(4);
+    if (!reachable) {
+      setStatus("err", "Offline — retrying...");
+      return;
+    }
+    await refreshState().catch(() => {});
+    const active = getActiveSession();
+    if (!active) return;
+
+    if (forceImmediately || !store.ws || store.ws.readyState !== WebSocket.OPEN || store.ws._sessionId !== active.id) {
+      setStatus("err", "Reconnecting...");
+      connectWs(active.id, true);
+      return;
+    }
+
+    // Socket claims OPEN: prove it's not a half-open zombie TCP socket via 1.5s ping/pong probe.
+    if (store.wsPingTimer) { clearTimeout(store.wsPingTimer); store.wsPingTimer = null; }
+    const targetSock = store.ws;
+    store.wsPingTimer = setTimeout(() => {
+      store.wsPingTimer = null;
+      if (store.ws === targetSock) {
+        setStatus("err", "Reconnecting...");
+        connectWs(active.id, true);
+      }
+    }, 1500);
+    try {
+      targetSock.send('{"type":"ping"}');
+    } catch (_) {
+      if (store.wsPingTimer) { clearTimeout(store.wsPingTimer); store.wsPingTimer = null; }
+      connectWs(active.id, true);
+    }
+  } finally {
+    store.resumeInFlight = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    verifyOrReconnectOnResume(false);
+  }
+});
+window.addEventListener("focus", () => {
+  verifyOrReconnectOnResume(false);
+});
+window.addEventListener("pageshow", (ev) => {
+  if (ev.persisted) verifyOrReconnectOnResume(true);
+});
+window.addEventListener("online", () => {
+  verifyOrReconnectOnResume(true);
+});
+

@@ -1,0 +1,829 @@
+import { pluginLogsCache, store } from "./state.js";
+import { api, countSessionsForContext, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
+import { setMobilePane } from "./app.js";
+
+// --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
+export function folderBasename(rawPath) {
+  const cleaned = (rawPath || "").trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : cleaned;
+}
+
+export function syncWsNameFromPath() {
+  if (store.wsNameManuallyEdited || store.wsModalTargetId) return;
+  const primary = store.pendingWsRoots.length > 0 ? store.pendingWsRoots[0] : document.getElementById("ws-path").value;
+  const base = folderBasename(primary);
+  document.getElementById("ws-name").value = base;
+}
+
+export function renderPendingWsRoots() {
+  const box = document.getElementById("ws-roots-list");
+  box.innerHTML = "";
+  if (store.pendingWsRoots.length === 0) {
+    box.style.display = "none";
+    return;
+  }
+  box.style.display = "flex";
+  for (const r of store.pendingWsRoots) {
+    const chip = document.createElement("div");
+    chip.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;font-size:11.5px";
+    chip.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📁 ${escapeHtml(r)}</span>`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "tree-act-btn danger";
+    rm.textContent = "✕";
+    rm.onclick = () => {
+      store.pendingWsRoots = store.pendingWsRoots.filter((x) => x !== r);
+      renderPendingWsRoots();
+      syncWsNameFromPath();
+    };
+    chip.appendChild(rm);
+    box.appendChild(chip);
+  }
+}
+
+export function queueWorkspaceRoot() {
+  const p = document.getElementById("ws-path").value.trim().replace(/\/+$/, "") || "/";
+  if (!p || store.pendingWsRoots.includes(p)) return;
+  store.pendingWsRoots.push(p);
+  renderPendingWsRoots();
+  syncWsNameFromPath();
+}
+
+export function renderWsDefaultBctxOptions() {
+  const sel = document.getElementById("ws-default-bctx");
+  if (!sel) return;
+  sel.innerHTML = "";
+  const noneOpt = document.createElement("option");
+  noneOpt.value = "";
+  noneOpt.textContent = "Auto (Personal / first profile)";
+  sel.appendChild(noneOpt);
+  for (const bc of (store.appState.browsing_contexts || [])) {
+    const opt = document.createElement("option");
+    opt.value = bc.id;
+    opt.textContent = `${bc.name} (${bc.id})`;
+    sel.appendChild(opt);
+  }
+}
+
+export function openWorkspaceModal() {
+  store.wsModalTargetId = null;
+  store.pendingWsRoots = [];
+  store.wsNameManuallyEdited = false;
+  store.wsPathManuallyEdited = false;
+  document.getElementById("ws-modal-title").textContent = "Add Workspace";
+  document.getElementById("btn-submit-ws").textContent = "Add Workspace";
+  document.getElementById("btn-ws-add-root").style.display = "inline-block";
+  document.getElementById("ws-name-field").style.display = "flex";
+  const bctxField = document.getElementById("ws-default-bctx-field");
+  if (bctxField) bctxField.style.display = "flex";
+  renderWsDefaultBctxOptions();
+  document.getElementById("ws-name").value = "";
+  document.getElementById("ws-path").value = "";
+  renderPendingWsRoots();
+  const box = document.getElementById("ws-dir-browser");
+  box.classList.add("open");
+  document.getElementById("btn-toggle-ws-browser").textContent = "📁 Hide Browser";
+  document.getElementById("ws-modal").classList.add("open");
+  const startPath = getActiveWorkspace()?.root_path || "";
+  loadWsBrowseDir(startPath, true);
+}
+
+export function openAddRootModal(wsId, wsName) {
+  store.wsModalTargetId = wsId;
+  store.pendingWsRoots = [];
+  store.wsNameManuallyEdited = true;
+  store.wsPathManuallyEdited = false;
+  document.getElementById("ws-modal-title").textContent = `Add Root Folder to ${wsName}`;
+  document.getElementById("btn-submit-ws").textContent = "Add Folder";
+  document.getElementById("btn-ws-add-root").style.display = "none";
+  document.getElementById("ws-name-field").style.display = "none";
+  const bctxField = document.getElementById("ws-default-bctx-field");
+  if (bctxField) bctxField.style.display = "none";
+  document.getElementById("ws-path").value = "";
+  renderPendingWsRoots();
+  const box = document.getElementById("ws-dir-browser");
+  box.classList.add("open");
+  document.getElementById("btn-toggle-ws-browser").textContent = "📁 Hide Browser";
+  document.getElementById("ws-modal").classList.add("open");
+  const wsObj = store.appState.workspaces.find((w) => w.id === wsId);
+  loadWsBrowseDir(wsObj?.root_path || "", true);
+}
+
+export async function toggleWsDirBrowser() {
+  const box = document.getElementById("ws-dir-browser");
+  const btn = document.getElementById("btn-toggle-ws-browser");
+  if (box.classList.contains("open")) {
+    box.classList.remove("open");
+    btn.textContent = "📁 Browse Folders";
+    return;
+  }
+  box.classList.add("open");
+  btn.textContent = "📁 Hide Browser";
+  await loadWsBrowseDir(document.getElementById("ws-path").value.trim(), false);
+}
+
+export async function loadWsBrowseDir(path, isInitial = false) {
+  try {
+    const data = await api(`/api/v1/fs/browse?path=${encodeURIComponent(path || "")}`);
+    const pathInput = document.getElementById("ws-path");
+    const canAutoFill = !isInitial || (!store.wsPathManuallyEdited && pathInput.value.trim() === "" && document.activeElement !== pathInput);
+    if (canAutoFill) {
+      pathInput.value = data.current;
+      syncWsNameFromPath();
+    }
+    const sc = document.getElementById("ws-dir-shortcuts");
+    sc.innerHTML = "";
+    for (const s of data.shortcuts || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "xs-btn";
+      btn.textContent = s.name;
+      btn.onclick = () => loadWsBrowseDir(s.path, false);
+      sc.appendChild(btn);
+    }
+    const list = document.getElementById("ws-dir-list");
+    list.innerHTML = "";
+    if (data.parent) {
+      const up = document.createElement("div");
+      up.className = "dir-item";
+      up.innerHTML = `<span>⬆️ ..</span><span style="color:var(--muted)">${escapeHtml(data.parent)}</span>`;
+      up.onclick = () => loadWsBrowseDir(data.parent, false);
+      list.appendChild(up);
+    }
+    for (const d of data.directories || []) {
+      const row = document.createElement("div");
+      row.className = "dir-item";
+      row.dataset.dirPath = d.path;
+      row.innerHTML = `<span>📁 ${escapeHtml(d.name)}</span>${d.is_git_repo ? '<span class="ctx-badge">git</span>' : ""}`;
+      row.onclick = () => loadWsBrowseDir(d.path, false);
+      list.appendChild(row);
+    }
+  } catch (_) {}
+}
+
+export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
+  if (store.appState.workspaces.length === 0) {
+    openWorkspaceModal();
+    return;
+  }
+  store.pendingWizardCtxId = preferredCtxId || null;
+  const sel = document.getElementById("sess-ws");
+  sel.innerHTML = "";
+  const targetWsId = preferredWsId || getActiveWorkspace()?.id;
+  for (const w of store.appState.workspaces) {
+    const opt = document.createElement("option");
+    opt.value = w.id;
+    opt.textContent = `${w.name} (${w.root_path})`;
+    if (targetWsId && w.id === targetWsId) opt.selected = true;
+    sel.appendChild(opt);
+  }
+  syncWizardNavContexts();
+  store.pendingWizardCtxId = null;
+
+  document.getElementById("sess-args").value = "";
+  document.getElementById("sess-label").value = "";
+  document.getElementById("env-rows").innerHTML = "";
+  document.getElementById("dotenv-paste-wrap").style.display = "none";
+  document.getElementById("dir-browser").classList.remove("open");
+  document.getElementById("chk-sess-mouse").checked = true;
+  document.getElementById("chk-save-profile").checked = false;
+  document.getElementById("save-profile-wrap").style.display = "none";
+  syncWizardWorkdirFromWorkspace();
+  const firstProfile = (store.appState.profiles || [])[0] || null;
+  renderPresetPills(firstProfile ? firstProfile.id : null);
+  if (firstProfile) {
+    applyPreset(firstProfile);
+  } else {
+    document.getElementById("sess-cmd").value = "";
+    document.getElementById("sess-name").value = "shell";
+  }
+  document.getElementById("sess-modal").classList.add("open");
+}
+
+export function syncWizardWorkdirFromWorkspace() {
+  const wsId = document.getElementById("sess-ws").value;
+  const w = store.appState.workspaces.find((x) => x.id === wsId);
+  if (w) document.getElementById("sess-workdir").value = w.root_path;
+}
+
+export function syncWizardCloneRow() {
+  const navSel = document.getElementById("sess-nav-ctx");
+  const cloneRow = document.getElementById("sess-clone-nav-row");
+  if (cloneRow && navSel) {
+    cloneRow.style.display = navSel.value === "" ? "flex" : "none";
+  }
+}
+
+export function syncWizardNavContexts() {
+  const wsId = document.getElementById("sess-ws").value;
+  const navSel = document.getElementById("sess-nav-ctx");
+  const cloneSel = document.getElementById("sess-clone-nav-ctx");
+  navSel.innerHTML = "";
+  const freshOpt = document.createElement("option");
+  freshOpt.value = "";
+  freshOpt.textContent = "✨ + Create new context (named after session)";
+  navSel.appendChild(freshOpt);
+
+  if (cloneSel) {
+    cloneSel.innerHTML = "";
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = "";
+    emptyOpt.textContent = "Start empty";
+    cloneSel.appendChild(emptyOpt);
+  }
+
+  const wsContexts = (store.appState.navigation_contexts || []).filter((c) => !wsId || c.workspace_id === wsId);
+  for (const ctx of wsContexts) {
+    const opt = document.createElement("option");
+    opt.value = ctx.id;
+    const linkedCount = countSessionsForContext(ctx.id);
+    const statusTag = linkedCount > 0 ? `${linkedCount} active` : "standalone";
+    opt.textContent = `🗂 ${ctx.name} (${(ctx.tabs || []).length} tabs, ${statusTag})`;
+    if (store.pendingWizardCtxId && ctx.id === store.pendingWizardCtxId) opt.selected = true;
+    navSel.appendChild(opt);
+
+    if (cloneSel) {
+      const cOpt = document.createElement("option");
+      cOpt.value = ctx.id;
+      cOpt.textContent = `Clone from: ${ctx.name} (${(ctx.tabs || []).length} tabs)`;
+      cloneSel.appendChild(cOpt);
+    }
+  }
+  syncWizardCloneRow();
+}
+
+export async function toggleDirBrowser() {
+  const box = document.getElementById("dir-browser");
+  if (box.classList.contains("open")) {
+    box.classList.remove("open");
+    return;
+  }
+  box.classList.add("open");
+  const current = document.getElementById("sess-workdir").value.trim();
+  await loadBrowseDir(current);
+}
+
+export async function loadBrowseDir(path) {
+  try {
+    const data = await api(`/api/v1/fs/browse?path=${encodeURIComponent(path || "")}`);
+    document.getElementById("sess-workdir").value = data.current;
+    const sc = document.getElementById("dir-shortcuts");
+    sc.innerHTML = "";
+    for (const s of data.shortcuts || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "xs-btn";
+      btn.textContent = s.name;
+      btn.onclick = () => loadBrowseDir(s.path);
+      sc.appendChild(btn);
+    }
+    const list = document.getElementById("dir-list");
+    list.innerHTML = "";
+    if (data.parent) {
+      const up = document.createElement("div");
+      up.className = "dir-item";
+      up.innerHTML = `<span>⬆️ ..</span><span style="color:var(--muted)">${escapeHtml(data.parent)}</span>`;
+      up.onclick = () => loadBrowseDir(data.parent);
+      list.appendChild(up);
+    }
+    for (const d of data.directories || []) {
+      const row = document.createElement("div");
+      row.className = "dir-item";
+      row.innerHTML = `<span>📁 ${escapeHtml(d.name)}</span>${d.is_git_repo ? '<span class="ctx-badge">git</span>' : ""}`;
+      row.onclick = () => loadBrowseDir(d.path);
+      list.appendChild(row);
+    }
+  } catch (_) {}
+}
+
+export function toggleDotenvPaste() {
+  const wrap = document.getElementById("dotenv-paste-wrap");
+  wrap.style.display = wrap.style.display === "flex" ? "none" : "flex";
+}
+
+export function applyDotenvPaste() {
+  const text = document.getElementById("dotenv-textarea").value;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const idx = line.indexOf("=");
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, "");
+    if (k) addEnvRow("env-rows", k, v);
+  }
+  document.getElementById("dotenv-textarea").value = "";
+  document.getElementById("dotenv-paste-wrap").style.display = "none";
+}
+
+export function renderPresetPills(activeId) {
+  const wrap = document.getElementById("preset-pills");
+  wrap.innerHTML = "";
+  const all = store.appState.profiles || [];
+  if (all.length === 0) {
+    wrap.innerHTML = '<span style="font-size:12px;color:var(--muted)">No saved profiles. Create one in ⚙️ Profiles.</span>';
+    return;
+  }
+  for (const p of all) {
+    const pill = document.createElement("span");
+    pill.className = "preset-pill" + (p.id === activeId ? " active" : "");
+    pill.dataset.profileId = p.id;
+    pill.innerHTML = `<span>${escapeHtml(p.icon || "⚡")} ${escapeHtml(p.name)}</span>`;
+    pill.onclick = () => {
+      renderPresetPills(p.id);
+      applyPreset(p);
+    };
+    wrap.appendChild(pill);
+  }
+}
+
+export function applyPreset(preset) {
+  document.getElementById("sess-cmd").value = preset.command || "";
+  document.getElementById("sess-args").value = (preset.args || []).join(" ");
+  document.getElementById("sess-name").value = preset.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  document.getElementById("chk-sess-mouse").checked = preset.mouse_mode !== false;
+  if (preset.default_dir) {
+    document.getElementById("sess-workdir").value = preset.default_dir;
+  } else {
+    syncWizardWorkdirFromWorkspace();
+  }
+  const envWrap = document.getElementById("env-rows");
+  envWrap.innerHTML = "";
+  for (const [k, v] of Object.entries(preset.env || {})) addEnvRow("env-rows", k, v);
+}
+
+export function addEnvRow(containerId, k = "", v = "") {
+  const row = document.createElement("div");
+  row.className = "env-row";
+  row.innerHTML = `<input class="env-k" placeholder="KEY" value="${escapeHtml(k)}" /><input class="env-v" placeholder="VALUE" value="${escapeHtml(v)}" /><button type="button" class="icon-btn" data-action="remove-env-row">✕</button>`;
+  document.getElementById(containerId).appendChild(row);
+}
+
+export function collectEnvRows(containerId) {
+  const env = {};
+  document.querySelectorAll(`#${containerId} .env-row`).forEach((r) => {
+    const k = r.querySelector(".env-k").value.trim();
+    const v = r.querySelector(".env-v").value;
+    if (k) env[k] = v;
+  });
+  return env;
+}
+
+// --- Home LAN Popover + Generic Plugin Slot Pills ---
+
+export function closeAllPluginPopovers() {
+  store.openPluginPopoverId = null;
+  if (store.pluginPollTimer) { clearInterval(store.pluginPollTimer); store.pluginPollTimer = null; }
+  document.querySelectorAll(".plugin-popover").forEach((el) => el.classList.remove("open"));
+}
+
+export async function toggleIngressPopover(kind) {
+  if (kind !== "lan") return;
+  closeAllPluginPopovers();
+  const pop = document.getElementById("lan-popover");
+  if (pop.classList.contains("open")) {
+    pop.classList.remove("open");
+    return;
+  }
+  document.getElementById("lan-pop-error").style.display = "none";
+  pop.classList.add("open");
+  try {
+    store.lastIngressStatus = await api("/api/v1/ingress");
+    renderLanPopover(store.lastIngressStatus);
+  } catch (e) {
+    const el = document.getElementById("lan-pop-error");
+    el.textContent = e.message;
+    el.style.display = "block";
+  }
+}
+
+export function renderLanPopover(st) {
+  document.getElementById("lan-dot").className = "dot " + (st.lan_enabled ? "ok" : "off");
+  const lanStatus = document.getElementById("net-lan-status");
+  const lanBtn = document.getElementById("btn-toggle-lan");
+  const lanDetails = document.getElementById("net-lan-details");
+  lanStatus.textContent = st.lan_enabled ? "Active" : "Disabled";
+  lanStatus.style.color = st.lan_enabled ? "var(--green)" : "var(--muted)";
+  lanBtn.textContent = st.lan_enabled ? "Disable LAN" : "Enable LAN";
+  lanBtn.className = st.lan_enabled ? "danger" : "primary";
+  lanBtn.disabled = !st.can_manage;
+
+  if (st.lan_enabled) {
+    lanDetails.style.display = "flex";
+    document.getElementById("net-lan-url").textContent = st.lan_url || "";
+    document.getElementById("net-lan-mac").textContent = st.gateway_mac || "";
+    const pairWrap = document.getElementById("net-lan-pair-wrap");
+    if (st.lan_pairing_url) {
+      pairWrap.style.display = "flex";
+      document.getElementById("net-lan-pair-url").value = st.lan_pairing_url;
+    } else {
+      pairWrap.style.display = "none";
+    }
+  } else {
+    lanDetails.style.display = "none";
+  }
+  document.getElementById("lan-readonly-note").style.display = st.can_manage ? "none" : "block";
+}
+
+export async function toggleLanFromUi() {
+  if (!store.lastIngressStatus) return;
+  document.getElementById("lan-pop-error").style.display = "none";
+  const next = !store.lastIngressStatus.lan_enabled;
+  try {
+    store.lastIngressStatus = await api("/api/v1/ingress/lan", {
+      method: "POST",
+      body: JSON.stringify({ enabled: next }),
+    });
+    renderLanPopover(store.lastIngressStatus);
+    await refreshState();
+  } catch (e) {
+    const el = document.getElementById("lan-pop-error");
+    el.textContent = e.message;
+    el.style.display = "block";
+  }
+}
+
+export async function copyLanPairUrl() {
+  const val = document.getElementById("net-lan-pair-url").value;
+  if (!val) return;
+  await navigator.clipboard.writeText(val).catch(() => {});
+  const btn = document.getElementById("btn-copy-lan-pair");
+  btn.textContent = "✅ Copied";
+  setTimeout(() => { btn.textContent = "📋 Copy"; }, 1500);
+}
+
+export function pluginDotClass(state) {
+  if (state === "active") return "ok";
+  if (state === "starting" || state === "needs_action") return "warn";
+  if (state === "error") return "err";
+  return "off";
+}
+
+export function pluginStateLabel(state) {
+  const map = { active: "Active", starting: "Starting…", needs_action: "Action Required", error: "Error", stopped: "Stopped" };
+  return map[state] || "Stopped";
+}
+
+
+export async function fetchPluginLogs(pluginId) {
+  try {
+    const res = await api(`/api/v1/plugins/${encodeURIComponent(pluginId)}/logs`);
+    pluginLogsCache[pluginId] = res.logs || "(no logs yet)";
+  } catch (e) {
+    pluginLogsCache[pluginId] = `Error loading logs: ${e.message}`;
+  }
+  renderPluginPills();
+}
+
+export async function refreshPlugins() {
+  store.discoveredPlugins = await api("/api/v1/plugins");
+  const container = document.getElementById("plugin-pills");
+  if (container && container.contains(document.activeElement) && document.activeElement.tagName === "INPUT") {
+    return;
+  }
+  renderPluginPills();
+}
+
+export function renderPluginPills() {
+  const container = document.getElementById("plugin-pills");
+  if (!container) return;
+  container.innerHTML = "";
+  for (const p of store.discoveredPlugins) {
+    if (p.slot !== "ingress") continue;
+    const wrap = document.createElement("div");
+    wrap.className = "net-wrap";
+    const isOpen = store.openPluginPopoverId === p.id;
+    const isRunning = p.state === "active" || p.state === "starting" || p.state === "needs_action";
+
+    const btn = document.createElement("button");
+    btn.className = "net-btn";
+    btn.dataset.pluginBtn = p.id;
+    btn.innerHTML = `<span class="dot ${pluginDotClass(p.state)}"></span><span>${escapeHtml(p.label)}</span>`;
+    btn.onclick = async () => {
+      document.getElementById("lan-popover").classList.remove("open");
+      if (store.openPluginPopoverId === p.id) {
+        closeAllPluginPopovers();
+        return;
+      }
+      store.openPluginPopoverId = p.id;
+      await refreshPlugins();
+      if (store.openPluginPopoverId !== p.id) return;
+      if (store.pluginPollTimer) clearInterval(store.pluginPollTimer);
+      store.pluginPollTimer = setInterval(() => {
+        if (!store.openPluginPopoverId) {
+          clearInterval(store.pluginPollTimer);
+          store.pluginPollTimer = null;
+          return;
+        }
+        const cur = store.discoveredPlugins.find((x) => x.id === store.openPluginPopoverId);
+        if (cur && (cur.state === "starting" || cur.state === "needs_action")) {
+          refreshPlugins().catch(() => {});
+        }
+      }, 2000);
+    };
+    wrap.appendChild(btn);
+
+    const pop = document.createElement("div");
+    pop.className = "net-popover plugin-popover" + (isOpen ? " open" : "");
+    pop.dataset.pluginPopover = p.id;
+
+    let safeUrl = null;
+    if (p.url) {
+      try {
+        const parsed = new URL(p.url);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          safeUrl = parsed.href;
+        }
+      } catch (_) {}
+    }
+    const urlSection = safeUrl
+      ? `<div style="display:flex;gap:6px;align-items:center;padding-top:6px;border-top:1px solid var(--border)">
+           <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--accent);font-size:12px">${escapeHtml(p.url_label || safeUrl)} ↗</a>
+           <button type="button" class="xs-btn" data-copy-url="${escapeHtml(safeUrl)}">📋 Copy</button>
+         </div>`
+      : "";
+    const currentRemoteUser = (store.appState && store.appState.remote_allowed_user) ? store.appState.remote_allowed_user : "";
+    const remoteUserSection = p.can_manage
+      ? `<div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--border)">
+           <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)">
+             <span>Allowed remote user</span>
+             ${currentRemoteUser ? `<span style="color:var(--green)">✓ Active</span>` : `<span style="color:var(--amber, #f59e0b)">Required</span>`}
+           </div>
+           <div style="display:flex;gap:6px;align-items:center">
+             <input type="text" data-remote-user-input value="${escapeHtml(currentRemoteUser)}" placeholder="you@example.com" style="flex:1;min-width:0;font-size:12px;padding:4px 6px" />
+             <button type="button" class="xs-btn" data-save-remote-user>Save</button>
+           </div>
+         </div>`
+      : "";
+    const showLogs = p.can_manage && store.openPluginLogsId === p.id;
+    const logsSection = showLogs
+      ? `<div style="display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--border)">
+           <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)">
+             <span>Recent logs</span>
+             <button type="button" class="xs-btn" data-plugin-logs-refresh>↻ Refresh</button>
+           </div>
+           <pre data-plugin-logs style="margin:0;padding:6px;max-height:180px;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:4px;font-size:10.5px;line-height:1.35;white-space:pre-wrap;word-break:break-all;color:var(--fg)">${escapeHtml(pluginLogsCache[p.id] || "Loading logs…")}</pre>
+         </div>`
+      : "";
+    const roNote = p.can_manage
+      ? ""
+      : `<div style="font-size:11px;color:var(--muted)">ℹ️ Controlled from the host UI (<code>127.0.0.1:7000</code>).</div>`;
+
+    pop.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:13px">${escapeHtml(p.label)}</strong>
+        <span class="ctx-badge">${escapeHtml(pluginStateLabel(p.state))}</span>
+      </div>
+      ${p.summary ? `<div style="font-size:11.5px;color:var(--muted)">${escapeHtml(p.summary)}</div>` : ""}
+      ${urlSection}
+      ${remoteUserSection}
+      ${logsSection}
+      <div class="plugin-err" style="color:var(--red);font-size:11.5px;display:none"></div>
+      ${roNote}
+      <div style="display:flex;gap:6px;align-items:center">
+        <button type="button" style="flex:1" class="${isRunning ? "danger" : "primary"}" data-plugin-action="${isRunning ? "stop" : "start"}" ${p.can_manage ? "" : "disabled"}>
+          ${isRunning ? `Stop ${escapeHtml(p.label)}` : `Start ${escapeHtml(p.label)}`}
+        </button>
+        ${p.can_manage ? `<button type="button" class="xs-btn" data-plugin-logs-toggle>${showLogs ? "Hide logs" : "📋 Logs"}</button>` : ""}
+      </div>`;
+
+    const logsToggleBtn = pop.querySelector("[data-plugin-logs-toggle]");
+    if (logsToggleBtn) {
+      logsToggleBtn.onclick = async () => {
+        if (store.openPluginLogsId === p.id) {
+          store.openPluginLogsId = null;
+          renderPluginPills();
+        } else {
+          store.openPluginLogsId = p.id;
+          renderPluginPills();
+          await fetchPluginLogs(p.id);
+        }
+      };
+    }
+    const logsRefreshBtn = pop.querySelector("[data-plugin-logs-refresh]");
+    if (logsRefreshBtn) {
+      logsRefreshBtn.onclick = async () => {
+        await fetchPluginLogs(p.id);
+      };
+    }
+    const logsPre = pop.querySelector("[data-plugin-logs]");
+    if (logsPre) {
+      logsPre.scrollTop = logsPre.scrollHeight;
+    }
+
+    const saveRemoteBtn = pop.querySelector("[data-save-remote-user]");
+    const remoteInput = pop.querySelector("[data-remote-user-input]");
+    if (saveRemoteBtn && remoteInput) {
+      saveRemoteBtn.onclick = async () => {
+        const errEl = pop.querySelector(".plugin-err");
+        errEl.style.display = "none";
+        saveRemoteBtn.disabled = true;
+        try {
+          const res = await api("/api/v1/ingress/remote-user", {
+            method: "PUT",
+            body: JSON.stringify({ allowed_user: remoteInput.value.trim() || null }),
+          });
+          if (store.appState) store.appState.remote_allowed_user = res.remote_allowed_user;
+          saveRemoteBtn.textContent = "✅ Saved";
+          setTimeout(() => { renderPluginPills(); }, 600);
+        } catch (e) {
+          errEl.textContent = e.message;
+          errEl.style.display = "block";
+          saveRemoteBtn.disabled = false;
+        }
+      };
+    }
+
+    const copyBtn = pop.querySelector("[data-copy-url]");
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        await navigator.clipboard.writeText(copyBtn.dataset.copyUrl).catch(() => {});
+        copyBtn.textContent = "✅ Copied";
+        setTimeout(() => { copyBtn.textContent = "📋 Copy"; }, 1500);
+      };
+    }
+    const actBtn = pop.querySelector("[data-plugin-action]");
+    actBtn.onclick = async () => {
+      const action = actBtn.dataset.pluginAction;
+      const errEl = pop.querySelector(".plugin-err");
+      errEl.style.display = "none";
+      actBtn.disabled = true;
+      try {
+        await api(`/api/v1/plugins/${encodeURIComponent(p.id)}/${action}`, { method: "POST" });
+        await refreshPlugins();
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = "block";
+        actBtn.disabled = false;
+      }
+    };
+    wrap.appendChild(pop);
+    container.appendChild(wrap);
+  }
+}
+
+// --- Manage Profiles Modal (Full CRUD) ---
+export function openProfilesModal() {
+  closeProfileForm();
+  renderProfilesGrid();
+  document.getElementById("profiles-modal").classList.add("open");
+}
+
+export function renderProfilesGrid() {
+  const grid = document.getElementById("profiles-grid");
+  grid.innerHTML = "";
+  const custom = store.appState.profiles || [];
+  if (custom.length === 0) {
+    grid.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px">No profiles yet. Click "+ New Profile" to create one.</div>';
+    return;
+  }
+  for (const p of custom) {
+    const card = document.createElement("div");
+    card.className = "profile-card";
+    card.dataset.profileId = p.id;
+    const cmdText = [p.command || "(shell)", ...(p.args || [])].join(" ");
+    const envCount = Object.keys(p.env || {}).length;
+    card.innerHTML = `
+      <div class="profile-card-info">
+        <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span></div>
+        <div class="profile-card-cmd">${escapeHtml(cmdText)}${p.default_dir ? " • " + escapeHtml(p.default_dir) : ""}${envCount ? ` • ${envCount} env` : ""} • mouse:${p.mouse_mode !== false ? "on" : "off"}</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0">
+        <button class="xs-btn" data-edit="1">Edit</button>
+        <button class="xs-btn danger" data-del="1">Delete</button>
+      </div>`;
+    card.querySelector('[data-edit="1"]').onclick = () => openProfileForm(p);
+    card.querySelector('[data-del="1"]').onclick = async () => {
+      await api(`/api/v1/profiles/${p.id}`, { method: "DELETE" });
+      store.appState = await api("/api/v1/state");
+      renderProfilesGrid();
+    };
+    grid.appendChild(card);
+  }
+}
+
+export function openProfileForm(profile) {
+  const form = document.getElementById("profile-form-card");
+  form.classList.add("open");
+  document.getElementById("prof-env-rows").innerHTML = "";
+  if (profile) {
+    document.getElementById("profile-form-title").textContent = `Edit Profile: ${profile.name}`;
+    document.getElementById("prof-edit-id").value = profile.id;
+    document.getElementById("prof-icon").value = profile.icon || "⚡";
+    document.getElementById("prof-name").value = profile.name;
+    document.getElementById("prof-cmd").value = profile.command || "";
+    document.getElementById("prof-args").value = (profile.args || []).join(" ");
+    document.getElementById("prof-dir").value = profile.default_dir || "";
+    document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
+    for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
+  } else {
+    document.getElementById("profile-form-title").textContent = "Create New Profile";
+    document.getElementById("prof-edit-id").value = "";
+    document.getElementById("prof-icon").value = "⚡";
+    document.getElementById("prof-name").value = "";
+    document.getElementById("prof-cmd").value = "";
+    document.getElementById("prof-args").value = "";
+    document.getElementById("prof-dir").value = "";
+    document.getElementById("prof-mouse").checked = true;
+  }
+}
+
+export function closeProfileForm() {
+  document.getElementById("profile-form-card").classList.remove("open");
+}
+
+export async function saveProfileForm() {
+  const editId = document.getElementById("prof-edit-id").value.trim();
+  const payload = {
+    name: document.getElementById("prof-name").value.trim(),
+    icon: document.getElementById("prof-icon").value.trim() || "⚡",
+    command: document.getElementById("prof-cmd").value.trim(),
+    args: document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean),
+    default_dir: document.getElementById("prof-dir").value.trim() || null,
+    env: collectEnvRows("prof-env-rows"),
+    mouse_mode: document.getElementById("prof-mouse").checked,
+  };
+  if (!payload.name) { alert("Profile name is required."); return; }
+  if (editId) {
+    await api(`/api/v1/profiles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
+  } else {
+    await api("/api/v1/profiles", { method: "POST", body: JSON.stringify(payload) });
+  }
+  store.appState = await api("/api/v1/state");
+  closeProfileForm();
+  renderProfilesGrid();
+}
+
+export function closeModals() {
+  store.recordingShortcutId = null;
+  document.querySelectorAll(".modal-bg").forEach((m) => m.classList.remove("open"));
+}
+
+export async function submitWorkspace() {
+  const typedPath = document.getElementById("ws-path").value.trim();
+  if (store.wsModalTargetId) {
+    if (!typedPath) return;
+    await api(`/api/v1/workspaces/${store.wsModalTargetId}/roots`, {
+      method: "POST",
+      body: JSON.stringify({ path: typedPath }),
+    });
+    store.dirCache.clear();
+    store.expandedDirs.clear();
+    closeModals();
+    await refreshState();
+    return;
+  }
+  const allRoots = [...store.pendingWsRoots];
+  if (typedPath && !allRoots.includes(typedPath)) allRoots.push(typedPath);
+  if (allRoots.length === 0) return;
+  const root_path = allRoots[0];
+  const extra_roots = allRoots.slice(1);
+  const name = document.getElementById("ws-name").value.trim() || folderBasename(root_path);
+  const default_browsing_context_id = document.getElementById("ws-default-bctx")?.value || null;
+  await api("/api/v1/workspaces", {
+    method: "POST",
+    body: JSON.stringify({ name, root_path, extra_roots, default_browsing_context_id }),
+  });
+  closeModals();
+  await refreshState();
+}
+
+export async function submitSession() {
+  const workspace_id = document.getElementById("sess-ws").value;
+  const name = document.getElementById("sess-name").value.trim() || "shell";
+  const command = document.getElementById("sess-cmd").value.trim();
+  const args = document.getElementById("sess-args").value.trim().split(/\s+/).filter(Boolean);
+  const label = document.getElementById("sess-label").value.trim() || null;
+  const working_dir = document.getElementById("sess-workdir").value.trim() || null;
+  const env = collectEnvRows("env-rows");
+  const mouse_mode = document.getElementById("chk-sess-mouse").checked;
+  const navigation_context_id = document.getElementById("sess-nav-ctx").value || null;
+  const clone_from_context_id = !navigation_context_id
+    ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
+    : null;
+
+  if (document.getElementById("chk-save-profile").checked) {
+    const pname = document.getElementById("save-profile-name").value.trim() || name;
+    await api("/api/v1/profiles", {
+      method: "POST",
+      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode }),
+    });
+  }
+  const created = await api("/api/v1/sessions", {
+    method: "POST",
+    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, navigation_context_id, clone_from_context_id }),
+  });
+  if (created && created.session_id) {
+    setClientSession(created.session_id);
+  }
+  closeModals();
+  await refreshState();
+  setMobilePane("terminal");
+}
+
+export function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
