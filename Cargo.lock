@@ -192,7 +192,7 @@ checksum = "fd16c4719339c4530435d38e511904438d07cce7950afa3718a84ac36c10e89e"
 
 [[package]]
 name = "cockpit-core"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit-ingress"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit-session"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "cockpit-core",
  "portable-pty",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit-testing"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "axum",
  "cargo_metadata",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "cockpitd"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "axum",
  "blake3",
