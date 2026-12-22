@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,45 +36,14 @@ pub struct PluginLocks {
 
 impl PluginLocks {
     pub fn lock_for(&self, id: &PluginId) -> Arc<tokio::sync::Mutex<()>> {
-        if let Ok(mut map) = self.inner.lock() {
-            return map
-                .entry(id.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone();
-        }
-        Arc::new(tokio::sync::Mutex::new(()))
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
-}
-
-fn systemd_user_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("systemd").join("user"))
-}
-
-fn runtime_cockpit_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)?;
-    Some(base.join("cockpit"))
-}
-
-fn cockpit_config_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("cockpit"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,7 +83,7 @@ pub fn load_remote_allowed_user_from_dir(config_dir: &Path) -> Option<String> {
 /// Loads persisted `remote.json` from `$XDG_CONFIG_HOME/cockpit`.
 #[must_use]
 pub fn load_remote_allowed_user() -> Option<String> {
-    let dir = cockpit_config_dir()?;
+    let dir = crate::paths::cockpit_config_dir()?;
     load_remote_allowed_user_from_dir(&dir)
 }
 
@@ -176,8 +145,8 @@ pub fn save_remote_allowed_user_to_dir(
 
 /// Atomically persists (or removes) `$XDG_CONFIG_HOME/cockpit/remote.json` (`0600`).
 pub fn save_remote_allowed_user(user: Option<&str>) -> Result<Option<String>, String> {
-    let dir =
-        cockpit_config_dir().ok_or_else(|| "cannot resolve XDG_CONFIG_HOME or HOME".to_owned())?;
+    let dir = crate::paths::cockpit_config_dir()
+        .ok_or_else(|| "cannot resolve XDG_CONFIG_HOME or HOME".to_owned())?;
     save_remote_allowed_user_to_dir(&dir, user)
 }
 
@@ -237,7 +206,7 @@ pub fn parse_unit_metadata(id: PluginId, contents: &str) -> DiscoveredPlugin {
 /// Discovers all valid `cockpit-plugin-<id>.service` units in `$XDG_CONFIG_HOME/systemd/user/`.
 #[must_use]
 pub fn discover_plugins() -> Vec<DiscoveredPlugin> {
-    let Some(dir) = systemd_user_dir() else {
+    let Some(dir) = crate::paths::systemd_user_dir() else {
         return Vec::new();
     };
     discover_plugins_in_dir(&dir)
@@ -301,7 +270,7 @@ pub async fn inspect_plugin(plugin: &DiscoveredPlugin, can_manage: bool) -> Plug
     let systemd_state = query_systemd_state(&unit).await;
 
     let status_file = if systemd_state != PluginState::Stopped {
-        runtime_cockpit_dir()
+        crate::paths::runtime_cockpit_dir()
             .map(|d| {
                 d.join("plugins")
                     .join(format!("{}.status.json", plugin.id.as_str()))
@@ -445,7 +414,7 @@ pub async fn read_plugin_logs(id: &PluginId) -> Result<String, String> {
 /// for external reverse proxies and containerized tunnels (physically separate from loopback trust).
 #[cfg(unix)]
 pub async fn serve_remote_ingress_unix_socket(router: Router, shutdown_rx: watch::Receiver<bool>) {
-    let Some(dir) = runtime_cockpit_dir() else {
+    let Some(dir) = crate::paths::runtime_cockpit_dir() else {
         tracing::warn!("XDG_RUNTIME_DIR not set; skipping remote-ingress.sock listener");
         return;
     };

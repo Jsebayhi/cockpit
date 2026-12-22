@@ -9,9 +9,9 @@ use cockpit_ingress::IngressMode;
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
 use cockpitd::lan::{
-    cockpit_state_dir, ensure_lan_pairing_token, ensure_lan_tls_acceptor, serve_lan_https,
-    LanConfig,
+    ensure_lan_pairing_token, ensure_lan_tls_acceptor, serve_lan_https, LanConfig,
 };
+use cockpitd::paths::ensure_cockpit_state_dir;
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let (lan_token, lan_url, lan_acceptor) = if let Some(ref cfg) = lan_cfg {
         let lan_init = (|| -> Result<(String, String, tokio_rustls::TlsAcceptor), Box<dyn std::error::Error>> {
-            let state_dir = cockpit_state_dir()?;
+            let state_dir = ensure_cockpit_state_dir()?;
             let token = ensure_lan_pairing_token(&state_dir)?;
             let hostname = std::fs::read_to_string("/etc/hostname")
                 .ok()

@@ -121,7 +121,8 @@ fn parse_authority_host_port(authority: &str) -> (&str, Option<u16>) {
 /// Creates `$XDG_STATE_HOME/cockpit/browsing-contexts/<id>` with strict `0700` permissions
 /// and verifies it is not a symlink.
 pub async fn ensure_profile_dir(bctx_id: &BrowsingContextId) -> Result<PathBuf, String> {
-    let state_dir = crate::lan::cockpit_state_dir().map_err(|e| format!("state dir error: {e}"))?;
+    let state_dir =
+        crate::paths::ensure_cockpit_state_dir().map_err(|e| format!("state dir error: {e}"))?;
     let base_dir = state_dir.join("browsing-contexts");
     let profile_dir = base_dir.join(bctx_id.as_str());
     let base_for_fs = base_dir.clone();
@@ -192,14 +193,14 @@ impl BrowserManager {
     }
 
     fn slot_for(&self, bctx_id: &BrowsingContextId) -> Arc<AsyncMutex<ContextBrowserSlot>> {
-        if let Ok(mut map) = self.slots.lock() {
-            Arc::clone(
-                map.entry(bctx_id.clone())
-                    .or_insert_with(|| Arc::new(AsyncMutex::new(ContextBrowserSlot::default()))),
-            )
-        } else {
-            Arc::new(AsyncMutex::new(ContextBrowserSlot::default()))
-        }
+        let mut map = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            map.entry(bctx_id.clone())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(ContextBrowserSlot::default()))),
+        )
     }
 
     /// Returns all currently active Chrome CDP debug ports (blocked from in-tab navigation).

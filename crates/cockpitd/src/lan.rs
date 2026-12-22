@@ -4,7 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -178,23 +178,9 @@ pub fn detect_primary_lan_ip() -> Option<IpAddr> {
     }
 }
 
-/// Resolves `$XDG_CONFIG_HOME/cockpit` (for persisting `lan.env`).
-pub fn cockpit_config_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let base = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(xdg)
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".config")
-    } else {
-        return Err("neither XDG_CONFIG_HOME nor HOME is set".into());
-    };
-    let dir = base.join("cockpit");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
 /// Persists `lan.env` atomically with `0600` permissions.
 pub fn write_lan_env(cfg: &LanConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = cockpit_config_dir()?;
+    let dir = crate::paths::ensure_cockpit_config_dir()?;
     let content = format!(
         "COCKPIT_LAN_ENABLED=1\nCOCKPIT_LAN_IP={}\nCOCKPIT_LAN_PORT={}\nCOCKPIT_GATEWAY_MAC={}\n",
         cfg.lan_ip, cfg.lan_port, cfg.gateway_mac
@@ -205,23 +191,9 @@ pub fn write_lan_env(cfg: &LanConfig) -> Result<(), Box<dyn std::error::Error>> 
 
 /// Removes `lan.env` if present.
 pub fn remove_lan_env() {
-    if let Ok(dir) = cockpit_config_dir() {
+    if let Some(dir) = crate::paths::cockpit_config_dir() {
         let _ = fs::remove_file(dir.join("lan.env"));
     }
-}
-
-/// Resolves the XDG state directory for Cockpit (`$XDG_STATE_HOME/cockpit`).
-pub fn cockpit_state_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let base = if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
-        PathBuf::from(xdg)
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".local").join("state")
-    } else {
-        return Err("neither XDG_STATE_HOME nor HOME is set".into());
-    };
-    let dir = base.join("cockpit");
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
 }
 
 /// Ensures a `0600`-protected 256-bit LAN pairing token exists in `state_dir/lan-token`.

@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
-use cockpit_session::{AtomicStateStore, SessionRuntime};
+use cockpit_session::{AtomicStateStore, SessionRuntime, StateStoreError};
 use tokio::sync::{broadcast, watch};
 
 use crate::browser::BrowserManager;
@@ -35,10 +35,22 @@ pub struct AuthConfig {
     pub gateway_mac: Option<String>,
 }
 
+/// Error returned when a `CockpitState` read lock is poisoned.
+#[derive(Debug, Clone, Copy)]
+pub struct StateLockError;
+
+/// Error returned by transactional [`AppState::mutate_and_save`].
+#[derive(Debug)]
+pub enum StateMutateError<E> {
+    LockPoisoned,
+    Action(E),
+    Store(StateStoreError),
+}
+
 /// Shared daemon state injected into Axum handlers.
 pub struct AppState {
-    pub state: Mutex<CockpitState>,
-    pub runtime: Mutex<Box<dyn SessionRuntime + Send>>,
+    pub state: Arc<Mutex<CockpitState>>,
+    pub runtime: Arc<Mutex<Box<dyn SessionRuntime + Send>>>,
     pub store: AtomicStateStore,
     pub leases: Mutex<HashMap<SessionId, ViewportLease>>,
     pub auth: RwLock<AuthConfig>,
@@ -65,8 +77,8 @@ impl AppState {
     ) -> Self {
         let (events_tx, _) = broadcast::channel(128);
         Self {
-            state: Mutex::new(initial_state),
-            runtime: Mutex::new(runtime),
+            state: Arc::new(Mutex::new(initial_state)),
+            runtime: Arc::new(Mutex::new(runtime)),
             store,
             leases: Mutex::new(HashMap::new()),
             auth: RwLock::new(auth),
@@ -98,5 +110,28 @@ impl AppState {
     /// Returns a default 120x40 geometry for newly initialized leases.
     pub fn default_geometry() -> Result<ViewportGeometry, cockpit_core::DomainError> {
         ViewportGeometry::new(120, 40)
+    }
+
+    /// Reads a snapshot/projection of `CockpitState` under the mutex guard.
+    pub fn read_state<T>(&self, f: impl FnOnce(&CockpitState) -> T) -> Result<T, StateLockError> {
+        let guard = self.state.lock().map_err(|_| StateLockError)?;
+        Ok(f(&guard))
+    }
+
+    /// Atomically mutates `CockpitState` using a staged clone -> disk persist -> in-memory commit.
+    /// If the action or `store.save` fails, in-memory state remains untouched.
+    pub fn mutate_and_save<T, E>(
+        &self,
+        f: impl FnOnce(&mut CockpitState) -> Result<T, E>,
+    ) -> Result<T, StateMutateError<E>> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| StateMutateError::LockPoisoned)?;
+        let mut staged = guard.clone();
+        let outcome = f(&mut staged).map_err(StateMutateError::Action)?;
+        self.store.save(&staged).map_err(StateMutateError::Store)?;
+        *guard = staged;
+        Ok(outcome)
     }
 }
