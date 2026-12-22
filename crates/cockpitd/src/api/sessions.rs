@@ -335,7 +335,10 @@ pub async fn restore_recoverable_sessions(
         if !resolved_dir.is_dir() {
             failed.push(RestoreFailure {
                 id: raw_id,
-                error: format!("workspace directory '{}' does not exist", resolved_dir.display()),
+                error: format!(
+                    "workspace directory '{}' does not exist",
+                    resolved_dir.display()
+                ),
             });
             continue;
         }
@@ -345,10 +348,7 @@ pub async fn restore_recoverable_sessions(
         } else if rec.command.trim().is_empty() || rec.command.trim() == "shell" {
             Vec::new()
         } else {
-            rec.command
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect()
+            rec.command.split_whitespace().map(str::to_owned).collect()
         };
         let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
         let (launch_argv, new_resume_id, mut restore_warning) =

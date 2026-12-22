@@ -524,7 +524,8 @@ impl CockpitState {
                 self.recoverable_sessions.iter().map(|r| r.id).collect();
             for meta in self.sessions.drain(..) {
                 if seen.insert(meta.id) {
-                    self.recoverable_sessions.push(RecoverableSession::from(&meta));
+                    self.recoverable_sessions
+                        .push(RecoverableSession::from(&meta));
                 }
             }
             self.registry.set_active_session(None);

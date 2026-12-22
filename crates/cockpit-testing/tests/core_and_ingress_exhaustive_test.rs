@@ -1088,10 +1088,7 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     // Attention transitions return Some(previous) only on change.
     let s3 = SessionId::new();
     state.register_session(s3, ws_id, "s3", "agy")?;
-    assert_eq!(
-        state.set_session_attention(s3, AttentionState::Idle)?,
-        None
-    );
+    assert_eq!(state.set_session_attention(s3, AttentionState::Idle)?, None);
     assert_eq!(
         state.set_session_attention(s3, AttentionState::Working)?,
         Some(AttentionState::Idle)
@@ -1103,7 +1100,13 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
 
     let missing = SessionId::new();
     assert!(matches!(
-        state.set_session_launch_metadata(missing, vec![], None, std::collections::HashMap::new(), None),
+        state.set_session_launch_metadata(
+            missing,
+            vec![],
+            None,
+            std::collections::HashMap::new(),
+            None
+        ),
         Err(DomainError::SessionNotFound { .. })
     ));
     assert!(matches!(
