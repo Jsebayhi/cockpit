@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::paths::cockpit_config_dir;
 
-/// Declarative per-CLI adapter describing launch ID injection, resume argv, and FD detection.
+/// Declarative per-CLI adapter describing launch ID injection, resume argv, FD detection, and title cues.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAdapter {
     pub name: String,
@@ -23,6 +23,10 @@ pub struct AgentAdapter {
     pub resume_argv: Vec<String>,
     #[serde(default)]
     pub detect_fd_glob: Option<String>,
+    #[serde(default)]
+    pub needs_input_title_cues: Vec<String>,
+    #[serde(default)]
+    pub ready_title_cues: Vec<String>,
 }
 
 /// Built-in adapters for common CLI agents (overridable by `~/.config/cockpit/agents/*.json`).
@@ -39,6 +43,8 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
                 "{session_id}".to_owned(),
             ],
             detect_fd_glob: Some("*/presence/{session_id}.lock".to_owned()),
+            needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
+            ready_title_cues: Vec::new(),
         },
         AgentAdapter {
             name: "gemini".to_owned(),
@@ -50,6 +56,8 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
                 "{session_id}".to_owned(),
             ],
             detect_fd_glob: None,
+            needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
+            ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
         },
     ]
 }
@@ -111,6 +119,32 @@ pub fn resolve_adapter<'a>(
     adapters
         .iter()
         .find(|a| a.match_bin.iter().any(|m| m == bin))
+}
+
+/// Returns `true` when `title` matches any configured `NeedsInput` cue for `adapter`
+/// (falling back to generic cues when no adapter is matched).
+#[must_use]
+pub fn matches_needs_input_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
+    match adapter {
+        Some(ad) => ad
+            .needs_input_title_cues
+            .iter()
+            .any(|cue| !cue.is_empty() && title.contains(cue)),
+        None => title.contains("Action Required") || title.contains('✋'),
+    }
+}
+
+/// Returns `true` when `title` matches any configured `Idle`/ready cue for `adapter`
+/// (falling back to generic cues when no adapter is matched).
+#[must_use]
+pub fn matches_ready_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
+    match adapter {
+        Some(ad) => ad
+            .ready_title_cues
+            .iter()
+            .any(|cue| !cue.is_empty() && title.contains(cue)),
+        None => title.contains('◇') || title.starts_with("Ready ("),
+    }
 }
 
 /// Validates that a captured or injected resume ID is safe for argv interpolation (no leading `-`, no shell metachars).
@@ -415,6 +449,11 @@ mod tests {
         ];
         let agy_ad = resolve_adapter(&agy_argv, &adapters).ok_or("agy adapter")?;
         assert_eq!(agy_ad.name, "agy");
+        assert!(matches_needs_input_title(
+            "⚑ 1 needs you · Antigravity CLI · Task",
+            Some(agy_ad)
+        ));
+        assert!(!matches_ready_title("◇ Ready", Some(agy_ad)));
 
         let gem_argv = vec![
             "gemini".to_owned(),
@@ -422,6 +461,13 @@ mod tests {
             "fix bug with spaces".to_owned(),
         ];
         let gem_ad = resolve_adapter(&gem_argv, &adapters).ok_or("gemini adapter")?;
+        assert!(matches_needs_input_title(
+            "✋ Action Required",
+            Some(gem_ad)
+        ));
+        assert!(matches_ready_title("◇  Ready (repo)", Some(gem_ad)));
+        assert!(matches_needs_input_title("✋ Action Required", None));
+        assert!(matches_ready_title("Ready (repo)", None));
         let (launched, gen_id) = prepare_launch_argv(&gem_argv, Some(gem_ad));
         let sid = gen_id.ok_or("generated uuid")?;
         assert_eq!(
@@ -468,7 +514,9 @@ mod tests {
             "name": "agy",
             "match_bin": ["agy"],
             "resume_argv": ["agy", "--conversation", "{session_id}"],
-            "detect_fd_glob": "*/presence/{session_id}.lock"
+            "detect_fd_glob": "*/presence/{session_id}.lock",
+            "needs_input_title_cues": ["", "NEEDS_USER"],
+            "ready_title_cues": ["", "READY_NOW"]
         });
         fs::write(dir.path().join("agy.json"), custom_json.to_string())?;
         let loaded = load_adapters_from_dir(dir.path());
@@ -477,6 +525,11 @@ mod tests {
             agy.resume_argv,
             vec!["agy", "--conversation", "{session_id}"]
         );
+        // Empty cues must be ignored while configured cues match.
+        assert!(!matches_needs_input_title("normal title", Some(agy)));
+        assert!(matches_needs_input_title("cli: NEEDS_USER", Some(agy)));
+        assert!(!matches_ready_title("normal title", Some(agy)));
+        assert!(matches_ready_title("cli: READY_NOW", Some(agy)));
 
         // Simulate /proc/<pid>/fd and /proc/<child>/fd with two lockfiles
         let proc_dir = dir.path().join("proc");

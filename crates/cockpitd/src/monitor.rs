@@ -62,11 +62,12 @@ pub fn classify_attention(
     current_attention: AttentionState,
     now_secs: u64,
     idle_threshold_secs: u64,
+    adapter: Option<&crate::adapters::AgentAdapter>,
 ) -> Option<AttentionState> {
     let title = info.pane_title.as_deref().unwrap_or("");
     let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
     let cue_now = info.window_bell_flag
-        || (!plain_shell && (title.contains("Action Required") || title.contains('✋')));
+        || (!plain_shell && crate::adapters::matches_needs_input_title(title, adapter));
 
     if cue_now {
         entry.seen_working = false;
@@ -102,7 +103,7 @@ pub fn classify_attention(
 
     let is_working = entry.seen_working || current_attention == AttentionState::Working;
     if is_working {
-        let ready_by_title = !plain_shell && (title.contains('◇') || title.starts_with("Ready ("));
+        let ready_by_title = !plain_shell && crate::adapters::matches_ready_title(title, adapter);
         let ready_by_silence = entry
             .last_activity
             .is_some_and(|act| now_secs.saturating_sub(act) >= idle_threshold_secs);
@@ -206,6 +207,12 @@ pub async fn poll_sessions_once(
         let Some(info) = by_name.get(&snap.tmux_target) else {
             continue;
         };
+        let start_argv: Vec<String> = if !snap.argv.is_empty() {
+            snap.argv
+        } else {
+            snap.command.split_whitespace().map(str::to_owned).collect()
+        };
+        let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
         let entry = tracker.entry_for(snap.id);
         let next_state = classify_attention(
             info,
@@ -213,17 +220,13 @@ pub async fn poll_sessions_once(
             snap.attention,
             now_secs,
             app.idle_threshold_secs,
+            adapter,
         );
         if let Some(st) = next_state {
             let _ = app.update_session_attention_async(snap.id, st).await;
         }
 
-        let start_argv: Vec<String> = if !snap.argv.is_empty() {
-            snap.argv
-        } else {
-            snap.command.split_whitespace().map(str::to_owned).collect()
-        };
-        let fd_pattern = crate::adapters::resolve_adapter(&start_argv, &adapters)
+        let fd_pattern = adapter
             .and_then(|ad| ad.detect_fd_glob.as_deref())
             .map(str::to_owned);
 
@@ -306,7 +309,7 @@ mod tests {
 
         // Initial attach records baseline without alerting.
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 100, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 100, 10, None),
             None
         );
         assert_eq!(entry.last_activity, Some(100));
@@ -315,61 +318,61 @@ mod tests {
         // Activity advance -> Working.
         info.session_activity = Some(105);
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 106, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 106, 10, None),
             Some(AttentionState::Working)
         );
         assert!(entry.seen_working);
 
         // Below threshold -> None.
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 114, 10),
+            classify_attention(&info, &mut entry, AttentionState::Working, 114, 10, None),
             None
         );
 
         // Reaches threshold -> Idle (once).
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 115, 10),
+            classify_attention(&info, &mut entry, AttentionState::Working, 115, 10, None),
             Some(AttentionState::Idle)
         );
         assert!(!entry.seen_working);
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 130, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 130, 10, None),
             None
         );
 
         // Pane title "◇ Ready" transitions Working -> Idle immediately.
         info.session_activity = Some(140);
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 140, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 140, 10, None),
             Some(AttentionState::Working)
         );
         info.pane_title = Some("◇  Ready (repo)".to_owned());
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 141, 10),
+            classify_attention(&info, &mut entry, AttentionState::Working, 141, 10, None),
             Some(AttentionState::Idle)
         );
 
         // Rising-edge cue: NeedsInput fires once while sticky cue remains active, then resets when cleared.
         info.pane_title = Some("✋  Action Required (repo)".to_owned());
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 142, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 142, 10, None),
             Some(AttentionState::NeedsInput)
         );
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 144, 10),
+            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 144, 10, None),
             None
         );
 
         info.pane_title = None;
         info.window_bell_flag = false;
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 145, 10),
+            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 145, 10, None),
             None
         );
 
         info.window_bell_flag = true;
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 146, 10),
+            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 146, 10, None),
             Some(AttentionState::NeedsInput)
         );
     }
@@ -387,20 +390,109 @@ mod tests {
 
         // Plain shell ignores sticky agent pane title, but records baseline and recovers Working.
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 200, 10),
+            classify_attention(&info, &mut entry, AttentionState::Working, 200, 10, None),
             None
         );
         assert!(entry.seen_working);
 
         // Once threshold passes, transitions cleanly back to Idle.
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 210, 10),
+            classify_attention(&info, &mut entry, AttentionState::Working, 210, 10, None),
             Some(AttentionState::Idle)
         );
         info.session_activity = Some(211);
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Idle, 211, 10),
+            classify_attention(&info, &mut entry, AttentionState::Idle, 211, 10, None),
             Some(AttentionState::Working)
+        );
+    }
+
+    #[test]
+    fn classify_attention_uses_adapter_title_cues_and_keeps_needs_input_sticky() {
+        let adapters = crate::adapters::builtin_adapters();
+        let agy_argv = vec!["agy".to_owned()];
+        let agy = crate::adapters::resolve_adapter(&agy_argv, &adapters);
+        assert!(agy.is_some());
+
+        let mut entry = TrackedSession::default();
+        let mut info = LiveSessionInfo {
+            tmux_name: "cockpit-agy".to_owned(),
+            session_activity: Some(100),
+            pane_current_command: Some("agy".to_owned()),
+            pane_title: Some("⚑ 1 needs you · Antigravity CLI · Task".to_owned()),
+            ..LiveSessionInfo::default()
+        };
+
+        // Adapter cue triggers NeedsInput immediately.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 100, 10, agy),
+            Some(AttentionState::NeedsInput)
+        );
+        // Even if terminal activity advances (e.g. TUI repaint) while cue remains, it stays NeedsInput.
+        info.session_activity = Some(105);
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 106, 10, agy),
+            None
+        );
+        // Even long after silence threshold, it must NOT downgrade to Idle.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::NeedsInput, 500, 10, agy),
+            None
+        );
+
+        // Custom adapter cues override built-in cues.
+        let custom = crate::adapters::AgentAdapter {
+            name: "custom".to_owned(),
+            match_bin: vec!["custom".to_owned()],
+            start_extra_argv: Vec::new(),
+            resume_argv: Vec::new(),
+            detect_fd_glob: None,
+            needs_input_title_cues: vec!["ASK_HUMAN".to_owned()],
+            ready_title_cues: vec!["ALL_DONE".to_owned()],
+        };
+        let mut c_entry = TrackedSession::default();
+        let mut c_info = LiveSessionInfo {
+            tmux_name: "cockpit-custom".to_owned(),
+            session_activity: Some(200),
+            pane_current_command: Some("custom".to_owned()),
+            pane_title: Some("ASK_HUMAN: approve?".to_owned()),
+            ..LiveSessionInfo::default()
+        };
+        assert_eq!(
+            classify_attention(
+                &c_info,
+                &mut c_entry,
+                AttentionState::Idle,
+                200,
+                10,
+                Some(&custom)
+            ),
+            Some(AttentionState::NeedsInput)
+        );
+        c_info.pane_title = Some("working".to_owned());
+        c_info.session_activity = Some(205);
+        assert_eq!(
+            classify_attention(
+                &c_info,
+                &mut c_entry,
+                AttentionState::NeedsInput,
+                205,
+                10,
+                Some(&custom)
+            ),
+            Some(AttentionState::Working)
+        );
+        c_info.pane_title = Some("ALL_DONE".to_owned());
+        assert_eq!(
+            classify_attention(
+                &c_info,
+                &mut c_entry,
+                AttentionState::Working,
+                206,
+                10,
+                Some(&custom)
+            ),
+            Some(AttentionState::Idle)
         );
     }
 }
