@@ -137,7 +137,11 @@ impl SessionRuntime for MockSessionRuntime {
     }
 
     fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError> {
-        Ok(self.sessions.values().map(|s| s.telemetry.clone()).collect())
+        Ok(self
+            .sessions
+            .values()
+            .map(|s| s.telemetry.clone())
+            .collect())
     }
 
     fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {

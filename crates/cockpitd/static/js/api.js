@@ -2,7 +2,7 @@ import { NAV_CTX_STORAGE_KEY, store } from "./state.js";
 import { applyExternalFileInPlace, checkOpenFileSync, clearEditor } from "./editor.js";
 import { loadDirEntries, reloadTree, renderAllWorkspacesView, renderTree, renderWorkspacePicker } from "./files.js";
 import { syncEditorToCurrentNav } from "./media-viewer.js";
-import { updateMobileChrome } from "./mobile.js";
+import { openMobileSessionsSheet, updateMobileChrome } from "./mobile.js";
 import { escapeHtml, openSessionWizard, refreshPlugins } from "./modals.js";
 import { applyPane2ToEditor, closeEditorSplit, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
 import { connectWs, notifySessionAttention, renderSessionBar } from "./terminal.js";
@@ -422,6 +422,11 @@ export async function refreshState() {
             if (targetSess) targetSess.attention = msg.attention;
             renderSessionBar();
             updateMobileChrome();
+            const mobBackdrop = document.getElementById("mob-sheet-backdrop");
+            const mobTitle = document.getElementById("mob-sheet-title");
+            if (mobBackdrop && mobBackdrop.classList.contains("open") && mobTitle && mobTitle.textContent === "Sessions & Workspaces") {
+              openMobileSessionsSheet();
+            }
             notifySessionAttention(msg);
             return;
           }

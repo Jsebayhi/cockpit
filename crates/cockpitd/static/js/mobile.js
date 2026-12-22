@@ -142,10 +142,12 @@ export function openMobileContextSheet() {
 }
 
 export function openMobileSessionsSheet() {
-  const bellIcon = isIdleNotificationsEnabled() ? "🔔" : "🔕";
+  const notifyEnabled = isIdleNotificationsEnabled();
+  const bellIcon = notifyEnabled ? "🔔" : "🔕";
+  const bellCls = notifyEnabled ? "xs-btn active" : "xs-btn";
   openMobileSheet(
     "Sessions & Workspaces",
-    `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="xs-btn" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
+    `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="${bellCls}" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
     (body) => {
       const sessions = store.appState.sessions || [];
       const activeSess = getActiveSession();

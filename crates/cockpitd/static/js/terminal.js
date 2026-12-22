@@ -466,8 +466,16 @@ export function isIdleNotificationsEnabled() {
 
 export function updateNotifyToggleUi() {
   const enabled = isIdleNotificationsEnabled();
+  const perm = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
   const icon = enabled ? "🔔" : "🔕";
-  const label = enabled ? "Idle notifications enabled (click to mute)" : "Idle notifications muted (click to enable)";
+  let label = enabled ? "Idle notifications enabled (click to mute)" : "Idle notifications muted (click to enable)";
+  if (perm === "unsupported") {
+    label = "Browser notifications unavailable on this origin";
+  } else if (perm === "denied") {
+    label = "Browser notifications blocked in site settings";
+  } else if (enabled && perm === "default") {
+    label = "Click to grant browser notification permission (or mute)";
+  }
   for (const id of ["btn-notify-toggle", "mob-btn-notify-toggle"]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
@@ -478,7 +486,17 @@ export function updateNotifyToggleUi() {
 }
 
 export async function toggleIdleNotifications() {
-  const next = !isIdleNotificationsEnabled();
+  const currentlyEnabled = isIdleNotificationsEnabled();
+  if (currentlyEnabled && typeof Notification !== "undefined" && Notification.permission === "default") {
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === "granted") {
+        updateNotifyToggleUi();
+        return;
+      }
+    } catch (_) {}
+  }
+  const next = !currentlyEnabled;
   try {
     localStorage.setItem(NOTIFY_STORAGE_KEY, next ? "1" : "0");
   } catch (_) {}
@@ -529,11 +547,13 @@ export function notifySessionAttention(msg) {
   const opts = {
     body: isNeedsInput ? "Action required in terminal session." : "Waiting for new input.",
     tag: `cockpit-idle-${msg.session_id}`,
+    data: { sessionId: msg.session_id },
   };
   const focusSession = () => {
     try { window.focus(); } catch (_) {}
     setClientSession(msg.session_id);
-    if (msg.workspace_id) saveNavCtxId(msg.workspace_id, null);
+    const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
+    if (targetSess) saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
     setMobilePane("terminal");
     refreshState().catch(() => {});
   };
@@ -719,6 +739,7 @@ export async function verifyOrReconnectOnResume(forceImmediately = false) {
 }
 
 document.addEventListener("visibilitychange", () => {
+  updateDocumentTitleAttention();
   if (document.visibilityState === "visible") {
     verifyOrReconnectOnResume(false);
   }

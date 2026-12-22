@@ -24,6 +24,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/", get(ui::index))
         .route("/manifest.webmanifest", get(ui::manifest))
         .route("/icon.svg", get(ui::icon_svg))
+        .route("/sw.js", get(ui::service_worker))
         .route("/static/{*path}", get(ui::static_asset))
         .route("/healthz", get(api::healthz))
         .route("/api/v1/auth/pair", post(api::pair_lan_client))

@@ -209,6 +209,7 @@ pub async fn enforce_channel_auth(
     let is_public = path == "/"
         || path == "/manifest.webmanifest"
         || path == "/icon.svg"
+        || path == "/sw.js"
         || path == "/healthz"
         || path == "/api/v1/auth/pair"
         || path.starts_with("/static/");

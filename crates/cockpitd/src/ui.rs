@@ -5,6 +5,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
+const SW_JS: &str = include_str!("../static/sw.js");
 
 const CSP_HEADER: &str = "default-src 'self' https://cdn.jsdelivr.net blob: data:; \
     script-src 'self' https://cdn.jsdelivr.net blob:; \
@@ -168,5 +169,16 @@ pub async fn icon_svg() -> impl IntoResponse {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         ICON_SVG,
+    )
+}
+
+pub async fn service_worker() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        SW_JS,
     )
 }

@@ -106,6 +106,7 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     pg.locator("#btn-submit-session").click()
     expect(pg.locator("#pane-terminal")).to_be_visible()
     expect(pg.locator("#mob-status-dot")).to_have_class(re.compile(r"\bok\b"), timeout=5000)
+    pg.wait_for_timeout(400)
 
     # Switch to Composer mode, send a command, and verify it runs in tmux
     pg.locator("#btn-mob-composer-mode").click()

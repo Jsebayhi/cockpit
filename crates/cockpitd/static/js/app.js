@@ -1,6 +1,6 @@
 import { isMobileViewport, store } from "./state.js";
 import { initOverlayDismissal, registerMenuClosers } from "./menus.js";
-import { createNamedNavContext, refreshState, submitLanPair, toggleNavCtxDropdown } from "./api.js";
+import { createNamedNavContext, refreshState, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
 import {
   addEnvRow,
   applyDotenvPaste,
@@ -507,6 +507,18 @@ document.addEventListener("keydown", (ev) => {
 
 // Auto-pair if opened via one-click Home LAN pairing fragment (#pair=<token>), then strip fragment.
 updateNotifyToggleUi();
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    const data = ev.data;
+    if (!data || data.type !== "focus_session" || !data.sessionId) return;
+    setClientSession(data.sessionId);
+    const targetSess = (store.appState.sessions || []).find((s) => s.id === data.sessionId);
+    if (targetSess) saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
+    setMobilePane("terminal");
+    refreshState().catch(() => {});
+  });
+}
 (async () => {
   const hash = window.location.hash || "";
   const m = hash.match(/#pair=([a-zA-Z0-9_-]+)/);

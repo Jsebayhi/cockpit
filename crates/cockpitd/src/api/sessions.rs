@@ -270,7 +270,9 @@ pub async fn send_session_input(
     })
     .await?;
 
-    let _ = app.update_session_attention(session_id, AttentionState::Working);
+    let _ = app
+        .update_session_attention_async(session_id, AttentionState::Working)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -285,7 +287,8 @@ pub async fn set_session_attention(
     Json(req): Json<SessionAttentionRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
-    app.update_session_attention(session_id, req.attention)?;
+    app.update_session_attention_async(session_id, req.attention)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -345,6 +348,38 @@ pub async fn session_ws(
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
     let geometry = ViewportGeometry::new(cols, rows)?;
     Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id, geometry)))
+}
+
+fn maybe_mark_ws_working(
+    app: &Arc<AppState>,
+    session_id: SessionId,
+    last_input_mark: &mut Option<tokio::time::Instant>,
+) {
+    let now = tokio::time::Instant::now();
+    if let Some(prev) = *last_input_mark {
+        if now.duration_since(prev) < std::time::Duration::from_secs(2) {
+            return;
+        }
+    }
+    *last_input_mark = Some(now);
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let is_idle = app
+            .read_state_async(move |guard| {
+                guard
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .is_some_and(|s| s.attention == AttentionState::Idle)
+            })
+            .await
+            .unwrap_or(false);
+        if is_idle {
+            let _ = app
+                .update_session_attention_async(session_id, AttentionState::Working)
+                .await;
+        }
+    });
 }
 
 async fn handle_session_ws(
@@ -429,6 +464,7 @@ async fn handle_session_ws(
     let mut pty = pty;
 
     let mut pty_eof = false;
+    let mut last_input_mark: Option<tokio::time::Instant> = None;
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // consume immediate first tick
@@ -506,13 +542,13 @@ async fn handle_session_ws(
                         if pty.write_all(s.as_bytes()).is_err() {
                             break;
                         }
-                        let _ = app.update_session_attention(session_id, AttentionState::Working);
+                        maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
                     }
                     Message::Binary(bytes) => {
                         if pty.write_all(&bytes).is_err() {
                             break;
                         }
-                        let _ = app.update_session_attention(session_id, AttentionState::Working);
+                        maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
                     }
                     Message::Close(_) => break,
                     Message::Ping(_) | Message::Pong(_) => {}

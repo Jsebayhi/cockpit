@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
-use cockpit_core::{AttentionState, CockpitState, SessionId, ViewportGeometry, ViewportLease, WorkspaceId};
+use cockpit_core::{
+    AttentionState, CockpitState, SessionId, ViewportGeometry, ViewportLease, WorkspaceId,
+};
 use cockpit_session::{AtomicStateStore, SessionRuntime, StateStoreError};
 use tokio::sync::{broadcast, watch};
 
@@ -114,30 +116,35 @@ impl AppState {
         let _ = self.events_tx.send(payload);
     }
 
-    /// Updates `session_id`'s `AttentionState` in memory and emits a `session_attention` SSE event if changed.
-    pub fn update_session_attention(
+    /// Updates `session_id`'s `AttentionState` on Tokio's blocking pool and emits a `session_attention` SSE event if changed.
+    pub async fn update_session_attention_async(
         &self,
         session_id: SessionId,
         attention: AttentionState,
-    ) -> Result<Option<AttentionState>, cockpit_core::DomainError> {
-        let transition: Option<(WorkspaceId, String, AttentionState)> = {
-            let Ok(mut guard) = self.state.lock() else {
-                return Ok(None);
-            };
-            let Some((workspace_id, name)) = guard
-                .sessions()
-                .iter()
-                .find(|s| s.id == session_id)
-                .map(|s| (s.workspace_id, s.name.clone()))
-            else {
-                return Err(cockpit_core::DomainError::SessionNotFound {
-                    session: session_id,
-                });
-            };
-            guard
-                .set_session_attention(session_id, attention)?
-                .map(|previous| (workspace_id, name, previous))
-        };
+    ) -> Result<Option<AttentionState>, StateMutateError<cockpit_core::DomainError>> {
+        let state = Arc::clone(&self.state);
+        let transition: Option<(WorkspaceId, String, AttentionState)> =
+            tokio::task::spawn_blocking(move || {
+                let mut guard = state.lock().map_err(|_| StateMutateError::LockPoisoned)?;
+                let Some((workspace_id, name)) = guard
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .map(|s| (s.workspace_id, s.name.clone()))
+                else {
+                    return Err(StateMutateError::Action(
+                        cockpit_core::DomainError::SessionNotFound {
+                            session: session_id,
+                        },
+                    ));
+                };
+                Ok(guard
+                    .set_session_attention(session_id, attention)
+                    .map_err(StateMutateError::Action)?
+                    .map(|previous| (workspace_id, name, previous)))
+            })
+            .await
+            .map_err(|_| StateMutateError::LockPoisoned)??;
 
         if let Some((workspace_id, name, previous)) = transition {
             let payload = serde_json::json!({
