@@ -7,7 +7,7 @@ import { focusTabInCurrentContext } from "./media-viewer.js";
 import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile } from "./split-markdown.js";
-import { fitAndResize, isIdleNotificationsEnabled, renameActiveSession, sessionAttentionBadgeHtml } from "./terminal.js";
+import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -150,6 +150,19 @@ export function openMobileSessionsSheet() {
     `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="${bellCls}" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
     (body) => {
       const sessions = store.appState.sessions || [];
+      const recSessions = store.appState.recoverable_sessions || [];
+      if (recSessions.length > 0) {
+        const recBanner = document.createElement("button");
+        recBanner.type = "button";
+        recBanner.className = "mob-sheet-row";
+        recBanner.style.cssText = "border-color:#d2992266;background:#d299221a;color:#e3b341";
+        recBanner.innerHTML = `<span>↺</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">Restore ${recSessions.length} session${recSessions.length === 1 ? "" : "s"} from last reboot</span><span class="mob-sheet-row-sub">Tap to choose which sessions to reopen</span></span>`;
+        recBanner.onclick = () => {
+          closeMobileSheet();
+          openRecoveryModal();
+        };
+        body.appendChild(recBanner);
+      }
       const activeSess = getActiveSession();
       if (sessions.length === 0) {
         const empty = document.createElement("div");

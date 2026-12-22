@@ -383,6 +383,7 @@ export async function refreshState() {
     const navWsId = currentNav ? currentNav.workspace_id : (wsObj ? wsObj.id : null);
     await syncEditorToCurrentNav(navWsId, currentNav);
 
+    const warnBar = document.getElementById("term-restore-warning");
     if (activeSess) {
       document.getElementById("term-empty").classList.add("hidden");
       document.getElementById("active-session-label").textContent = activeSess.name;
@@ -393,9 +394,18 @@ export async function refreshState() {
       } else {
         lbl.style.display = "none";
       }
-      document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
+      document.getElementById("term-ws-path").textContent = activeSess.working_dir || (wsObj ? wsObj.root_path : "");
+      if (warnBar) {
+        if (activeSess.restore_warning) {
+          document.getElementById("term-restore-warning-text").textContent = `⚠️ ${activeSess.restore_warning}`;
+          warnBar.style.display = "flex";
+        } else {
+          warnBar.style.display = "none";
+        }
+      }
       connectWs(activeSess.id);
     } else {
+      if (warnBar) warnBar.style.display = "none";
       document.getElementById("term-empty").classList.remove("hidden");
       document.getElementById("active-session-label").textContent = "No session selected";
       document.getElementById("term-task-label").style.display = "none";

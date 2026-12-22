@@ -510,13 +510,16 @@ export async function toggleIdleNotifications() {
 
 export function sessionAttentionBadgeHtml(session) {
   if (!session) return "";
+  let out = "";
   if (session.attention === "idle") {
-    return '<span class="sess-idle-badge" title="Session idle / waiting for input">💤</span>';
+    out += '<span class="sess-idle-badge" title="Session idle / waiting for input">💤</span>';
+  } else if (session.attention === "needs_input") {
+    out += '<span class="sess-attn-badge" title="Action required">✋</span>';
   }
-  if (session.attention === "needs_input") {
-    return '<span class="sess-attn-badge" title="Action required">✋</span>';
+  if (session.restore_warning) {
+    out += `<span class="sess-warn-badge" title="${escapeHtml(session.restore_warning)}">⚠️</span>`;
   }
-  return "";
+  return out;
 }
 
 export function updateDocumentTitleAttention() {
@@ -600,6 +603,127 @@ export function renderSessionBar() {
     }
   }
   updateDocumentTitleAttention();
+  const recBtn = document.getElementById("btn-open-recovery");
+  const recList = store.appState.recoverable_sessions || [];
+  if (recBtn) {
+    if (recList.length > 0) {
+      recBtn.style.display = "inline-flex";
+      recBtn.textContent = `↺ Restore ${recList.length} session${recList.length === 1 ? "" : "s"}`;
+    } else {
+      recBtn.style.display = "none";
+    }
+  }
+}
+
+export function openRecoveryModal() {
+  const list = store.appState.recoverable_sessions || [];
+  const box = document.getElementById("recovery-checklist");
+  const errEl = document.getElementById("recovery-modal-err");
+  if (errEl) errEl.style.display = "none";
+  if (!box) return;
+  box.innerHTML = "";
+  if (list.length === 0) {
+    box.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12.5px">No sessions waiting for recovery.</div>';
+  } else {
+    const byWs = new Map();
+    for (const r of list) {
+      if (!byWs.has(r.workspace_id)) byWs.set(r.workspace_id, []);
+      byWs.get(r.workspace_id).push(r);
+    }
+    for (const [wsId, items] of byWs.entries()) {
+      const wsObj = (store.appState.workspaces || []).find((w) => w.id === wsId);
+      const hdr = document.createElement("div");
+      hdr.className = "recovery-ws-hdr";
+      hdr.textContent = `📁 ${wsObj ? wsObj.name : "Workspace"}`;
+      box.appendChild(hdr);
+      for (const r of items) {
+        const row = document.createElement("label");
+        row.className = "recovery-row";
+        const badge = r.can_resume
+          ? '<span class="recovery-badge-resume">Resume conversation</span>'
+          : r.will_start_fresh
+            ? '<span class="recovery-badge-fresh">Fresh start</span>'
+            : '<span class="recovery-badge-resume">Reopen</span>';
+        const sub = `${r.command || "shell"}${r.working_dir ? ` • ${r.working_dir}` : ""}`;
+        row.innerHTML = `
+          <input type="checkbox" class="recovery-chk" value="${escapeHtml(r.id)}" checked />
+          <div class="recovery-row-main">
+            <strong style="font-size:12.5px">${escapeHtml(r.name)}${r.label ? ` · ${escapeHtml(r.label)}` : ""}</strong>
+            <span class="recovery-row-sub">${escapeHtml(sub)}</span>
+          </div>
+          ${badge}`;
+        box.appendChild(row);
+      }
+    }
+  }
+  document.getElementById("recovery-modal").classList.add("open");
+}
+
+export async function submitRecoverySessions() {
+  const btn = document.getElementById("btn-submit-recovery");
+  const errEl = document.getElementById("recovery-modal-err");
+  const ids = Array.from(document.querySelectorAll("#recovery-checklist .recovery-chk:checked")).map((c) => c.value);
+  if (ids.length === 0) {
+    document.getElementById("recovery-modal").classList.remove("open");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (errEl) errEl.style.display = "none";
+  try {
+    const res = await api("/api/v1/recovery/restore", {
+      method: "POST",
+      body: JSON.stringify({ session_ids: ids }),
+    });
+    if (res && res.restored && res.restored.length > 0) {
+      setClientSession(res.restored[0]);
+    }
+    if (res && res.failed && res.failed.length > 0) {
+      if (errEl) {
+        errEl.textContent = `Some sessions failed: ${res.failed.map((f) => f.error).join("; ")}`;
+        errEl.style.display = "block";
+      }
+      await refreshState();
+    } else {
+      document.getElementById("recovery-modal").classList.remove("open");
+      await refreshState();
+      setMobilePane("terminal");
+    }
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message || "Restore failed";
+      errEl.style.display = "block";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+export async function discardRecoverySessions() {
+  const errEl = document.getElementById("recovery-modal-err");
+  try {
+    await api("/api/v1/recovery/discard", {
+      method: "POST",
+      body: JSON.stringify({ session_ids: null }),
+    });
+    document.getElementById("recovery-modal").classList.remove("open");
+    await refreshState();
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e.message || "Discard failed";
+      errEl.style.display = "block";
+    }
+  }
+}
+
+export async function dismissActiveRestoreWarning() {
+  const active = getActiveSession();
+  if (!active) return;
+  try {
+    await api(`/api/v1/sessions/${active.id}/dismiss-warning`, { method: "POST" });
+    const warnBar = document.getElementById("term-restore-warning");
+    if (warnBar) warnBar.style.display = "none";
+    await refreshState();
+  } catch (_) {}
 }
 
 export async function renameActiveSession() {

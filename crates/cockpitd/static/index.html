@@ -230,6 +230,10 @@
             <button id="btn-kill-session" class="icon-btn danger" data-action="kill-active-session">Kill</button>
           </div>
         </div>
+        <div id="term-restore-warning" class="term-restore-warning" style="display:none">
+          <span id="term-restore-warning-text"></span>
+          <button type="button" id="btn-dismiss-restore-warning" class="icon-btn" data-action="dismiss-restore-warning" title="Dismiss">✕</button>
+        </div>
         <div id="xterm-wrap">
           <div id="xterm-container"></div>
           <div id="mob-zoom-toast" class="mob-zoom-toast"></div>
@@ -267,6 +271,7 @@
     <!-- Desktop Compact Bottom Session Bar -->
     <footer class="session-bar">
       <div id="session-bar-pills" class="session-pills"></div>
+      <button type="button" id="btn-open-recovery" class="xs-btn recovery-pill" style="display:none;flex-shrink:0" data-action="open-recovery-modal"></button>
       <button id="btn-new-session" class="primary xs-btn" style="flex-shrink:0" data-action="open-session-wizard">+ New Session</button>
       <div class="session-meta">
         <button type="button" id="btn-shortcuts-toggle" class="xs-btn keys-pill enabled" data-action="toggle-shortcuts-enabled" title="Toggle Cockpit keyboard shortcuts (Alt+Shift+K)">
@@ -324,6 +329,23 @@
         <div class="modal-ftr">
           <button type="button" data-action="close-web-tab-modal">Cancel</button>
           <button type="button" id="btn-submit-web-tab" class="primary" data-action="submit-web-tab-modal">Open Web Tab</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Reboot Recovery Checklist Modal -->
+    <div id="recovery-modal" class="modal-bg">
+      <div class="modal">
+        <div class="modal-hdr">
+          <span>↺ Restore Sessions from Last Reboot</span>
+          <button type="button" class="icon-btn" data-action="close-modals">✕</button>
+        </div>
+        <div id="recovery-checklist" style="display:flex;flex-direction:column;gap:8px;max-height:55vh;overflow-y:auto"></div>
+        <div id="recovery-modal-err" style="color:var(--red);font-size:12px;display:none"></div>
+        <div class="modal-ftr">
+          <button type="button" id="btn-discard-recovery" class="danger" data-action="discard-recovery-sessions">Discard All</button>
+          <button type="button" data-action="close-modals">Cancel</button>
+          <button type="button" id="btn-submit-recovery" class="primary" data-action="submit-recovery-sessions">Restore Selected</button>
         </div>
       </div>
     </div>

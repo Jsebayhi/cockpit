@@ -86,13 +86,17 @@ import {
   toggleSplitOrientation,
 } from "./split-markdown.js";
 import {
+  discardRecoverySessions,
+  dismissActiveRestoreWarning,
   fitAndResize,
   getActiveFileTerminalRef,
   killActiveSession,
+  openRecoveryModal,
   openTerminalFileLink,
   renameActiveSession,
   sendActiveFilePathToTerminal,
   sendMobileComposer,
+  submitRecoverySessions,
   toggleIdleNotifications,
   toggleMobileRawKeys,
   updateNotifyToggleUi,
@@ -350,7 +354,9 @@ const CLICK_ACTIONS = {
   "create-bctx-from-modal": () => createBrowsingContextFromModal(),
   "create-new-sketch": () => createNewSketch(),
   "delete-selected-bctx": () => deleteSelectedBrowsingContext(),
+  "discard-recovery-sessions": () => discardRecoverySessions(),
   "dismiss-external-reload": () => dismissExternalReload(),
+  "dismiss-restore-warning": () => dismissActiveRestoreWarning(),
   "fit-and-resize": () => fitAndResize(true),
   "jump-terminal-to-live": () => {
     if (store.term) store.term.scrollToBottom();
@@ -369,6 +375,7 @@ const CLICK_ACTIONS = {
   "open-mobile-sessions-sheet": () => openMobileSessionsSheet(),
   "open-profile-form": () => openProfileForm(null),
   "open-profiles-modal": () => openProfilesModal(),
+  "open-recovery-modal": () => openRecoveryModal(),
   "open-session-wizard": () => openSessionWizard(),
   "open-shortcuts-modal": () => openShortcutsModal(),
   "open-tab-actions-menu": (el, ev) => openTabActionsMenuFromButton(ev, el),
@@ -390,6 +397,7 @@ const CLICK_ACTIONS = {
   "set-sidebar-view": (el) => setSidebarView(el.dataset.arg),
   "submit-inline-create": () => submitInlineCreate(),
   "submit-lan-pair": () => submitLanPair(),
+  "submit-recovery-sessions": () => submitRecoverySessions(),
   "submit-session": () => submitSession(),
   "submit-web-tab-modal": () => submitWebTabModal(),
   "submit-workspace": () => submitWorkspace(),
