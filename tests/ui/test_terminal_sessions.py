@@ -424,3 +424,150 @@ def test_session_idle_emoji_badge_and_notification_toggle(
     mob_row = mpg.locator("#mob-sheet-body .mob-sheet-row", has_text="idle-watch")
     expect(mob_row.locator(".sess-idle-badge")).to_be_visible(timeout=10000)
     expect(mob_row.locator(".sess-idle-badge")).to_have_text("💤")
+
+
+def test_reboot_recovery_checklist_and_fresh_warning(make_context, sample_workspace: Path) -> None:
+    """Verify boot_id change archives sessions into Recovery Checklist, restores selected, and shows dismissible warning."""
+    import socket
+    import subprocess
+    import tempfile
+    import uuid
+
+    from tests.ui.conftest import BINARY
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    tmp = Path(tempfile.mkdtemp(prefix="cockpit-reboot-ui-"))
+    ctx = None
+    proc = None
+    s1 = str(uuid.uuid4())
+    s2 = str(uuid.uuid4())
+    try:
+        state_dir = tmp / "state" / "cockpit"
+        run_dir = tmp / "run"
+        cfg_dir = tmp / "config"
+        agents_dir = cfg_dir / "cockpit" / "agents"
+        bin_dir = tmp / "bin"
+        for d in (state_dir, run_dir, agents_dir, bin_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        run_dir.chmod(0o700)
+
+        mock_agent = bin_dir / "mockagent"
+        mock_agent.write_text("#!/usr/bin/env bash\nexec bash --norc\n", encoding="utf-8")
+        mock_agent.chmod(0o755)
+        (agents_dir / "mockagent.json").write_text(
+            json.dumps({
+                "name": "mockagent",
+                "match_bin": ["mockagent"],
+                "resume_argv": [str(mock_agent), "--resume", "{session_id}"],
+            }),
+            encoding="utf-8",
+        )
+
+        ws_id = str(uuid.uuid4())
+        nav1 = str(uuid.uuid4())
+        nav2 = str(uuid.uuid4())
+        (state_dir / "state.json").write_text(
+            json.dumps({
+                "version": 2,
+                "boot_id": "previous-boot-id-0000",
+                "workspaces": [{"id": ws_id, "name": "reboot-ws", "root_path": str(sample_workspace)}],
+                "navigation_contexts": [
+                    {"id": nav1, "workspace_id": ws_id, "name": "AgentCtx", "tabs": [], "active_tab": None, "expanded_dirs": []},
+                    {"id": nav2, "workspace_id": ws_id, "name": "ShellCtx", "tabs": [], "active_tab": None, "expanded_dirs": []},
+                ],
+                "sessions": [
+                    {
+                        "id": s1,
+                        "workspace_id": ws_id,
+                        "navigation_context_id": nav1,
+                        "name": "agent-1",
+                        "command": str(mock_agent),
+                        "argv": [str(mock_agent)],
+                        "tmux_target": f"cockpit-{s1.replace('-', '')}",
+                        "attention": "idle",
+                        "mouse_mode": True,
+                        "working_dir": str(sample_workspace),
+                        "env": {},
+                        "resume_id": None,
+                    },
+                    {
+                        "id": s2,
+                        "workspace_id": ws_id,
+                        "navigation_context_id": nav2,
+                        "name": "shell-1",
+                        "command": "bash --norc",
+                        "argv": ["bash", "--norc"],
+                        "tmux_target": f"cockpit-{s2.replace('-', '')}",
+                        "attention": "idle",
+                        "mouse_mode": True,
+                        "working_dir": str(sample_workspace),
+                        "env": {},
+                        "resume_id": None,
+                    },
+                ],
+                "registry": {"active_session": s1},
+            }),
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["XDG_STATE_HOME"] = str(tmp / "state")
+        env["XDG_RUNTIME_DIR"] = str(run_dir)
+        env["XDG_CONFIG_HOME"] = str(cfg_dir)
+        proc = subprocess.Popen([str(BINARY), "--port", str(port)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base}/healthz", timeout=1).status == 200:
+                    break
+            except Exception:
+                time.sleep(0.1)
+
+        ctx, pg = make_context(viewport={"width": 1440, "height": 900}, goto=False)
+        pg.goto(base, wait_until="networkidle")
+
+        rec_btn = pg.locator("#btn-open-recovery")
+        expect(rec_btn).to_be_visible()
+        expect(rec_btn).to_have_text("↺ Restore 2 sessions")
+        rec_btn.click()
+
+        expect(pg.locator("#recovery-modal.open")).to_be_visible()
+        expect(pg.locator("#recovery-checklist")).to_contain_text("agent-1")
+        expect(pg.locator("#recovery-checklist")).to_contain_text("shell-1")
+        expect(pg.locator("#recovery-checklist .recovery-badge-fresh")).to_have_text("Fresh start")
+
+        pg.locator("#btn-submit-recovery").click()
+        expect(pg.locator("#recovery-modal.open")).not_to_be_visible()
+        expect(rec_btn).not_to_be_visible()
+        expect(pg.locator("#session-bar-pills")).to_contain_text("agent-1")
+        expect(pg.locator("#session-bar-pills")).to_contain_text("shell-1")
+
+        # Fresh start without captured ID shows dismissible #term-restore-warning
+        expect(pg.locator("#term-restore-warning")).to_be_visible()
+        pg.locator("#btn-dismiss-restore-warning").click()
+        expect(pg.locator("#term-restore-warning")).not_to_be_visible()
+    finally:
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        for sid in (s1, s2):
+            subprocess.run(
+                ["tmux", "kill-session", "-t", f"cockpit-{sid.replace('-', '')}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)

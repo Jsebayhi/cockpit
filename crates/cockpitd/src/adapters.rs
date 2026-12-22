@@ -74,17 +74,14 @@ pub fn load_adapters_from_dir(dir: &Path) -> Vec<AgentAdapter> {
         };
         match serde_json::from_str::<AgentAdapter>(&raw) {
             Ok(custom) => {
-                if let Some(pos) = adapters.iter().position(|a| a.name == custom.name) {
-                    adapters[pos] = custom;
+                if let Some(slot) = adapters.iter_mut().find(|a| a.name == custom.name) {
+                    *slot = custom;
                 } else {
                     adapters.push(custom);
                 }
             }
             Err(err) => {
-                tracing::warn!(
-                    "Ignoring invalid agent adapter '{}': {err}",
-                    path.display()
-                );
+                tracing::warn!("Ignoring invalid agent adapter '{}': {err}", path.display());
             }
         }
     }
@@ -216,8 +213,7 @@ pub fn build_restore_argv(
         return (start_argv, None, None);
     };
     if ad.resume_argv.is_empty() {
-        return prepare_launch_argv(&start_argv, Some(ad))
-            .pipe_with_warning(None);
+        return prepare_launch_argv(&start_argv, Some(ad)).pipe_with_warning(None);
     }
 
     let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
@@ -245,7 +241,10 @@ pub fn build_restore_argv(
 }
 
 trait TupleExt {
-    fn pipe_with_warning(self, warning: Option<String>) -> (Vec<String>, Option<String>, Option<String>);
+    fn pipe_with_warning(
+        self,
+        warning: Option<String>,
+    ) -> (Vec<String>, Option<String>, Option<String>);
 }
 
 impl TupleExt for (Vec<String>, Option<String>) {
@@ -259,10 +258,7 @@ impl TupleExt for (Vec<String>, Option<String>) {
 
 /// Returns whether a recoverable session can resume a saved conversation vs. starting fresh.
 #[must_use]
-pub fn classify_recoverable(
-    rec: &RecoverableSession,
-    adapters: &[AgentAdapter],
-) -> (bool, bool) {
+pub fn classify_recoverable(rec: &RecoverableSession, adapters: &[AgentAdapter]) -> (bool, bool) {
     let start_argv = base_start_argv(rec);
     let Some(ad) = resolve_adapter(&start_argv, adapters) else {
         return (false, false);
@@ -342,9 +338,7 @@ fn detect_fd_glob_in_proc(proc_root: &Path, pane_pid: u32, pattern: &str) -> Opt
                 let mtime = fs::metadata(&target_path)
                     .and_then(|m| m.modified())
                     .unwrap_or(SystemTime::UNIX_EPOCH);
-                let replace = best
-                    .as_ref()
-                    .is_none_or(|(best_t, _)| mtime >= *best_t);
+                let replace = best.as_ref().is_none_or(|(best_t, _)| mtime >= *best_t);
                 if replace {
                     best = Some((mtime, id.to_owned()));
                 }
@@ -379,10 +373,10 @@ mod tests {
 
     struct TestDir(PathBuf);
     impl TestDir {
-        fn new(prefix: &str) -> Self {
+        fn new(prefix: &str) -> std::io::Result<Self> {
             let p = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
-            fs::create_dir_all(&p).expect("mkdir");
-            Self(p)
+            fs::create_dir_all(&p)?;
+            Ok(Self(p))
         }
         fn path(&self) -> &Path {
             &self.0
@@ -411,19 +405,38 @@ mod tests {
     }
 
     #[test]
-    fn adapter_resolution_and_argv_builders_preserve_quotes_and_fallback() {
+    fn adapter_resolution_and_argv_builders_preserve_quotes_and_fallback(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let adapters = builtin_adapters();
-        let agy_argv = vec!["/usr/local/bin/agy".to_owned(), "--model".to_owned(), "pro".to_owned()];
-        let agy_ad = resolve_adapter(&agy_argv, &adapters).expect("agy adapter");
+        let agy_argv = vec![
+            "/usr/local/bin/agy".to_owned(),
+            "--model".to_owned(),
+            "pro".to_owned(),
+        ];
+        let agy_ad = resolve_adapter(&agy_argv, &adapters).ok_or("agy adapter")?;
         assert_eq!(agy_ad.name, "agy");
 
-        let gem_argv = vec!["gemini".to_owned(), "-p".to_owned(), "fix bug with spaces".to_owned()];
-        let gem_ad = resolve_adapter(&gem_argv, &adapters).expect("gemini adapter");
+        let gem_argv = vec![
+            "gemini".to_owned(),
+            "-p".to_owned(),
+            "fix bug with spaces".to_owned(),
+        ];
+        let gem_ad = resolve_adapter(&gem_argv, &adapters).ok_or("gemini adapter")?;
         let (launched, gen_id) = prepare_launch_argv(&gem_argv, Some(gem_ad));
-        let sid = gen_id.expect("generated uuid");
+        let sid = gen_id.ok_or("generated uuid")?;
         assert_eq!(
             launched,
-            vec!["gemini", "-p", "fix bug with spaces", "--session-id", sid.as_str()]
+            vec!["gemini", "-p", "fix bug with spaces", "--session-id", &sid]
+        );
+        assert_eq!(
+            launched,
+            vec![
+                "gemini",
+                "-p",
+                "fix bug with spaces",
+                "--session-id",
+                sid.as_str()
+            ]
         );
 
         // Resumed session wraps resume_argv + fresh_argv safely.
@@ -444,41 +457,46 @@ mod tests {
         assert!(!is_safe_resume_id("-rf"));
         assert!(!is_safe_resume_id("foo;rm"));
         assert!(is_safe_resume_id("d55efa9d-97b7-411c-8543-cedb14507360"));
+        Ok(())
     }
 
     #[test]
-    fn load_adapters_from_dir_overrides_builtin_and_detect_fd_glob_picks_newest() {
-        let dir = TestDir::new("cockpit-adapters-test");
+    fn load_adapters_from_dir_overrides_builtin_and_detect_fd_glob_picks_newest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new("cockpit-adapters-test")?;
         let custom_json = serde_json::json!({
             "name": "agy",
             "match_bin": ["agy"],
             "resume_argv": ["agy", "--conversation", "{session_id}"],
             "detect_fd_glob": "*/presence/{session_id}.lock"
         });
-        fs::write(dir.path().join("agy.json"), custom_json.to_string()).expect("write");
+        fs::write(dir.path().join("agy.json"), custom_json.to_string())?;
         let loaded = load_adapters_from_dir(dir.path());
-        let agy = loaded.iter().find(|a| a.name == "agy").expect("agy");
-        assert_eq!(agy.resume_argv, vec!["agy", "--conversation", "{session_id}"]);
+        let agy = loaded.iter().find(|a| a.name == "agy").ok_or("agy")?;
+        assert_eq!(
+            agy.resume_argv,
+            vec!["agy", "--conversation", "{session_id}"]
+        );
 
         // Simulate /proc/<pid>/fd and /proc/<child>/fd with two lockfiles
         let proc_dir = dir.path().join("proc");
         let presence_dir = dir.path().join("presence");
-        fs::create_dir_all(&presence_dir).expect("presence");
+        fs::create_dir_all(&presence_dir)?;
         let old_lock = presence_dir.join("11111111-1111-1111-1111-111111111111.lock");
         let new_lock = presence_dir.join("22222222-2222-2222-2222-222222222222.lock");
-        fs::write(&old_lock, "").expect("old");
+        fs::write(&old_lock, "")?;
         std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::write(&new_lock, "").expect("new");
+        fs::write(&new_lock, "")?;
 
-        fs::create_dir_all(proc_dir.join("100/fd")).expect("fd100");
-        fs::create_dir_all(proc_dir.join("100/task/100")).expect("task100");
-        fs::write(proc_dir.join("100/task/100/children"), "200\n").expect("children");
-        fs::create_dir_all(proc_dir.join("200/fd")).expect("fd200");
+        fs::create_dir_all(proc_dir.join("100/fd"))?;
+        fs::create_dir_all(proc_dir.join("100/task/100"))?;
+        fs::write(proc_dir.join("100/task/100/children"), "200\n")?;
+        fs::create_dir_all(proc_dir.join("200/fd"))?;
 
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&old_lock, proc_dir.join("100/fd/10")).expect("sym1");
-            std::os::unix::fs::symlink(&new_lock, proc_dir.join("200/fd/20")).expect("sym2");
+            std::os::unix::fs::symlink(&old_lock, proc_dir.join("100/fd/10"))?;
+            std::os::unix::fs::symlink(&new_lock, proc_dir.join("200/fd/20"))?;
             let found = detect_fd_glob_in_proc(&proc_dir, 100, "*/presence/{session_id}.lock");
             assert_eq!(
                 found.as_deref(),
@@ -495,5 +513,6 @@ mod tests {
             ),
             Some("33333333-3333-3333-3333-333333333333")
         );
+        Ok(())
     }
 }

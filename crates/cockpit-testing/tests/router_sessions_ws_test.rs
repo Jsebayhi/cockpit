@@ -492,3 +492,124 @@ async fn monitor_poll_and_attention_updates_emit_sse() -> Result<(), Box<dyn std
 
     Ok(())
 }
+
+#[tokio::test]
+async fn reboot_recovery_restore_discard_and_dismiss_warning_work(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{CockpitState, SessionId, Workspace};
+
+    let dir = TempDir::new("cockpit-reboot-rec")?;
+    let ws_dir = dir.0.join("ws");
+    fs::create_dir_all(&ws_dir)?;
+    let store = AtomicStateStore::new(dir.0.join("state.json"));
+    let mut initial = CockpitState::new();
+    let ws = Workspace::new("ws", ws_dir.to_string_lossy().as_ref())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+
+    let s_agy = SessionId::new();
+    let nav_agy = initial.register_session(s_agy, ws_id, "agy-task", "agy")?;
+    initial.set_session_launch_metadata(
+        s_agy,
+        vec!["agy".to_owned()],
+        Some(ws_dir.to_string_lossy().into_owned()),
+        std::collections::HashMap::new(),
+        None,
+    )?;
+
+    let s_bash = SessionId::new();
+    initial.register_session(s_bash, ws_id, "bash-task", "bash")?;
+    initial.set_session_launch_metadata(
+        s_bash,
+        vec!["bash".to_owned()],
+        Some(ws_dir.to_string_lossy().into_owned()),
+        std::collections::HashMap::new(),
+        None,
+    )?;
+
+    assert!(initial.archive_sessions_for_reboot("boot-1"));
+    assert!(initial.archive_sessions_for_reboot("boot-2"));
+    assert!(initial.sessions().is_empty());
+    assert_eq!(initial.recoverable_sessions().len(), 2);
+
+    let rt = MockSessionRuntime::new();
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(rt),
+        store,
+        AuthConfig::default(),
+    ));
+    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+
+    // GET /api/v1/state returns 0 live sessions and 2 recoverable_sessions
+    let (st_state, state_json) = json_req(&router, Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(st_state, StatusCode::OK);
+    let rec_arr = state_json
+        .get("recoverable_sessions")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("missing recoverable_sessions")?;
+    assert_eq!(rec_arr.len(), 2);
+    let agy_rec = rec_arr
+        .iter()
+        .find(|r| r.get("name").and_then(serde_json::Value::as_str) == Some("agy-task"))
+        .ok_or("missing agy-task")?;
+    assert_eq!(
+        agy_rec
+            .get("will_start_fresh")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    // Restore s_agy -> preserves SessionId & NavigationContextId and sets restore_warning
+    let (st_restore, restore_json) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/recovery/restore",
+        Some(serde_json::json!({ "session_ids": [s_agy.0] })),
+    )
+    .await?;
+    assert_eq!(st_restore, StatusCode::OK);
+    assert_eq!(
+        restore_json
+            .get("restored")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        app.read_state_async(move |g| g.session_context_id(s_agy))
+            .await
+            .map_err(|_| "lock")?,
+        Some(nav_agy)
+    );
+
+    // Dismiss warning clears restore_warning
+    let (st_dismiss, _) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/sessions/{}/dismiss-warning", s_agy.0),
+        None,
+    )
+    .await?;
+    assert_eq!(st_dismiss, StatusCode::NO_CONTENT);
+
+    // Discard remaining recoverable session
+    let (st_discard, _) = json_req(
+        &router,
+        Method::POST,
+        "/api/v1/recovery/discard",
+        Some(serde_json::json!({ "session_ids": null })),
+    )
+    .await?;
+    assert_eq!(st_discard, StatusCode::NO_CONTENT);
+    let (_, after_json) = json_req(&router, Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(
+        after_json
+            .get("recoverable_sessions")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
+
+    Ok(())
+}

@@ -138,7 +138,7 @@ pub async fn poll_sessions_once(
     now_secs: u64,
 ) {
     tracker.tick_count = tracker.tick_count.wrapping_add(1);
-    let check_cwd = tracker.tick_count % 5 == 0;
+    let check_cwd = tracker.tick_count.is_multiple_of(5);
 
     let Ok(live_sessions) = app.with_runtime_async(|rt| rt.list_live_sessions()).await else {
         return;
@@ -227,17 +227,16 @@ pub async fn poll_sessions_once(
             .and_then(|ad| ad.detect_fd_glob.as_deref())
             .map(str::to_owned);
 
-        let should_detect_fd =
-            fd_pattern.is_some() && (snap.resume_id.is_none() || next_state == Some(AttentionState::Idle));
+        let should_detect_fd = fd_pattern.is_some()
+            && (snap.resume_id.is_none() || next_state == Some(AttentionState::Idle));
 
         let next_id = match (fd_pattern, info.pane_pid) {
             (Some(pat), Some(pid)) if should_detect_fd => {
-                let detected = tokio::task::spawn_blocking(move || {
-                    crate::adapters::detect_fd_glob(pid, &pat)
-                })
-                .await
-                .ok()
-                .flatten();
+                let detected =
+                    tokio::task::spawn_blocking(move || crate::adapters::detect_fd_glob(pid, &pat))
+                        .await
+                        .ok()
+                        .flatten();
                 detected.filter(|id| Some(id.as_str()) != snap.resume_id.as_deref())
             }
             _ => None,
