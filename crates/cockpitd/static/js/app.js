@@ -93,7 +93,9 @@ import {
   renameActiveSession,
   sendActiveFilePathToTerminal,
   sendMobileComposer,
+  toggleIdleNotifications,
   toggleMobileRawKeys,
+  updateNotifyToggleUi,
 } from "./terminal.js";
 
 // --- Panel Toggles & Desktop Resizers ---
@@ -395,6 +397,7 @@ const CLICK_ACTIONS = {
   "toggle-dir-browser": () => toggleDirBrowser(),
   "toggle-dotenv-paste": () => toggleDotenvPaste(),
   "toggle-editor-split": () => toggleEditorSplit(),
+  "toggle-idle-notifications": () => toggleIdleNotifications(),
   "toggle-ingress-popover": (el) => toggleIngressPopover(el.dataset.arg),
   "toggle-lan-from-ui": () => toggleLanFromUi(),
   "toggle-markdown-preview": () => toggleMarkdownPreview(),
@@ -503,6 +506,7 @@ document.addEventListener("keydown", (ev) => {
 });
 
 // Auto-pair if opened via one-click Home LAN pairing fragment (#pair=<token>), then strip fragment.
+updateNotifyToggleUi();
 (async () => {
   const hash = window.location.hash || "";
   const m = hash.match(/#pair=([a-zA-Z0-9_-]+)/);

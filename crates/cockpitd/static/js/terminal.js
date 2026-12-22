@@ -453,6 +453,103 @@ export function sendActiveFilePathToTerminal() {
 }
 
 
+// --- Idle Notifications & Attention Badges ---
+const NOTIFY_STORAGE_KEY = "cockpit.notifyIdle";
+
+export function isIdleNotificationsEnabled() {
+  try {
+    return localStorage.getItem(NOTIFY_STORAGE_KEY) !== "0";
+  } catch (_) {
+    return true;
+  }
+}
+
+export function updateNotifyToggleUi() {
+  const enabled = isIdleNotificationsEnabled();
+  const icon = enabled ? "🔔" : "🔕";
+  const label = enabled ? "Idle notifications enabled (click to mute)" : "Idle notifications muted (click to enable)";
+  for (const id of ["btn-notify-toggle", "mob-btn-notify-toggle"]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.textContent = icon;
+    btn.title = label;
+    btn.classList.toggle("active", enabled);
+  }
+}
+
+export async function toggleIdleNotifications() {
+  const next = !isIdleNotificationsEnabled();
+  try {
+    localStorage.setItem(NOTIFY_STORAGE_KEY, next ? "1" : "0");
+  } catch (_) {}
+  if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+    try {
+      await Notification.requestPermission();
+    } catch (_) {}
+  }
+  updateNotifyToggleUi();
+}
+
+export function sessionAttentionBadgeHtml(session) {
+  if (!session) return "";
+  if (session.attention === "idle") {
+    return '<span class="sess-idle-badge" title="Session idle / waiting for input">💤</span>';
+  }
+  if (session.attention === "needs_input") {
+    return '<span class="sess-attn-badge" title="Action required">✋</span>';
+  }
+  return "";
+}
+
+export function updateDocumentTitleAttention() {
+  const sessions = store.appState.sessions || [];
+  const active = getActiveSession();
+  const isVisible = document.visibilityState === "visible";
+  const count = sessions.filter((s) => {
+    const waiting = s.attention === "idle" || s.attention === "needs_input";
+    if (!waiting) return false;
+    if (isVisible && active && s.id === active.id) return false;
+    return true;
+  }).length;
+  document.title = count > 0 ? `(${count}) Cockpit` : "Cockpit";
+}
+
+export function notifySessionAttention(msg) {
+  updateDocumentTitleAttention();
+  if (!msg || msg.previous !== "working") return;
+  if (msg.attention !== "idle" && msg.attention !== "needs_input") return;
+  if (!isIdleNotificationsEnabled()) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+
+  const active = getActiveSession();
+  if (document.visibilityState === "visible" && active && active.id === msg.session_id) return;
+
+  const isNeedsInput = msg.attention === "needs_input";
+  const title = isNeedsInput ? `✋ ${msg.name} needs input` : `💤 ${msg.name} is idle`;
+  const opts = {
+    body: isNeedsInput ? "Action required in terminal session." : "Waiting for new input.",
+    tag: `cockpit-idle-${msg.session_id}`,
+  };
+  const focusSession = () => {
+    try { window.focus(); } catch (_) {}
+    setClientSession(msg.session_id);
+    if (msg.workspace_id) saveNavCtxId(msg.workspace_id, null);
+    setMobilePane("terminal");
+    refreshState().catch(() => {});
+  };
+
+  try {
+    const notif = new Notification(title, opts);
+    notif.onclick = focusSession;
+  } catch (_) {
+    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(title, opts))
+        .catch(() => {});
+    }
+  }
+}
+
 // --- Bottom Session Bar & WebSocket ---
 export function renderSessionBar() {
   const bar = document.getElementById("session-bar-pills");
@@ -470,7 +567,8 @@ export function renderSessionBar() {
       pill.className = "session-pill" + (activeLocal && s.id === activeLocal.id ? " active" : "");
       pill.dataset.sessionId = s.id;
       const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
-      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${labelPart}`;
+      const badgePart = sessionAttentionBadgeHtml(s);
+      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
       pill.onclick = async () => {
         setClientSession(s.id);
         saveNavCtxId(s.workspace_id, s.navigation_context_id);
@@ -481,6 +579,7 @@ export function renderSessionBar() {
       bar.appendChild(pill);
     }
   }
+  updateDocumentTitleAttention();
 }
 
 export async function renameActiveSession() {

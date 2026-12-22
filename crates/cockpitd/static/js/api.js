@@ -5,7 +5,7 @@ import { syncEditorToCurrentNav } from "./media-viewer.js";
 import { updateMobileChrome } from "./mobile.js";
 import { escapeHtml, openSessionWizard, refreshPlugins } from "./modals.js";
 import { applyPane2ToEditor, closeEditorSplit, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
-import { connectWs, renderSessionBar } from "./terminal.js";
+import { connectWs, notifySessionAttention, renderSessionBar } from "./terminal.js";
 
 // --- API & State ---
 export async function api(path, opts = {}) {
@@ -417,6 +417,14 @@ export async function refreshState() {
       es.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
+          if (msg.type === "session_attention") {
+            const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
+            if (targetSess) targetSess.attention = msg.attention;
+            renderSessionBar();
+            updateMobileChrome();
+            notifySessionAttention(msg);
+            return;
+          }
           if (msg.type !== "file_changed") return;
           if (msg.kind !== "saved" && msg.workspace_id === store.selectedWorkspaceId) {
             if (sseTreeTimer) clearTimeout(sseTreeTimer);

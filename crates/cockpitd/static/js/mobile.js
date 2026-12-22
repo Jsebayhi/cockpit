@@ -7,7 +7,7 @@ import { focusTabInCurrentContext } from "./media-viewer.js";
 import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile } from "./split-markdown.js";
-import { fitAndResize, renameActiveSession } from "./terminal.js";
+import { fitAndResize, isIdleNotificationsEnabled, renameActiveSession, sessionAttentionBadgeHtml } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -142,9 +142,10 @@ export function openMobileContextSheet() {
 }
 
 export function openMobileSessionsSheet() {
+  const bellIcon = isIdleNotificationsEnabled() ? "🔔" : "🔕";
   openMobileSheet(
     "Sessions & Workspaces",
-    `<button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button>`,
+    `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="xs-btn" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
     (body) => {
       const sessions = store.appState.sessions || [];
       const activeSess = getActiveSession();
@@ -163,7 +164,7 @@ export function openMobileSessionsSheet() {
           row.innerHTML = `
             <span class="dot ${s.alive ? "ok" : "err"}"></span>
             <span class="mob-sheet-row-main">
-              <span class="mob-sheet-row-title">${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
+              <span class="mob-sheet-row-title">${escapeHtml(s.name)}${sessionAttentionBadgeHtml(s)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
               <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")}</span>
             </span>`;
           row.onclick = async () => {
