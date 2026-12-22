@@ -55,7 +55,7 @@ jobs:
           cargo nextest run --workspace
           cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
           cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
-          cargo mutants --workspace --file crates/cockpit-core/src/lib.rs --file crates/cockpit-ingress/src/lib.rs --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+          cargo mutants --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
   ui-e2e:
     runs-on: ubuntu-latest
@@ -80,12 +80,24 @@ jobs:
             target
           key: ${{ runner.os }}-ui-e2e-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
+      - name: Static frontend hygiene check (CSS braces & zero inline handlers)
+        run: |
+          python3 - <<'PYEOF'
+          import re
+          from pathlib import Path
+          for css in sorted(Path("crates/cockpitd/static/css").glob("*.css")):
+              txt = css.read_text(encoding="utf-8")
+              assert txt.count("{") == txt.count("}"), f"Unbalanced braces in {css}"
+          html = Path("crates/cockpitd/static/index.html").read_text(encoding="utf-8")
+          assert not re.search(r"\bon[a-z]+\s*=", html), "Inline on*= handler found in index.html"
+          PYEOF
+
       - name: Build cockpitd and run Playwright UI E2E suite
         run: |
           cargo build --release --package cockpitd
           mkdir -p dist
           cp target/release/cockpitd dist/cockpitd
-          python3 -m pytest -v tests/ui/test_cockpit_ui.py
+          python3 -m pytest -v tests/ui/
 
   release:
     needs: [verify, ui-e2e]

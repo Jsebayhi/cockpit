@@ -146,4 +146,4 @@ test-ui python="": release
         PY="python3"
       fi
     fi
-    "$PY" -m pytest -v tests/ui/test_cockpit_ui.py
+    "$PY" -m pytest -v tests/ui/

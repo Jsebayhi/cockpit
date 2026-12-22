@@ -1,0 +1,379 @@
+"""Playwright E2E tests for Cockpit Studio."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import BrowserContext, Page, expect
+
+
+def test_navigation_context_isolation_and_reload_persistence(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify each session owns an isolated NavigationContext that survives switches & reloads."""
+    # Launch Session 1
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "sess-one")
+    page.fill("#sess-cmd", "")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#active-session-label")).to_have_text("sess-one")
+
+    # Open File A & File B in Session 1, focus File A, expand subdir
+    page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    page.locator('#file-tree .tree-node[data-path="file_b.txt"]').click()
+    page.locator('#tab-bar .tab[data-path="file_a.txt"]').click()
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_class("tab active")
+    page.locator('#file-tree .tree-node[data-path="subdir"]').click()
+    expect(page.locator('#file-tree .tree-node[data-path="subdir/nested.rs"]')).to_be_visible()
+
+    # Launch Session 2 -> editor must clear cleanly (zero leak from Session 1)
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "sess-two")
+    page.fill("#sess-cmd", "")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#active-session-label")).to_have_text("sess-two")
+    expect(page.locator("#editor-empty")).to_be_visible()
+    expect(page.locator("#tab-bar .tab")).to_have_count(0)
+
+    # Open notes.md in Session 2
+    page.locator('#file-tree .tree-node[data-path="notes.md"]').click()
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_have_class("tab active")
+
+    # Switch back to Session 1 -> File A + File B + active File A + expanded subdir restored!
+    page.locator("#session-bar-pills .session-pill", has_text="sess-one").click()
+    expect(page.locator("#active-session-label")).to_have_text("sess-one")
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_class("tab active")
+    expect(page.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_have_count(0)
+    assert page.evaluate("window.__cockpitDebug.getOpenFileState()?.path") == "file_a.txt"
+    expect(page.locator('#file-tree .tree-node[data-path="subdir/nested.rs"]')).to_be_visible()
+
+    # Full page reload -> NavigationContext restored from cockpitd
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#active-session-label")).to_have_text("sess-one")
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_class("tab active")
+    assert page.evaluate("window.__cockpitDebug.getOpenFileState()?.path") == "file_a.txt"
+
+
+def test_tmux_session_exit_closes_cleanly_in_ui(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify exiting bash/agy inside tmux closes the session cleanly in UI without hanging."""
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "ephemeral-bash")
+    page.fill("#sess-cmd", "bash --norc")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#active-session-label")).to_have_text("ephemeral-bash")
+    expect(page.locator("#status-text")).to_have_text("Connected", timeout=5000)
+    page.wait_for_timeout(300)
+
+    # Send `exit` + Enter into the active tmux session via API
+    sid = page.evaluate("window.__cockpitDebug.getAppState().active_session")
+    assert sid
+    page.evaluate(
+        """async (sid) => {
+            await fetch(`/api/v1/sessions/${sid}/input`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ text: 'exit', press_enter: true })
+            });
+        }""",
+        sid,
+    )
+
+    # Session must disappear cleanly from the session bar (no infinite Reconnecting hang)
+    expect(
+        page.locator("#session-bar-pills .session-pill", has_text="ephemeral-bash")
+    ).to_have_count(0, timeout=6000)
+    assert "Reconnecting" not in (page.locator("#status-text").text_content() or "")
+
+
+def test_profile_full_crud_and_wizard_application(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify editing predefined profiles + full Profile CRUD (Create, Read, Update, Delete)."""
+    page.locator("#btn-profiles-modal").click()
+    expect(page.locator("#profiles-modal")).to_be_visible()
+
+    # Predefined profiles are seeded and directly editable
+    expect(page.locator("#profiles-grid")).to_contain_text("Bash Shell")
+    expect(page.locator("#profiles-grid")).to_contain_text("Antigravity (agy)")
+    expect(page.locator("#profiles-grid")).to_contain_text("Gemini CLI")
+
+    agy_card = page.locator("#profiles-grid .profile-card", has_text="Antigravity (agy)")
+    agy_card.locator('[data-edit="1"]').click()
+    page.fill("#prof-args", "--model pro")
+    page.locator("#btn-save-profile").click()
+    expect(page.locator("#profiles-grid")).to_contain_text("agy --model pro")
+
+    # Create a custom profile
+    page.locator("#btn-new-profile").click()
+    page.fill("#prof-icon", "🤖")
+    page.fill("#prof-name", "Custom Agy")
+    page.fill("#prof-cmd", "agy")
+    page.fill("#prof-args", "--fast")
+    page.uncheck("#prof-mouse")
+    page.locator("#btn-save-profile").click()
+
+    expect(page.locator("#profiles-grid")).to_contain_text("Custom Agy")
+    expect(page.locator("#profiles-grid")).to_contain_text("agy --fast")
+
+    # Edit custom profile
+    custom_card = page.locator("#profiles-grid .profile-card", has_text="Custom Agy")
+    custom_card.locator('[data-edit="1"]').click()
+    page.fill("#prof-name", "Custom Agy v2")
+    page.fill("#prof-args", "--pro")
+    page.locator("#btn-save-profile").click()
+    expect(page.locator("#profiles-grid")).to_contain_text("Custom Agy v2")
+    expect(page.locator("#profiles-grid")).to_contain_text("agy --pro")
+    page.locator("#profiles-modal .icon-btn").click()
+
+    # Apply preset in Session Wizard
+    page.locator("#btn-new-session").click()
+    page.locator("#preset-pills .preset-pill", has_text="Custom Agy v2").click()
+    expect(page.locator("#sess-cmd")).to_have_value("agy")
+    expect(page.locator("#sess-args")).to_have_value("--pro")
+    expect(page.locator("#chk-sess-mouse")).not_to_be_checked()
+    page.locator("#sess-modal .icon-btn").click()
+
+    # Delete custom profile
+    page.locator("#btn-profiles-modal").click()
+    page.locator("#profiles-grid .profile-card", has_text="Custom Agy v2").locator('[data-del="1"]').click()
+    expect(page.locator("#profiles-grid .profile-card", has_text="Custom Agy v2")).to_have_count(0)
+
+
+def test_session_wizard_rich_options_and_folder_browser(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify host folder browser, .env paste, task label, and args in Session Launch Wizard."""
+    page.locator("#btn-new-session").click()
+    page.locator("#btn-toggle-dir-browser").click()
+    expect(page.locator("#dir-browser")).to_be_visible()
+    expect(page.locator("#dir-list .dir-item")).not_to_have_count(0)
+
+    page.fill("#sess-name", "labeled-shell")
+    page.fill("#sess-cmd", "")
+    page.fill("#sess-label", "PR #99")
+    page.locator("#btn-submit-session").click()
+
+    expect(page.locator("#active-session-label")).to_have_text("labeled-shell")
+    expect(page.locator("#term-task-label")).to_have_text("PR #99")
+
+
+def test_named_persistent_and_shared_navigation_contexts_and_ambient_mode(ensure_demo_workspace: str, page: Page, live_daemon: str) -> None:
+    """Verify unified NavigationContexts (no Ambient mode), bidirectional switching, cloning, delete guards, and workspace default BrowsingContext."""
+    # 1. Start with clean sessions -> Default NavigationContext exists automatically per workspace
+    state = page.request.get(f"{live_daemon}/api/v1/state").json()
+    for s in state["sessions"]:
+        page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
+    page.evaluate("() => { sessionStorage.removeItem('cockpit.navCtxByWs'); localStorage.removeItem('cockpit.navCtxByWs'); }")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Default")
+
+    # Open notes.md in Default NavigationContext and verify persistence across full page reload
+    page.locator('#file-tree .tree-node[data-path="notes.md"]').click()
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
+    page.reload(wait_until="networkidle")
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
+
+    # 2. Launch Session A -> wizard defaults to creating a new context; test cloning from Default!
+    page.locator("#btn-new-session").click()
+    expect(page.locator("#sess-nav-ctx")).to_have_value("")
+    default_opt = page.locator("#sess-clone-nav-ctx option", has_text="Default").get_attribute("value")
+    assert default_opt, "Expected 'Default' in #sess-clone-nav-ctx"
+    page.select_option("#sess-clone-nav-ctx", default_opt)
+    page.fill("#sess-name", "ctx-alpha")
+    page.fill("#sess-cmd", "bash --norc")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#active-session-label")).to_have_text("ctx-alpha")
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("ctx-alpha")
+    # Cloned tab notes.md is present in ctx-alpha!
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
+
+    # Open file_a.txt in Session A
+    page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    # 3. Switch to standalone "Default" context -> terminal shows 0-session empty state
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="Default").click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Default")
+    expect(page.locator('#tab-bar .tab[data-path="notes.md"]')).to_be_visible()
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_have_count(0)
+    expect(page.locator("#term-empty")).to_be_visible()
+    expect(page.locator("#empty-ws-name")).to_contain_text('No sessions attached to "Default"')
+
+    # Bidirectional switch back to "ctx-alpha" -> auto-attaches to Session A!
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="ctx-alpha").click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("ctx-alpha")
+    expect(page.locator("#active-session-label")).to_have_text("ctx-alpha")
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    # 4. Delete button is disabled on ctx-alpha while Session A is attached; rename works
+    page.locator("#nav-ctx-badge").click()
+    ctx_row = page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="ctx-alpha")
+    expect(ctx_row.locator("[data-delete-ctx]")).to_be_disabled()
+    page.once("dialog", lambda d: d.accept("Shared Research"))
+    ctx_row.locator("[data-rename-ctx]").click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Shared Research")
+
+    # 5. Launch Session B linked to "Shared Research" from the Session Launch Wizard
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "ctx-beta")
+    page.fill("#sess-cmd", "bash --norc")
+    shared_opt = page.locator("#sess-nav-ctx option", has_text="Shared Research").get_attribute("value")
+    assert shared_opt, "Expected 'Shared Research' in #sess-nav-ctx options"
+    page.select_option("#sess-nav-ctx", shared_opt)
+    page.locator("#btn-submit-session").click()
+
+    expect(page.locator("#active-session-label")).to_have_text("ctx-beta")
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Shared Research (×2)")
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    # Open file_b.txt in Session B -> switch back to Session A -> file_b.txt is shared!
+    page.locator('#file-tree .tree-node[data-path="file_b.txt"]').click()
+    expect(page.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+    page.locator('#session-bar-pills .session-pill', has_text="ctx-alpha").click()
+    expect(page.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+    # 6. Create a new standalone NavigationContext mid-flight, then delete it and verify terminal syncs back to Shared Research!
+    page.once("dialog", lambda d: d.accept("Isolated Context"))
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#btn-new-nav-ctx").click()
+    expect(page.locator("#nav-ctx-badge")).to_contain_text("Isolated Context")
+    expect(page.locator("#tab-bar .tab")).to_have_count(0)
+    expect(page.locator("#term-empty")).to_be_visible()
+
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#nav-ctx-badge").click()
+    page.locator("#nav-ctx-dropdown .nav-ctx-item", has_text="Isolated Context").locator("[data-delete-ctx]").click()
+    expect(page.locator("#term-empty")).not_to_be_visible()
+    expect(page.locator("#active-session-label")).to_have_text(re.compile(r"ctx-(alpha|beta)"))
+
+    # Also test #empty-launch-btn from 0-session empty state
+    state = page.request.get(f"{live_daemon}/api/v1/state").json()
+    for s in state["sessions"]:
+        page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
+    page.reload(wait_until="networkidle")
+    expect(page.locator("#empty-launch-btn")).to_be_visible()
+    page.locator("#empty-launch-btn").click()
+    expect(page.locator("#sess-modal")).to_be_visible()
+    page.locator("#sess-modal .modal-hdr button").click()
+
+    # 7. Kill both sessions -> verify "Shared Research" persists & can be restored in Session C
+    state = page.request.get(f"{live_daemon}/api/v1/state").json()
+    for s in state["sessions"]:
+        page.request.delete(f"{live_daemon}/api/v1/sessions/{s['id']}")
+    page.reload(wait_until="networkidle")
+
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "ctx-gamma")
+    page.fill("#sess-cmd", "bash --norc")
+    restored_opt = page.locator("#sess-nav-ctx option", has_text="Shared Research").get_attribute("value")
+    assert restored_opt, "Expected 'Shared Research' to survive session exit"
+    page.select_option("#sess-nav-ctx", restored_opt)
+    page.locator("#btn-submit-session").click()
+
+    expect(page.locator("#active-session-label")).to_have_text("ctx-gamma")
+    expect(page.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+    expect(page.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+
+def test_multi_client_independent_sessions_not_screen_mirroring(ensure_demo_workspace: str, make_context) -> None:
+    """Verify two independent browsers (office + kitchen) can view different sessions & files simultaneously."""
+    _, office_pg = make_context(viewport={"width": 1440, "height": 900})
+    _, kitchen_pg = make_context(viewport={"width": 1280, "height": 800})
+
+    # Launch two distinct sessions
+    office_pg.locator("#btn-new-session").click()
+    office_pg.fill("#sess-name", "office-sess")
+    office_pg.fill("#sess-cmd", "bash --norc")
+    office_pg.locator("#btn-submit-session").click()
+    expect(office_pg.locator("#active-session-label")).to_have_text("office-sess")
+
+    kitchen_pg.locator("#btn-new-session").click()
+    kitchen_pg.fill("#sess-name", "kitchen-sess")
+    kitchen_pg.fill("#sess-cmd", "bash --norc")
+    kitchen_pg.locator("#btn-submit-session").click()
+    expect(kitchen_pg.locator("#active-session-label")).to_have_text("kitchen-sess")
+
+    # Open different files in each session
+    office_pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(office_pg.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    kitchen_pg.locator('#file-tree .tree-node[data-path="file_b.txt"]').click()
+    expect(kitchen_pg.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+    # Reload both browsers: each retains its own independent session & open file (no screen mirroring!)
+    office_pg.reload(wait_until="networkidle")
+    kitchen_pg.reload(wait_until="networkidle")
+
+    expect(office_pg.locator("#active-session-label")).to_have_text("office-sess")
+    expect(office_pg.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+
+    expect(kitchen_pg.locator("#active-session-label")).to_have_text("kitchen-sess")
+    expect(kitchen_pg.locator('#tab-bar .tab[data-path="file_b.txt"]')).to_be_visible()
+
+
+def test_ambient_navigation_context_isolated_per_workspace(ensure_demo_workspace: str, make_context, tmp_path: Path) -> None:
+    """Verify each workspace auto-seeds an isolated Default NavigationContext and supports a default BrowsingContext."""
+    ws2_dir = tmp_path / "ws_isolated_2"
+    ws2_dir.mkdir(exist_ok=True)
+    (ws2_dir / "ws2_only.txt").write_text("workspace 2 file\n")
+
+    ctx, pg = make_context(viewport={"width": 1440, "height": 900})
+
+    # Register a second workspace via API
+    state = pg.evaluate("window.__cockpitDebug.getAppState()")
+    ws1_name = state["workspaces"][0]["name"]
+    pg.evaluate(
+        """async (p) => {
+            const r = await fetch('/api/v1/workspaces', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'IsolatedWS2', root_path: p })
+            });
+            return r.json();
+        }""",
+        str(ws2_dir),
+    )
+    pg.reload(wait_until="networkidle")
+
+    # Open file_a.txt in Workspace 1's Default NavigationContext
+    pg.locator("#tab-btn-files").click()
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
+
+    # Switch to Workspace 2 -> its Default NavigationContext must NOT show file_a.txt
+    pg.locator("#ws-picker-btn").click()
+    pg.locator('#ws-dropdown .ws-opt', has_text="IsolatedWS2").click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_have_count(0)
+
+    # Open ws2_only.txt in Workspace 2 -> switch back to WS1 -> WS1 still has file_a.txt only
+    pg.locator('#file-tree .tree-node[data-path="ws2_only.txt"]').click()
+    expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_be_visible()
+    pg.locator("#ws-picker-btn").click()
+    pg.locator('#ws-dropdown .ws-opt', has_text=ws1_name).click()
+    expect(pg.locator('#tab-bar .tab', has_text="file_a.txt")).to_be_visible()
+    expect(pg.locator('#tab-bar .tab', has_text="ws2_only.txt")).to_have_count(0)
+
+    # Verify Workspace Default BrowsingContext checkbox in #web-tab-modal
+    pg.locator("#btn-new-web-tab").click()
+    pg.fill("#web-bctx-new-name", "WorkDefault")
+    pg.locator("#btn-create-bctx").click()
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value("workdefault")
+    pg.locator("#chk-web-tab-ws-default").check()
+    pg.fill("#web-tab-url", "https://example.com")
+    pg.locator("#btn-submit-web-tab").click()
+    expect(pg.locator("#web-tab-modal")).not_to_be_visible()
+    pg.locator("#btn-new-web-tab").click()
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value("workdefault")
+    expect(pg.locator("#chk-web-tab-ws-default")).to_be_checked()
+    expect(pg.locator("#chk-web-tab-ws-default")).to_be_disabled()
+    pg.keyboard.press("Escape")
+
+    # Verify changing default BrowsingContext via Workspaces sidebar card
+    pg.locator("#tab-btn-workspaces").click()
+    ws_bctx_sel = pg.locator("#all-workspaces-list .ws-card.active .ws-default-bctx-select")
+    expect(ws_bctx_sel).to_have_value("workdefault")
+    ws_bctx_sel.select_option("personal")
+    expect(ws_bctx_sel).to_have_value("personal")
