@@ -397,11 +397,33 @@ def test_mobile_responsive_layout(browser: Browser, live_daemon: str) -> None:
     pg.fill("#sess-cmd", "bash --norc")
     pg.locator("#btn-submit-session").click()
     pg.locator("#mnav-files").click()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_be_visible()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_contain_text("mob-md-check")
     pg.locator('#file-tree .tree-node[data-path="notes.md"]').click()
     expect(pg.locator("#pane-editor")).to_be_visible()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_be_visible()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_contain_text("mob-md-check")
     expect(pg.locator("#md-preview")).to_be_visible()
     expect(pg.frame_locator("#md-preview").locator("h1")).to_have_text("Session Notes")
     expect(pg.frame_locator("#md-preview").locator("body")).not_to_contain_text("ALPHA_CONTENT_111")
+
+    # Mobile Editor Tabs sheet opens cleanly & shows +Web action
+    pg.locator("#mob-ctx-pill").click()
+    expect(pg.locator("#mob-sheet-backdrop")).to_be_visible()
+    expect(pg.locator("#mob-sheet-body")).to_contain_text("notes.md")
+    expect(pg.locator("#mob-sheet-body button", has_text="+🌐 Web")).to_be_visible()
+    pg.locator("#mob-sheet-backdrop").click(position={"x": 10, "y": 10})
+    expect(pg.locator("#mob-sheet-backdrop")).not_to_be_visible()
+
+    # Tap mobile NavigationContext pill -> lists Default & mob-md-check, switching updates pill on both Editor & Files
+    pg.locator("#mob-nav-ctx-pill").click()
+    expect(pg.locator("#mob-sheet-backdrop")).to_be_visible()
+    expect(pg.locator("#mob-sheet-title")).to_have_text("Navigation Contexts")
+    pg.locator("#mob-sheet-body .mob-sheet-row", has_text="Default").click()
+    expect(pg.locator("#mob-sheet-backdrop")).not_to_be_visible()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_contain_text("Default")
+    pg.locator("#mnav-files").click()
+    expect(pg.locator("#mob-nav-ctx-pill")).to_contain_text("Default")
 
     # PWA manifest and icon endpoints serve cleanly
     assert pg.request.get(f"{live_daemon}/manifest.webmanifest").status == 200

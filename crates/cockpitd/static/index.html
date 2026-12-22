@@ -856,6 +856,12 @@
         background: var(--surface-2); border: 1px solid var(--border); border-radius: 99px;
         color: var(--text); font-size: 13px; font-weight: 600; text-align: left;
       }
+      .mob-nav-ctx-pill {
+        max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0;
+        height: 30px; padding: 0 8px; border-radius: 99px;
+        border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+        font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px;
+      }
       .mob-ctx-pill-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .mob-icon-btn {
         height: 30px; min-width: 32px; padding: 0 9px; flex-shrink: 0;
@@ -947,6 +953,7 @@
       html.kb-open .mobile-nav { display: none !important; }
       html.kb-open .mobile-top-bar { height: calc(32px + env(safe-area-inset-top)); }
       html.kb-open .mob-ctx-pill { height: 24px; font-size: 12px; }
+      html.kb-open .mob-nav-ctx-pill { height: 24px; font-size: 11px; }
       html.kb-open .mob-icon-btn { height: 24px; min-width: 28px; font-size: 11.5px; }
 
       /* Modals adapt to single-column mobile sheets */
@@ -1027,6 +1034,10 @@
         <span id="mob-status-dot" class="dot"></span>
         <span id="mob-ctx-label" class="mob-ctx-pill-text">Cockpit</span>
         <span style="color:var(--muted);font-size:11px">▾</span>
+      </button>
+      <button type="button" id="mob-nav-ctx-pill" class="mob-nav-ctx-pill" onclick="openMobileNavCtxSheet()" title="Switch Navigation Context">
+        <span id="mob-nav-ctx-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🗂 Default</span>
+        <span style="color:var(--muted);font-size:10px">▾</span>
       </button>
       <button type="button" id="mob-ctx-action" class="mob-icon-btn" onclick="runMobileContextAction()" style="display:none"></button>
       <button type="button" id="mob-overflow-btn" class="mob-icon-btn" onclick="openMobileOverflowSheet()" title="More actions">⋯</button>
@@ -7057,6 +7068,19 @@
       const wsObj = getActiveWorkspace();
       const currentNav = getCurrentNav();
 
+      const navPill = document.getElementById("mob-nav-ctx-pill");
+      const navLabel = document.getElementById("mob-nav-ctx-label");
+      if (navPill && navLabel) {
+        if (currentNav) {
+          const linkedCount = countSessionsForContext(currentNav.id);
+          const sharedTag = linkedCount > 1 ? ` (×${linkedCount})` : "";
+          navLabel.textContent = `🗂 ${currentNav.name}${sharedTag}`;
+          navPill.style.display = "inline-flex";
+        } else {
+          navPill.style.display = "none";
+        }
+      }
+
       actBtn.className = "mob-icon-btn";
       if (currentMobilePane === "terminal") {
         labelEl.textContent = activeSess ? activeSess.name : (wsObj ? wsObj.name : "No session");
@@ -7191,6 +7215,46 @@
           addWs.onclick = () => { closeMobileSheet(); openWorkspaceModal(); };
           chips.appendChild(addWs);
           body.appendChild(chips);
+        }
+      );
+    }
+
+    function openMobileNavCtxSheet() {
+      const wsObj = getActiveWorkspace();
+      const activeNav = getActiveNavContext();
+      const contexts = wsObj ? getWorkspaceNavContexts(wsObj.id) : [];
+      openMobileSheet(
+        "Navigation Contexts",
+        `<button type="button" class="xs-btn primary" onclick="closeMobileSheet();createNamedNavContext()">+ New</button>`,
+        (body) => {
+          if (contexts.length === 0) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
+            empty.textContent = wsObj ? "No navigation contexts yet." : "Add a workspace first.";
+            body.appendChild(empty);
+            return;
+          }
+          for (const ctx of contexts) {
+            const isAct = activeNav && activeNav.id === ctx.id;
+            const linkedCount = countSessionsForContext(ctx.id);
+            const tabCount = (ctx.tabs || []).length;
+            const sub = `${tabCount} tab${tabCount === 1 ? "" : "s"} • ${linkedCount > 0 ? `${linkedCount} session${linkedCount > 1 ? "s" : ""}` : "standalone"}`;
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "mob-sheet-row" + (isAct ? " active" : "");
+            row.dataset.mobNavCtxId = ctx.id;
+            row.innerHTML = `
+              <span>🗂</span>
+              <span class="mob-sheet-row-main">
+                <span class="mob-sheet-row-title">${escapeHtml(ctx.name)}</span>
+                <span class="mob-sheet-row-sub">${escapeHtml(sub)}</span>
+              </span>`;
+            row.onclick = async () => {
+              closeMobileSheet();
+              await selectNavContext(ctx.id);
+            };
+            body.appendChild(row);
+          }
         }
       );
     }
