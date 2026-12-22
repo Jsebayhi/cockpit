@@ -6,7 +6,7 @@ import { openQuickOpenModal } from "./files.js";
 import { escapeHtml, openSessionWizard } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile, savePane2File, toggleEditorSplit, togglePane2MarkdownPreview, toggleScrollSyncLock } from "./split-markdown.js";
-import { sendActiveFilePathToTerminal } from "./terminal.js";
+import { sendActiveFilePathToTerminal, switchAdjacentSession } from "./terminal.js";
 
 
 export function toggleEditorWordWrap() {
@@ -60,6 +60,8 @@ export const KEYBINDING_DEFS = [
   { id: "editor.closeTab", label: "Close Active Tab", scope: "global", defaultChord: "Alt+W", run: () => closeActiveTabViaShortcut() },
   { id: "editor.closeRightTabs", label: "Close Tabs to the Right", scope: "global", defaultChord: "Alt+Shift+W", run: () => closeRightTabsViaShortcut() },
   { id: "session.new", label: "New Session", scope: "global", defaultChord: "Alt+N", run: () => openSessionWizard() },
+  { id: "session.prev", label: "Previous Session", scope: "everywhere", defaultChord: "Ctrl+PageUp", run: () => switchAdjacentSession(-1) },
+  { id: "session.next", label: "Next Session", scope: "everywhere", defaultChord: "Ctrl+PageDown", run: () => switchAdjacentSession(1) },
   { id: "panel.files", label: "Toggle Files Panel", scope: "global", defaultChord: "Ctrl+B", run: () => toggleDesktopPane("files") },
   { id: "panel.terminal", label: "Toggle Terminal Panel", scope: "global", defaultChord: "Ctrl+J", run: () => toggleDesktopPane("terminal") },
   { id: "term.copy", label: "Copy Terminal Selection", scope: "terminal", defaultChord: "Ctrl+Shift+C", run: () => copyTerminalSelection() },
@@ -211,7 +213,8 @@ export function renderShortcutsModal() {
 
     const info = document.createElement("div");
     info.className = "shortcut-info";
-    info.innerHTML = `<div class="shortcut-label"><span>${escapeHtml(def.label)}</span><span class="shortcut-scope">${escapeHtml(def.scope)}</span></div>` +
+    const scopeLabel = def.scope === "everywhere" ? "Global + Terminal" : def.scope;
+    info.innerHTML = `<div class="shortcut-label"><span>${escapeHtml(def.label)}</span><span class="shortcut-scope">${escapeHtml(scopeLabel)}</span></div>` +
       (isBrowserReserved ? `<div class="shortcut-hint">Browser-reserved in normal tabs (works best in installed PWA)</div>` : "");
 
     const ctrls = document.createElement("div");
@@ -331,8 +334,8 @@ window.addEventListener("keydown", (ev) => {
     if (def.id === "shortcuts.toggle") continue;
     const bound = getChordForCommand(def.id);
     if (!bound || bound !== chord) continue;
-    // When terminal has focus, only fire terminal-scoped bindings (never hijack Ctrl+B tmux prefix, Ctrl+J, Ctrl+\, etc.)
-    if (inTerm && def.scope !== "terminal") continue;
+    // When terminal has focus, allow terminal-scoped and everywhere-scoped bindings
+    if (inTerm && def.scope !== "terminal" && def.scope !== "everywhere") continue;
     if (!inTerm && def.scope === "terminal") continue;
     // On non-HTTPS LAN where Clipboard API is unavailable, let native browser paste handle Ctrl+Shift+V
     if (def.id === "term.paste" && (!navigator.clipboard || !navigator.clipboard.readText)) return;

@@ -107,3 +107,14 @@
     }
     .profile-form-card.open { display: flex; }
 
+    /* Home LAN Pairing QR Code */
+    .lan-qr-wrap {
+      display: none;
+      justify-content: center;
+      padding: 8px;
+      background: #ffffff;
+      border-radius: 8px;
+      align-self: center;
+    }
+    .lan-qr-wrap.open { display: flex; }
+

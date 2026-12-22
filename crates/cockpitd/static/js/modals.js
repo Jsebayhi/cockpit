@@ -1,6 +1,7 @@
 import { pluginLogsCache, store } from "./state.js";
 import { api, countSessionsForContext, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
+import { renderQrSvg } from "./qrcode.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -415,11 +416,21 @@ export function renderLanPopover(st) {
     document.getElementById("net-lan-url").textContent = st.lan_url || "";
     document.getElementById("net-lan-mac").textContent = st.gateway_mac || "";
     const pairWrap = document.getElementById("net-lan-pair-wrap");
+    const qrWrap = document.getElementById("net-lan-qr");
     if (st.lan_pairing_url) {
       pairWrap.style.display = "flex";
       document.getElementById("net-lan-pair-url").value = st.lan_pairing_url;
+      if (qrWrap) {
+        const svg = renderQrSvg(st.lan_pairing_url, 148);
+        qrWrap.innerHTML = svg;
+        qrWrap.classList.toggle("open", Boolean(svg));
+      }
     } else {
       pairWrap.style.display = "none";
+      if (qrWrap) {
+        qrWrap.innerHTML = "";
+        qrWrap.classList.remove("open");
+      }
     }
   } else {
     lanDetails.style.display = "none";

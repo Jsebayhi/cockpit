@@ -8,6 +8,7 @@ import { escapeHtml } from "./modals.js";
 import { applyOpenFileToEditor, destroyActiveSketch, loadFileIntoEditor } from "./sketchpad.js";
 import { applyPane2ToEditor, closeEditorSplit, isSameSplitFile, loadFileIntoPane2, openEditorSplit, saveCurrentFile, scheduleLiveMarkdownSyncFromPane, setActiveEditorSubpane, syncSplitScrollFrom, updateDirtyIndicator } from "./split-markdown.js";
 import { fitAndResize, flashSendPathBtn, sendActiveFilePathToTerminal, sendPathToTerminal } from "./terminal.js";
+import { toggleEditorWordWrap } from "./shortcuts.js";
 import { closeActiveWebTabStream, renderWebTabViewer } from "./web-tabs.js";
 
 export function applyResponsiveEditorAndTermOptions() {
@@ -456,6 +457,8 @@ export function openTabContextMenu(x, y, tab, idx, tabs, wsId) {
   menu.querySelector('[data-tab-act="close-others"]').disabled = !hasOthers;
   menu.querySelector('[data-tab-act="close-right"]').disabled = !hasRight;
   menu.querySelector('[data-tab-act="split"]').disabled = !hasPath || !store.openFileState;
+  const wrapLabel = document.getElementById("tab-ctx-word-wrap-label");
+  if (wrapLabel) wrapLabel.textContent = store.editorWordWrap ? "↩ Word Wrap: On ✓" : "↩ Word Wrap: Off";
   menu.classList.add("open");
   const mw = Math.max(menu.offsetWidth || 225, 225);
   const mh = Math.max(menu.offsetHeight || 220, 220);
@@ -522,6 +525,8 @@ document.getElementById("tab-context-menu").addEventListener("click", async (ev)
     flashSendPathBtn(copied ? "📋 Copied path" : "⚠️ Clipboard unavailable");
   } else if (act === "split" && tab.payload && tab.payload.path && wsId) {
     await openEditorSplit(wsId, tab.payload.path);
+  } else if (act === "word-wrap") {
+    toggleEditorWordWrap();
   } else if (act === "close") {
     await closeTabsBulk([tab.id]);
   } else if (act === "close-others") {

@@ -134,6 +134,10 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("../static/js/modals.js"),
         ),
+        "js/qrcode.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/qrcode.js"),
+        ),
         "js/app.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/app.js"),

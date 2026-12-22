@@ -862,6 +862,19 @@ export async function verifyOrReconnectOnResume(forceImmediately = false) {
   }
 }
 
+export function switchAdjacentSession(delta) {
+  const sessions = store.appState.sessions || [];
+  if (sessions.length <= 1) return;
+  const active = getActiveSession();
+  const idx = active ? sessions.findIndex((s) => s.id === active.id) : 0;
+  const baseIdx = idx >= 0 ? idx : 0;
+  const nextIdx = (baseIdx + delta + sessions.length) % sessions.length;
+  const target = sessions[nextIdx];
+  setClientSession(target.id);
+  saveNavCtxId(target.workspace_id, target.navigation_context_id);
+  refreshState();
+}
+
 document.addEventListener("visibilitychange", () => {
   updateDocumentTitleAttention();
   if (document.visibilityState === "visible") {

@@ -496,3 +496,74 @@ def test_architect_sketchpad_and_send_path_to_terminal(ensure_demo_workspace: st
     )
     annotated_png = (ws_root / "ui-shot-annotated.png").read_bytes()
     assert annotated_png.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_word_wrap_menu_ctrl_page_session_switch_and_lan_qr(
+    ensure_demo_workspace: str, page: Page
+) -> None:
+    """Verify Word Wrap overflow toggle, Ctrl+PageUp/Down session switching, and LAN pairing QR SVG."""
+    # 1. Word Wrap menu toggle persists localStorage and updates label
+    page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(page.locator("#btn-tab-more")).to_be_visible()
+    page.locator("#btn-tab-more").click()
+    expect(page.locator("#tab-ctx-word-wrap-label")).to_have_text("↩ Word Wrap: Off")
+    page.locator('#tab-context-menu [data-tab-act="word-wrap"]').click()
+    assert page.evaluate("() => localStorage.getItem('cockpit_word_wrap')") == "1"
+    page.locator("#btn-tab-more").click()
+    expect(page.locator("#tab-ctx-word-wrap-label")).to_have_text("↩ Word Wrap: On ✓")
+    page.keyboard.press("Escape")
+
+    # 2. Ctrl+PageDown / Ctrl+PageUp switch sessions even when terminal pane is focused
+    page.evaluate(
+        """async (wsId) => {
+            const st = await (await fetch('/api/v1/state')).json();
+            const nav = (st.navigation_contexts || []).find(n => n.workspace_id === wsId);
+            for (const name of ['qs-1', 'qs-2']) {
+                const resp = await fetch('/api/v1/sessions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        workspace_id: wsId,
+                        navigation_context_id: nav.id,
+                        name,
+                        command: 'bash',
+                        args: ['--norc']
+                    })
+                });
+                if (!resp.ok) throw new Error('create session failed: ' + resp.status);
+            }
+            const { refreshState } = await import('/static/js/api.js');
+            await refreshState();
+        }""",
+        ensure_demo_workspace,
+    )
+    page.wait_for_function(
+        "() => document.querySelectorAll('#session-bar-pills .session-pill').length >= 2",
+        timeout=8000,
+    )
+    page.locator('#session-bar-pills .session-pill:has-text("qs-1")').click()
+    expect(page.locator("#active-session-label")).to_have_text("qs-1")
+    page.locator("#pane-terminal").click()
+    page.keyboard.press("Control+PageDown")
+    expect(page.locator("#active-session-label")).to_have_text("qs-2")
+    page.keyboard.press("Control+PageUp")
+    expect(page.locator("#active-session-label")).to_have_text("qs-1")
+
+    # 3. LAN pairing QR code renders valid SVG with rect + path
+    page.evaluate(
+        """async () => {
+            const { renderLanPopover } = await import('/static/js/modals.js');
+            renderLanPopover({
+                lan_enabled: true,
+                lan_url: 'https://192.168.1.21:7443',
+                gateway_mac: 'aa:bb:cc:dd:ee:ff',
+                lan_pairing_url: 'https://192.168.1.21:7443/#pair=testtoken1234567890',
+                can_manage: true,
+            });
+        }"""
+    )
+    qr_svg = page.locator("#net-lan-qr svg")
+    expect(qr_svg).to_be_attached()
+    expect(qr_svg.locator("rect")).to_be_attached()
+    d_attr = qr_svg.locator("path").get_attribute("d")
+    assert d_attr and len(d_attr) > 50 and d_attr.startswith("M")
