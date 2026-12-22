@@ -377,3 +377,62 @@ def test_ambient_navigation_context_isolated_per_workspace(ensure_demo_workspace
     expect(ws_bctx_sel).to_have_value("workdefault")
     ws_bctx_sel.select_option("personal")
     expect(ws_bctx_sel).to_have_value("personal")
+
+
+def test_session_idle_emoji_badge_and_notification_toggle(
+    ensure_demo_workspace: str, make_context, live_daemon: str
+) -> None:
+    """Verify idle sessions display the 💤 emoji in desktop & mobile session lists and notification toggle works."""
+    _, pg = make_context(viewport={"width": 1440, "height": 900})
+
+    # Launch a session so it appears in the session bar
+    pg.locator("#btn-new-session").click()
+    pg.fill("#sess-name", "idle-watch")
+    pg.fill("#sess-cmd", "bash --norc")
+    pg.locator("#btn-submit-session").click()
+    expect(pg.locator("#active-session-label")).to_have_text("idle-watch")
+
+    state = pg.request.get(f"{live_daemon}/api/v1/state").json()
+    sid = next(s["id"] for s in state["sessions"] if s["name"] == "idle-watch")
+
+    # Mark working -> no 💤 badge
+    resp_w = pg.request.post(
+        f"{live_daemon}/api/v1/sessions/{sid}/attention",
+        data=json.dumps({"attention": "working"}),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_w.status == 204
+    pill = pg.locator(f'#session-bar-pills .session-pill[data-session-id="{sid}"]')
+    expect(pill.locator(".sess-idle-badge")).to_have_count(0)
+
+    # Mark idle -> 💤 badge renders via SSE
+    resp_i = pg.request.post(
+        f"{live_daemon}/api/v1/sessions/{sid}/attention",
+        data=json.dumps({"attention": "idle"}),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_i.status == 204
+    expect(pill.locator(".sess-idle-badge")).to_be_visible()
+    expect(pill.locator(".sess-idle-badge")).to_have_text("💤")
+
+    # Notification toggle button works cleanly between 🔔 and 🔕
+    toggle_btn = pg.locator("#btn-notify-toggle")
+    expect(toggle_btn).to_have_text("🔔")
+    toggle_btn.click()
+    expect(toggle_btn).to_have_text("🔕")
+    toggle_btn.click()
+    expect(toggle_btn).to_have_text("🔔")
+
+    # Mobile Sessions sheet also displays 💤 next to the session name
+    _, mpg = make_context(viewport={"width": 390, "height": 844})
+    resp_m = mpg.request.post(
+        f"{live_daemon}/api/v1/sessions/{sid}/attention",
+        data=json.dumps({"attention": "idle"}),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp_m.status == 204
+    mpg.locator("#mnav-sessions").click()
+    expect(mpg.locator("#mob-sheet-backdrop.open")).to_be_visible()
+    mob_row = mpg.locator("#mob-sheet-body .mob-sheet-row", has_text="idle-watch")
+    expect(mob_row.locator(".sess-idle-badge")).to_be_visible()
+    expect(mob_row.locator(".sess-idle-badge")).to_have_text("💤")

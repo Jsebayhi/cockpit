@@ -397,3 +397,99 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn session_attention_endpoint_and_monitor_poll_emit_sse(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{AttentionState, CockpitState, SessionId, ViewportGeometry, Workspace};
+    use cockpit_session::{SessionLaunchConfig, SessionRuntime};
+    use cockpitd::monitor::{poll_sessions_once, SessionMonitorTracker};
+
+    let dir = TempDir::new("cockpit-attn-sse")?;
+    let ws_dir = dir.0.join("ws");
+    fs::create_dir_all(&ws_dir)?;
+    let store = AtomicStateStore::new(dir.0.join("state.json"));
+    let mut initial = CockpitState::new();
+    let ws = Workspace::new("ws", ws_dir.to_string_lossy().as_ref())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let sid = SessionId::new();
+    initial.register_session(sid, ws_id, "agent", "agy")?;
+
+    let mut rt = MockSessionRuntime::new();
+    rt.launch_session(SessionLaunchConfig {
+        session_id: sid,
+        workspace_dir: ws_dir,
+        command: vec!["agy".to_owned()],
+        geometry: ViewportGeometry::new(80, 24)?,
+        env: std::collections::HashMap::new(),
+        mouse_mode: true,
+    })?;
+    rt.set_telemetry(sid, None, Some(100), false)?;
+
+    let mut app = AppState::new(initial, Box::new(rt), store, AuthConfig::default());
+    app.idle_threshold_secs = 5;
+    let app = Arc::new(app);
+    let mut rx = app.events_tx.subscribe();
+    let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+
+    // POST /api/v1/sessions/{id}/attention -> Working emits SSE
+    let (st, _) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/sessions/{}/attention", sid.0),
+        Some(serde_json::json!({ "attention": "working" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let ev1: serde_json::Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(
+        ev1.get("type").and_then(serde_json::Value::as_str),
+        Some("session_attention")
+    );
+    assert_eq!(
+        ev1.get("attention").and_then(serde_json::Value::as_str),
+        Some("working")
+    );
+    assert_eq!(
+        ev1.get("previous").and_then(serde_json::Value::as_str),
+        Some("idle")
+    );
+
+    // Monitor baseline + silence past threshold -> Idle emits SSE
+    let mut tracker = SessionMonitorTracker::new();
+    poll_sessions_once(&app, &mut tracker, 100).await;
+    tracker.entry_for(sid).seen_working = true;
+    poll_sessions_once(&app, &mut tracker, 106).await;
+    let ev2: serde_json::Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(
+        ev2.get("type").and_then(serde_json::Value::as_str),
+        Some("session_attention")
+    );
+    assert_eq!(
+        ev2.get("attention").and_then(serde_json::Value::as_str),
+        Some("idle")
+    );
+    assert_eq!(
+        ev2.get("previous").and_then(serde_json::Value::as_str),
+        Some("working")
+    );
+
+    // Missing session -> 404
+    let (st_missing, _) = json_req(
+        &router,
+        Method::POST,
+        &format!("/api/v1/sessions/{}/attention", Uuid::new_v4()),
+        Some(serde_json::json!({ "attention": "idle" })),
+    )
+    .await?;
+    assert_eq!(st_missing, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.read_state_async(move |g| g.sessions().first().map(|s| s.attention))
+            .await
+            .map_err(|_| "state lock error")?,
+        Some(AttentionState::Idle)
+    );
+
+    Ok(())
+}

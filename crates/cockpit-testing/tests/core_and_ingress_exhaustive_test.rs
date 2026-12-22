@@ -1032,7 +1032,7 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         AgentKind::Agy,
         Some("  ".to_owned()),
     )?;
-    let meta = &state.sessions()[0];
+    let meta = state.sessions().first().ok_or("missing session")?;
     assert_eq!(meta.working_dir.as_deref(), Some("/tmp/ws/sub"));
     assert_eq!(meta.agent_kind, AgentKind::Agy);
     assert_eq!(meta.agent_session_id, None);
@@ -1051,12 +1051,18 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         Some("conv-123".to_owned())
     )?);
     assert_eq!(
-        state.sessions()[0].agent_session_id.as_deref(),
+        state
+            .sessions()
+            .first()
+            .and_then(|s| s.agent_session_id.as_deref()),
         Some("conv-123")
     );
 
     // Attention transitions return Some(previous) only on change.
-    assert_eq!(state.set_session_attention(sid, AttentionState::Idle)?, None);
+    assert_eq!(
+        state.set_session_attention(sid, AttentionState::Idle)?,
+        None
+    );
     assert_eq!(
         state.set_session_attention(sid, AttentionState::Working)?,
         Some(AttentionState::Idle)
