@@ -1,5 +1,6 @@
 //! Cockpit host compute daemon library (exposed for in-memory integration testing).
 
+pub mod adapters;
 pub mod api;
 pub mod browser;
 pub mod files;

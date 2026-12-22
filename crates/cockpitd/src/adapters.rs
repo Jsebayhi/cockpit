@@ -1,0 +1,499 @@
+//! Declarative Tool Adapters (`~/.config/cockpit/agents/*.json` + built-in defaults)
+//! and zero-fork native `/proc/<pid>/fd` session-ID detection.
+
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use cockpit_core::RecoverableSession;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::paths::cockpit_config_dir;
+
+/// Declarative per-CLI adapter describing launch ID injection, resume argv, and FD detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAdapter {
+    pub name: String,
+    pub match_bin: Vec<String>,
+    #[serde(default)]
+    pub start_extra_argv: Vec<String>,
+    #[serde(default)]
+    pub resume_argv: Vec<String>,
+    #[serde(default)]
+    pub detect_fd_glob: Option<String>,
+}
+
+/// Built-in adapters for common CLI agents (overridable by `~/.config/cockpit/agents/*.json`).
+#[must_use]
+pub fn builtin_adapters() -> Vec<AgentAdapter> {
+    vec![
+        AgentAdapter {
+            name: "agy".to_owned(),
+            match_bin: vec!["agy".to_owned()],
+            start_extra_argv: Vec::new(),
+            resume_argv: vec![
+                "agy".to_owned(),
+                "--resume".to_owned(),
+                "{session_id}".to_owned(),
+            ],
+            detect_fd_glob: Some("*/presence/{session_id}.lock".to_owned()),
+        },
+        AgentAdapter {
+            name: "gemini".to_owned(),
+            match_bin: vec!["gemini".to_owned()],
+            start_extra_argv: vec!["--session-id".to_owned(), "{session_id}".to_owned()],
+            resume_argv: vec![
+                "gemini".to_owned(),
+                "--resume".to_owned(),
+                "{session_id}".to_owned(),
+            ],
+            detect_fd_glob: None,
+        },
+    ]
+}
+
+/// Loads built-in adapters merged with any valid `*.json` overrides in `dir`.
+#[must_use]
+pub fn load_adapters_from_dir(dir: &Path) -> Vec<AgentAdapter> {
+    let mut adapters = builtin_adapters();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return adapters;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    files.sort();
+
+    for path in files {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        match serde_json::from_str::<AgentAdapter>(&raw) {
+            Ok(custom) => {
+                if let Some(pos) = adapters.iter().position(|a| a.name == custom.name) {
+                    adapters[pos] = custom;
+                } else {
+                    adapters.push(custom);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "Ignoring invalid agent adapter '{}': {err}",
+                    path.display()
+                );
+            }
+        }
+    }
+    adapters
+}
+
+/// Loads adapters from `$XDG_CONFIG_HOME/cockpit/agents/*.json` merged over built-ins.
+#[must_use]
+pub fn load_adapters() -> Vec<AgentAdapter> {
+    match cockpit_config_dir() {
+        Some(dir) => load_adapters_from_dir(&dir.join("agents")),
+        None => builtin_adapters(),
+    }
+}
+
+/// Resolves the matching adapter for a command's `argv` by inspecting `argv[0]`'s binary basename.
+#[must_use]
+pub fn resolve_adapter<'a>(
+    argv: &[String],
+    adapters: &'a [AgentAdapter],
+) -> Option<&'a AgentAdapter> {
+    let first = argv.first()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let bin = first.rsplit('/').next().unwrap_or(first);
+    adapters
+        .iter()
+        .find(|a| a.match_bin.iter().any(|m| m == bin))
+}
+
+/// Validates that a captured or injected resume ID is safe for argv interpolation (no leading `-`, no shell metachars).
+#[must_use]
+pub fn is_safe_resume_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Expands `adapter.start_extra_argv` (if any) when launching a fresh session.
+#[must_use]
+pub fn prepare_launch_argv(
+    raw_argv: &[String],
+    adapter: Option<&AgentAdapter>,
+) -> (Vec<String>, Option<String>) {
+    let mut out = raw_argv.to_vec();
+    let Some(ad) = adapter else {
+        return (out, None);
+    };
+    if ad.start_extra_argv.is_empty() {
+        return (out, None);
+    }
+    let already_has_id_flag = out
+        .iter()
+        .any(|a| a == "--session-id" || a == "--resume" || a == "-r");
+    if already_has_id_flag {
+        return (out, None);
+    }
+    let uses_placeholder = ad
+        .start_extra_argv
+        .iter()
+        .any(|a| a.contains("{session_id}"));
+    let generated_id = if uses_placeholder {
+        Some(Uuid::new_v4().to_string())
+    } else {
+        None
+    };
+    for extra in &ad.start_extra_argv {
+        if let Some(ref sid) = generated_id {
+            out.push(extra.replace("{session_id}", sid));
+        } else {
+            out.push(extra.clone());
+        }
+    }
+    (out, generated_id)
+}
+
+fn base_start_argv(rec: &RecoverableSession) -> Vec<String> {
+    if !rec.argv.is_empty() {
+        return rec.argv.clone();
+    }
+    let trimmed = rec.command.trim();
+    if trimmed.is_empty() || trimmed == "shell" {
+        return Vec::new();
+    }
+    trimmed.split_whitespace().map(str::to_owned).collect()
+}
+
+fn wrap_resume_with_fresh_fallback(resume_argv: &[String], fresh_argv: &[String]) -> Vec<String> {
+    let script = concat!(
+        "n=$1; shift; ",
+        "r=(\"${@:1:n}\"); ",
+        "f=(\"${@:n+1}\"); ",
+        "t0=$(date +%s); ",
+        "\"${r[@]}\"; rc=$?; ",
+        "now=$(date +%s); ",
+        "if [ \"$rc\" -ne 0 ] && [ $((now - t0)) -lt 8 ]; then ",
+        "printf '\\r\\n[cockpit] Warning: could not resume saved conversation (exit %d). Starting a fresh session...\\r\\n' \"$rc\"; ",
+        "if [ \"${#f[@]}\" -gt 0 ]; then exec \"${f[@]}\"; fi; ",
+        "fi; ",
+        "exit \"$rc\""
+    );
+    let mut wrapped = Vec::with_capacity(
+        4_usize
+            .saturating_add(resume_argv.len())
+            .saturating_add(fresh_argv.len()),
+    );
+    wrapped.push("bash".to_owned());
+    wrapped.push("-c".to_owned());
+    wrapped.push(script.to_owned());
+    wrapped.push("_".to_owned());
+    wrapped.push(resume_argv.len().to_string());
+    wrapped.extend(resume_argv.iter().cloned());
+    wrapped.extend(fresh_argv.iter().cloned());
+    wrapped
+}
+
+/// Builds the reopen `argv`, optional newly generated `resume_id`, and optional user-facing warning.
+#[must_use]
+pub fn build_restore_argv(
+    rec: &RecoverableSession,
+    adapter: Option<&AgentAdapter>,
+) -> (Vec<String>, Option<String>, Option<String>) {
+    let start_argv = base_start_argv(rec);
+    let Some(ad) = adapter else {
+        return (start_argv, None, None);
+    };
+    if ad.resume_argv.is_empty() {
+        return prepare_launch_argv(&start_argv, Some(ad))
+            .pipe_with_warning(None);
+    }
+
+    let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
+    if !needs_id {
+        return (ad.resume_argv.clone(), None, None);
+    }
+
+    if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
+        let resumed: Vec<String> = ad
+            .resume_argv
+            .iter()
+            .map(|a| a.replace("{session_id}", id))
+            .collect();
+        let (fresh, _) = prepare_launch_argv(&start_argv, Some(ad));
+        let wrapped = wrap_resume_with_fresh_fallback(&resumed, &fresh);
+        return (wrapped, None, None);
+    }
+
+    let (fresh, new_id) = prepare_launch_argv(&start_argv, Some(ad));
+    (
+        fresh,
+        new_id,
+        Some("Restored as a fresh session — previous conversation ID wasn't captured.".to_owned()),
+    )
+}
+
+trait TupleExt {
+    fn pipe_with_warning(self, warning: Option<String>) -> (Vec<String>, Option<String>, Option<String>);
+}
+
+impl TupleExt for (Vec<String>, Option<String>) {
+    fn pipe_with_warning(
+        self,
+        warning: Option<String>,
+    ) -> (Vec<String>, Option<String>, Option<String>) {
+        (self.0, self.1, warning)
+    }
+}
+
+/// Returns whether a recoverable session can resume a saved conversation vs. starting fresh.
+#[must_use]
+pub fn classify_recoverable(
+    rec: &RecoverableSession,
+    adapters: &[AgentAdapter],
+) -> (bool, bool) {
+    let start_argv = base_start_argv(rec);
+    let Some(ad) = resolve_adapter(&start_argv, adapters) else {
+        return (false, false);
+    };
+    if ad.resume_argv.is_empty() {
+        return (false, false);
+    }
+    let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
+    if !needs_id {
+        return (true, false);
+    }
+    let has_valid = rec.resume_id.as_deref().is_some_and(is_safe_resume_id);
+    (has_valid, !has_valid)
+}
+
+fn parse_fd_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let (raw_prefix, suffix) = pattern.split_once("{session_id}")?;
+    let prefix = raw_prefix.trim_start_matches('*');
+    Some((prefix, suffix))
+}
+
+fn match_fd_target<'a>(target: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let cleaned = target.strip_suffix(" (deleted)").unwrap_or(target);
+    let after_prefix = if prefix.is_empty() {
+        cleaned
+    } else {
+        let idx = cleaned.rfind(prefix)?;
+        cleaned.get(idx.checked_add(prefix.len())?..)?
+    };
+    let candidate = if suffix.is_empty() {
+        after_prefix
+    } else {
+        after_prefix.strip_suffix(suffix)?
+    };
+    if !candidate.contains('/') && is_safe_resume_id(candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Zero-fork native Rust `/proc/<pid>/fd` matcher for `detect_fd_glob` patterns like `*/presence/{session_id}.lock`.
+///
+/// Walks `/proc/<pid>/task/*/children` (depth <= 6, max 64 processes) and selects the valid
+/// match with the newest file modification time.
+#[must_use]
+pub fn detect_fd_glob(pane_pid: u32, pattern: &str) -> Option<String> {
+    detect_fd_glob_in_proc(Path::new("/proc"), pane_pid, pattern)
+}
+
+fn detect_fd_glob_in_proc(proc_root: &Path, pane_pid: u32, pattern: &str) -> Option<String> {
+    let (prefix, suffix) = parse_fd_pattern(pattern)?;
+    let mut queue = VecDeque::new();
+    let mut seen = HashSet::new();
+    queue.push_back((pane_pid, 0_u8));
+    seen.insert(pane_pid);
+
+    let mut best: Option<(SystemTime, String)> = None;
+    let mut visited = 0_usize;
+
+    while let Some((pid, depth)) = queue.pop_front() {
+        if visited >= 64 {
+            break;
+        }
+        visited = visited.saturating_add(1);
+
+        let pid_dir = proc_root.join(pid.to_string());
+        if let Ok(fd_entries) = fs::read_dir(pid_dir.join("fd")) {
+            for entry in fd_entries.filter_map(Result::ok) {
+                let Ok(target_path) = fs::read_link(entry.path()) else {
+                    continue;
+                };
+                let target_str = target_path.to_string_lossy();
+                let Some(id) = match_fd_target(&target_str, prefix, suffix) else {
+                    continue;
+                };
+                let mtime = fs::metadata(&target_path)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                let replace = best
+                    .as_ref()
+                    .is_none_or(|(best_t, _)| mtime >= *best_t);
+                if replace {
+                    best = Some((mtime, id.to_owned()));
+                }
+            }
+        }
+
+        if depth < 6 {
+            if let Ok(tasks) = fs::read_dir(pid_dir.join("task")) {
+                for task in tasks.filter_map(Result::ok) {
+                    let Ok(children_raw) = fs::read_to_string(task.path().join("children")) else {
+                        continue;
+                    };
+                    for tok in children_raw.split_whitespace() {
+                        if let Ok(child_pid) = tok.parse::<u32>() {
+                            if seen.insert(child_pid) {
+                                queue.push_back((child_pid, depth.saturating_add(1)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    best.map(|(_, id)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cockpit_core::{NavigationContextId, SessionId, WorkspaceId};
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(prefix: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
+            fs::create_dir_all(&p).expect("mkdir");
+            Self(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_rec(argv: Vec<&str>, resume_id: Option<&str>) -> RecoverableSession {
+        RecoverableSession {
+            id: SessionId::new(),
+            workspace_id: WorkspaceId::new(),
+            navigation_context_id: NavigationContextId::new(),
+            name: "test".to_owned(),
+            label: None,
+            command: argv.join(" "),
+            argv: argv.into_iter().map(str::to_owned).collect(),
+            mouse_mode: true,
+            working_dir: None,
+            env: std::collections::HashMap::new(),
+            resume_id: resume_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn adapter_resolution_and_argv_builders_preserve_quotes_and_fallback() {
+        let adapters = builtin_adapters();
+        let agy_argv = vec!["/usr/local/bin/agy".to_owned(), "--model".to_owned(), "pro".to_owned()];
+        let agy_ad = resolve_adapter(&agy_argv, &adapters).expect("agy adapter");
+        assert_eq!(agy_ad.name, "agy");
+
+        let gem_argv = vec!["gemini".to_owned(), "-p".to_owned(), "fix bug with spaces".to_owned()];
+        let gem_ad = resolve_adapter(&gem_argv, &adapters).expect("gemini adapter");
+        let (launched, gen_id) = prepare_launch_argv(&gem_argv, Some(gem_ad));
+        let sid = gen_id.expect("generated uuid");
+        assert_eq!(
+            launched,
+            vec!["gemini", "-p", "fix bug with spaces", "--session-id", sid.as_str()]
+        );
+
+        // Resumed session wraps resume_argv + fresh_argv safely.
+        let rec_ok = sample_rec(vec!["agy"], Some("conv-uuid-123"));
+        let (restored, new_id, warn) = build_restore_argv(&rec_ok, Some(agy_ad));
+        assert_eq!(new_id, None);
+        assert_eq!(warn, None);
+        assert_eq!(restored.first().map(String::as_str), Some("bash"));
+        assert!(restored.contains(&"conv-uuid-123".to_owned()));
+
+        // Missing resume_id falls back to fresh start + warning.
+        let rec_missing = sample_rec(vec!["agy"], None);
+        let (fresh, _, warn_missing) = build_restore_argv(&rec_missing, Some(agy_ad));
+        assert_eq!(fresh, vec!["agy"]);
+        assert!(warn_missing.is_some());
+
+        // Unsafe resume IDs are rejected.
+        assert!(!is_safe_resume_id("-rf"));
+        assert!(!is_safe_resume_id("foo;rm"));
+        assert!(is_safe_resume_id("d55efa9d-97b7-411c-8543-cedb14507360"));
+    }
+
+    #[test]
+    fn load_adapters_from_dir_overrides_builtin_and_detect_fd_glob_picks_newest() {
+        let dir = TestDir::new("cockpit-adapters-test");
+        let custom_json = serde_json::json!({
+            "name": "agy",
+            "match_bin": ["agy"],
+            "resume_argv": ["agy", "--conversation", "{session_id}"],
+            "detect_fd_glob": "*/presence/{session_id}.lock"
+        });
+        fs::write(dir.path().join("agy.json"), custom_json.to_string()).expect("write");
+        let loaded = load_adapters_from_dir(dir.path());
+        let agy = loaded.iter().find(|a| a.name == "agy").expect("agy");
+        assert_eq!(agy.resume_argv, vec!["agy", "--conversation", "{session_id}"]);
+
+        // Simulate /proc/<pid>/fd and /proc/<child>/fd with two lockfiles
+        let proc_dir = dir.path().join("proc");
+        let presence_dir = dir.path().join("presence");
+        fs::create_dir_all(&presence_dir).expect("presence");
+        let old_lock = presence_dir.join("11111111-1111-1111-1111-111111111111.lock");
+        let new_lock = presence_dir.join("22222222-2222-2222-2222-222222222222.lock");
+        fs::write(&old_lock, "").expect("old");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&new_lock, "").expect("new");
+
+        fs::create_dir_all(proc_dir.join("100/fd")).expect("fd100");
+        fs::create_dir_all(proc_dir.join("100/task/100")).expect("task100");
+        fs::write(proc_dir.join("100/task/100/children"), "200\n").expect("children");
+        fs::create_dir_all(proc_dir.join("200/fd")).expect("fd200");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&old_lock, proc_dir.join("100/fd/10")).expect("sym1");
+            std::os::unix::fs::symlink(&new_lock, proc_dir.join("200/fd/20")).expect("sym2");
+            let found = detect_fd_glob_in_proc(&proc_dir, 100, "*/presence/{session_id}.lock");
+            assert_eq!(
+                found.as_deref(),
+                Some("22222222-2222-2222-2222-222222222222")
+            );
+        }
+
+        // Verify `(deleted)` suffix stripping in match_fd_target
+        assert_eq!(
+            match_fd_target(
+                "/home/u/.gemini/presence/33333333-3333-3333-3333-333333333333.lock (deleted)",
+                "/presence/",
+                ".lock"
+            ),
+            Some("33333333-3333-3333-3333-333333333333")
+        );
+    }
+}
