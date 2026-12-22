@@ -60,6 +60,8 @@ def test_mobile_responsive_layout(ensure_demo_workspace: str, make_context, live
     pg.fill("#sess-name", "mob-md-check")
     pg.fill("#sess-cmd", "bash --norc")
     pg.locator("#btn-submit-session").click()
+    expect(pg.locator("#sess-modal")).not_to_be_visible()
+    expect(pg.locator("#pane-terminal")).to_be_visible()
     pg.locator("#mnav-files").click()
     expect(pg.locator("#mob-nav-ctx-pill")).to_be_visible()
     expect(pg.locator("#mob-nav-ctx-pill")).to_contain_text("mob-md-check")
