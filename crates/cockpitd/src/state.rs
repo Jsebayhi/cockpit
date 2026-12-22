@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
-use cockpit_core::{CockpitState, SessionId, ViewportGeometry, ViewportLease};
+use cockpit_core::{AttentionState, CockpitState, SessionId, ViewportGeometry, ViewportLease, WorkspaceId};
 use cockpit_session::{AtomicStateStore, SessionRuntime, StateStoreError};
 use tokio::sync::{broadcast, watch};
 
@@ -74,6 +74,15 @@ pub struct AppState {
     pub browser: Arc<BrowserManager>,
     /// Loopback port.
     pub loopback_port: u16,
+    /// Seconds of inactivity after `Working` before a session transitions to `Idle`.
+    pub idle_threshold_secs: u64,
+}
+
+fn read_idle_threshold_secs() -> u64 {
+    std::env::var("COCKPIT_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(10, |v| v.max(1))
 }
 
 impl AppState {
@@ -96,12 +105,53 @@ impl AppState {
             events_tx,
             browser: Arc::new(BrowserManager::new()),
             loopback_port: 7000,
+            idle_threshold_secs: read_idle_threshold_secs(),
         }
     }
 
     /// Broadcasts a JSON-encoded event to all connected SSE clients (best-effort, non-blocking).
     pub fn emit_event(&self, payload: String) {
         let _ = self.events_tx.send(payload);
+    }
+
+    /// Updates `session_id`'s `AttentionState` in memory and emits a `session_attention` SSE event if changed.
+    pub fn update_session_attention(
+        &self,
+        session_id: SessionId,
+        attention: AttentionState,
+    ) -> Result<Option<AttentionState>, cockpit_core::DomainError> {
+        let transition: Option<(WorkspaceId, String, AttentionState)> = {
+            let Ok(mut guard) = self.state.lock() else {
+                return Ok(None);
+            };
+            let Some((workspace_id, name)) = guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| (s.workspace_id, s.name.clone()))
+            else {
+                return Err(cockpit_core::DomainError::SessionNotFound {
+                    session: session_id,
+                });
+            };
+            guard
+                .set_session_attention(session_id, attention)?
+                .map(|previous| (workspace_id, name, previous))
+        };
+
+        if let Some((workspace_id, name, previous)) = transition {
+            let payload = serde_json::json!({
+                "type": "session_attention",
+                "session_id": session_id,
+                "workspace_id": workspace_id,
+                "name": name,
+                "attention": attention,
+                "previous": previous,
+            });
+            self.emit_event(payload.to_string());
+            return Ok(Some(previous));
+        }
+        Ok(None)
     }
 
     pub fn with_loopback_port(mut self, port: u16) -> Self {

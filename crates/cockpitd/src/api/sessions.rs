@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::Json;
 use cockpit_core::{
-    ClientId, DomainError, NavigationContext, NavigationContextId, SessionId, ViewportGeometry,
-    ViewportLease, WorkspaceId,
+    AttentionState, ClientId, DomainError, NavigationContext, NavigationContextId, SessionId,
+    ViewportGeometry, ViewportLease, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -270,6 +270,22 @@ pub async fn send_session_input(
     })
     .await?;
 
+    let _ = app.update_session_attention(session_id, AttentionState::Working);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct SessionAttentionRequest {
+    pub attention: AttentionState,
+}
+
+pub async fn set_session_attention(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<SessionAttentionRequest>,
+) -> Result<StatusCode, ApiError> {
+    let session_id = SessionId(raw_id);
+    app.update_session_attention(session_id, req.attention)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -490,11 +506,13 @@ async fn handle_session_ws(
                         if pty.write_all(s.as_bytes()).is_err() {
                             break;
                         }
+                        let _ = app.update_session_attention(session_id, AttentionState::Working);
                     }
                     Message::Binary(bytes) => {
                         if pty.write_all(&bytes).is_err() {
                             break;
                         }
+                        let _ = app.update_session_attention(session_id, AttentionState::Working);
                     }
                     Message::Close(_) => break,
                     Message::Ping(_) | Message::Pong(_) => {}

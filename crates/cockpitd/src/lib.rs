@@ -5,6 +5,7 @@ pub mod browser;
 pub mod files;
 pub mod git;
 pub mod lan;
+pub mod monitor;
 pub mod paths;
 pub mod plugins;
 pub mod state;
@@ -138,6 +139,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             post(api::focus_context_tab),
         )
         .route("/api/v1/sessions/{id}/input", post(api::send_session_input))
+        .route(
+            "/api/v1/sessions/{id}/attention",
+            post(api::set_session_attention),
+        )
         .route(
             "/api/v1/sessions/{id}/scrollback",
             get(api::get_session_scrollback),
