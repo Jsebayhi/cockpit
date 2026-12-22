@@ -84,7 +84,7 @@ fn read_idle_threshold_secs() -> u64 {
     std::env::var("COCKPIT_IDLE_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
-        .map_or(10, |v| v.max(1))
+        .map_or(30, |v| v.max(1))
 }
 
 impl AppState {
