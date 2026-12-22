@@ -1,0 +1,710 @@
+//! Root persisted `CockpitState` aggregate and pure domain transitions.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
+    NavigationContextId, ProfileId, SessionId, SessionMetadata, SessionProfile, SessionRegistry,
+    Tab, TabId, Workspace, WorkspaceId,
+};
+
+/// Current schema version for persisted `CockpitState`.
+pub const STATE_SCHEMA_VERSION: u32 = 2;
+
+#[derive(Deserialize)]
+struct RawCockpitState {
+    version: u32,
+    workspaces: Vec<Workspace>,
+    sessions: Vec<SessionMetadata>,
+    registry: SessionRegistry,
+    #[serde(default)]
+    profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    profiles_seeded: bool,
+    #[serde(default)]
+    navigation_contexts: Vec<NavigationContext>,
+    #[serde(default)]
+    browsing_contexts: Vec<BrowsingContext>,
+}
+
+/// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawCockpitState")]
+pub struct CockpitState {
+    version: u32,
+    workspaces: Vec<Workspace>,
+    sessions: Vec<SessionMetadata>,
+    registry: SessionRegistry,
+    #[serde(default)]
+    profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    profiles_seeded: bool,
+    #[serde(default)]
+    navigation_contexts: Vec<NavigationContext>,
+    #[serde(default)]
+    browsing_contexts: Vec<BrowsingContext>,
+}
+
+impl Default for CockpitState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TryFrom<RawCockpitState> for CockpitState {
+    type Error = DomainError;
+
+    fn try_from(raw: RawCockpitState) -> Result<Self, Self::Error> {
+        if raw.version != STATE_SCHEMA_VERSION {
+            return Err(DomainError::UnsupportedSchemaVersion(raw.version));
+        }
+        let mut seen_bc = HashSet::with_capacity(raw.browsing_contexts.len());
+        for bc in &raw.browsing_contexts {
+            if !seen_bc.insert(bc.id.clone()) {
+                return Err(DomainError::DuplicateBrowsingContextId {
+                    context: bc.id.clone(),
+                });
+            }
+        }
+        let mut seen_ws = HashSet::with_capacity(raw.workspaces.len());
+        for ws in &raw.workspaces {
+            if !seen_ws.insert(ws.id()) {
+                return Err(DomainError::DuplicateWorkspaceId { workspace: ws.id() });
+            }
+            if let Some(bc_id) = ws.default_browsing_context_id() {
+                if !seen_bc.contains(bc_id) {
+                    return Err(DomainError::BrowsingContextNotFound {
+                        context: bc_id.clone(),
+                    });
+                }
+            }
+        }
+        let mut ctx_ws: HashMap<NavigationContextId, WorkspaceId> =
+            HashMap::with_capacity(raw.navigation_contexts.len());
+        let mut ws_with_ctx: HashSet<WorkspaceId> = HashSet::with_capacity(raw.workspaces.len());
+        for ctx in &raw.navigation_contexts {
+            if !seen_ws.contains(&ctx.workspace_id()) {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: ctx.workspace_id(),
+                });
+            }
+            if ctx_ws.insert(ctx.id(), ctx.workspace_id()).is_some() {
+                return Err(DomainError::DuplicateNavigationContextId { context: ctx.id() });
+            }
+            ws_with_ctx.insert(ctx.workspace_id());
+        }
+        let mut seen_sessions = HashSet::with_capacity(raw.sessions.len());
+        for session in &raw.sessions {
+            if !seen_sessions.insert(session.id) {
+                return Err(DomainError::DuplicateSessionId {
+                    session: session.id,
+                });
+            }
+            if !seen_ws.contains(&session.workspace_id) {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: session.workspace_id,
+                });
+            }
+            let Some(&nav_ws) = ctx_ws.get(&session.navigation_context_id) else {
+                return Err(DomainError::NavigationContextNotFound {
+                    context: session.navigation_context_id,
+                });
+            };
+            if nav_ws != session.workspace_id {
+                return Err(DomainError::CrossWorkspaceContextLink {
+                    session: session.id,
+                    context: session.navigation_context_id,
+                });
+            }
+        }
+        if let Some(active) = raw.registry.active_session() {
+            if !seen_sessions.contains(&active) {
+                return Err(DomainError::DanglingActiveSession { session: active });
+            }
+        }
+        let mut navigation_contexts = raw.navigation_contexts;
+        for ws in &raw.workspaces {
+            if !ws_with_ctx.contains(&ws.id()) {
+                navigation_contexts.push(NavigationContext::new(ws.id()));
+            }
+        }
+        Ok(Self {
+            version: raw.version,
+            workspaces: raw.workspaces,
+            sessions: raw.sessions,
+            registry: raw.registry,
+            profiles: raw.profiles,
+            profiles_seeded: raw.profiles_seeded,
+            navigation_contexts,
+            browsing_contexts: raw.browsing_contexts,
+        })
+    }
+}
+
+impl CockpitState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            version: STATE_SCHEMA_VERSION,
+            workspaces: Vec::new(),
+            sessions: Vec::new(),
+            registry: SessionRegistry::new(),
+            profiles: Vec::new(),
+            profiles_seeded: false,
+            navigation_contexts: Vec::new(),
+            browsing_contexts: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn browsing_contexts(&self) -> &[BrowsingContext] {
+        &self.browsing_contexts
+    }
+
+    #[must_use]
+    pub fn browsing_context(&self, id: &BrowsingContextId) -> Option<&BrowsingContext> {
+        self.browsing_contexts.iter().find(|c| &c.id == id)
+    }
+
+    pub fn add_browsing_context(&mut self, ctx: BrowsingContext) -> Result<(), DomainError> {
+        if self.browsing_contexts.iter().any(|c| c.id == ctx.id) {
+            return Err(DomainError::DuplicateBrowsingContextId { context: ctx.id });
+        }
+        self.browsing_contexts.push(ctx);
+        Ok(())
+    }
+
+    pub fn update_browsing_context(
+        &mut self,
+        id: &BrowsingContextId,
+        name: impl Into<String>,
+        color: Option<String>,
+    ) -> Result<&BrowsingContext, DomainError> {
+        let updated = BrowsingContext::new(id.clone(), name, color)?;
+        let Some(existing) = self.browsing_contexts.iter_mut().find(|c| &c.id == id) else {
+            return Err(DomainError::BrowsingContextNotFound {
+                context: id.clone(),
+            });
+        };
+        existing.name = updated.name;
+        existing.color = updated.color;
+        Ok(existing)
+    }
+
+    pub fn remove_browsing_context(&mut self, id: &BrowsingContextId) -> Result<(), DomainError> {
+        let Some(pos) = self.browsing_contexts.iter().position(|c| &c.id == id) else {
+            return Err(DomainError::BrowsingContextNotFound {
+                context: id.clone(),
+            });
+        };
+        if self.browsing_contexts.len() <= 1 {
+            return Err(DomainError::CannotDeleteLastBrowsingContext);
+        }
+        self.browsing_contexts.remove(pos);
+        for ws in &mut self.workspaces {
+            if ws.default_browsing_context_id() == Some(id) {
+                ws.set_default_browsing_context_id(None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ensures a default `"personal"` Browsing Context exists when none are configured yet.
+    pub fn seed_default_browsing_contexts_if_needed(&mut self) -> bool {
+        if !self.browsing_contexts.is_empty() {
+            return false;
+        }
+        if let Ok(id) = BrowsingContextId::new("personal") {
+            if let Ok(ctx) = BrowsingContext::new(id, "Personal", Some("#388bfd".to_owned())) {
+                self.browsing_contexts.push(ctx);
+                return true;
+            }
+        }
+        false
+    }
+
+    #[must_use]
+    pub fn navigation_contexts(&self) -> &[NavigationContext] {
+        &self.navigation_contexts
+    }
+
+    /// Creates a new named persistent `NavigationContext` in `workspace_id`.
+    pub fn create_navigation_context(
+        &mut self,
+        name: impl Into<String>,
+        workspace_id: WorkspaceId,
+    ) -> Result<NavigationContextId, DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let ctx = NavigationContext::named(name, workspace_id)?;
+        let id = ctx.id();
+        self.navigation_contexts.push(ctx);
+        Ok(id)
+    }
+
+    /// Clones an existing `NavigationContext`'s open tabs (with fresh `TabId`s) and expanded
+    /// folders into a new named `NavigationContext` in `workspace_id`.
+    pub fn clone_navigation_context(
+        &mut self,
+        source_id: NavigationContextId,
+        new_name: impl Into<String>,
+        workspace_id: WorkspaceId,
+    ) -> Result<NavigationContextId, DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let Some(src) = self.navigation_context(source_id).cloned() else {
+            return Err(DomainError::NavigationContextNotFound { context: source_id });
+        };
+        if src.workspace_id() != workspace_id {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: src.workspace_id(),
+            });
+        }
+        let mut cloned = NavigationContext::named(new_name, workspace_id)?;
+        cloned.set_expanded_dirs(src.expanded_dirs().to_vec());
+        let mut active_cloned_tab = None;
+        for t in src.tabs() {
+            let new_tab_id = TabId::new();
+            if src.active_tab() == Some(t.id) {
+                active_cloned_tab = Some(new_tab_id);
+            }
+            let _ = cloned.open_tab(Tab {
+                id: new_tab_id,
+                title: t.title.clone(),
+                payload: t.payload.clone(),
+            });
+        }
+        if let Some(active_id) = active_cloned_tab {
+            let _ = cloned.focus_tab(active_id);
+        }
+        let id = cloned.id();
+        self.navigation_contexts.push(cloned);
+        Ok(id)
+    }
+
+    #[must_use]
+    pub fn navigation_context(&self, id: NavigationContextId) -> Option<&NavigationContext> {
+        self.navigation_contexts.iter().find(|c| c.id() == id)
+    }
+
+    pub fn navigation_context_mut(
+        &mut self,
+        id: NavigationContextId,
+    ) -> Result<&mut NavigationContext, DomainError> {
+        self.navigation_contexts
+            .iter_mut()
+            .find(|c| c.id() == id)
+            .ok_or(DomainError::NavigationContextNotFound { context: id })
+    }
+
+    pub fn rename_navigation_context(
+        &mut self,
+        id: NavigationContextId,
+        new_name: impl Into<String>,
+    ) -> Result<(), DomainError> {
+        self.navigation_context_mut(id)?.rename(new_name)
+    }
+
+    /// Deletes a `NavigationContext` unless it has attached sessions or is the last context
+    /// in its workspace.
+    pub fn delete_navigation_context(
+        &mut self,
+        id: NavigationContextId,
+    ) -> Result<(), DomainError> {
+        let Some(pos) = self.navigation_contexts.iter().position(|c| c.id() == id) else {
+            return Err(DomainError::NavigationContextNotFound { context: id });
+        };
+        let attached = self
+            .sessions
+            .iter()
+            .filter(|s| s.navigation_context_id == id)
+            .count();
+        if attached > 0 {
+            return Err(DomainError::NavigationContextInUse {
+                context: id,
+                sessions: attached,
+            });
+        }
+        let ws_id = self
+            .navigation_contexts
+            .get(pos)
+            .ok_or(DomainError::NavigationContextNotFound { context: id })?
+            .workspace_id();
+        let ws_ctx_count = self
+            .navigation_contexts
+            .iter()
+            .filter(|c| c.workspace_id() == ws_id)
+            .count();
+        if ws_ctx_count <= 1 {
+            return Err(DomainError::CannotDeleteLastNavigationContext { workspace: ws_id });
+        }
+        self.navigation_contexts.remove(pos);
+        Ok(())
+    }
+
+    /// Links (or re-links) an existing session to a `NavigationContext` in the same workspace.
+    pub fn link_session_to_context(
+        &mut self,
+        session_id: SessionId,
+        context_id: NavigationContextId,
+    ) -> Result<(), DomainError> {
+        let Some(session_ws) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.workspace_id)
+        else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        let Some(ctx) = self.navigation_context(context_id) else {
+            return Err(DomainError::NavigationContextNotFound {
+                context: context_id,
+            });
+        };
+        if ctx.workspace_id() != session_ws {
+            return Err(DomainError::CrossWorkspaceContextLink {
+                session: session_id,
+                context: context_id,
+            });
+        }
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.navigation_context_id = context_id;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn session_context_id(&self, session_id: SessionId) -> Option<NavigationContextId> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.navigation_context_id)
+    }
+
+    #[must_use]
+    pub fn session_context(&self, session_id: SessionId) -> Option<&NavigationContext> {
+        self.session_context_id(session_id)
+            .and_then(|cid| self.navigation_context(cid))
+    }
+
+    /// Seeds the editable predefined profiles (`Bash Shell`, `Antigravity (agy)`, `Gemini CLI`)
+    /// exactly once on first boot. Returns `true` if state was modified.
+    pub fn seed_default_profiles_if_needed(&mut self) -> bool {
+        if self.profiles_seeded {
+            return false;
+        }
+        self.profiles_seeded = true;
+        if self.profiles.is_empty() {
+            self.profiles.extend([
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Bash Shell".to_owned(),
+                    icon: "🐚".to_owned(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Antigravity (agy)".to_owned(),
+                    icon: "🚀".to_owned(),
+                    command: "agy".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Gemini CLI".to_owned(),
+                    icon: "✨".to_owned(),
+                    command: "gemini".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                },
+            ]);
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn profiles(&self) -> &[SessionProfile] {
+        &self.profiles
+    }
+
+    pub fn add_profile(&mut self, profile: SessionProfile) {
+        self.profiles.push(profile);
+    }
+
+    pub fn update_profile(&mut self, profile: SessionProfile) -> bool {
+        let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) else {
+            return false;
+        };
+        *existing = profile;
+        true
+    }
+
+    pub fn remove_profile(&mut self, id: ProfileId) -> bool {
+        let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        self.profiles.remove(pos);
+        true
+    }
+
+    pub fn remove_workspace(&mut self, workspace_id: WorkspaceId) -> Result<(), DomainError> {
+        let Some(pos) = self.workspaces.iter().position(|w| w.id() == workspace_id) else {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        };
+        self.sessions.retain(|s| s.workspace_id != workspace_id);
+        if let Some(active) = self.registry.active_session() {
+            if !self.sessions.iter().any(|s| s.id == active) {
+                self.registry
+                    .set_active_session(self.sessions.first().map(|s| s.id));
+            }
+        }
+        self.navigation_contexts
+            .retain(|c| c.workspace_id() != workspace_id);
+        self.workspaces.remove(pos);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
+    #[must_use]
+    pub fn sessions(&self) -> &[SessionMetadata] {
+        &self.sessions
+    }
+
+    #[must_use]
+    pub const fn registry(&self) -> &SessionRegistry {
+        &self.registry
+    }
+
+    pub fn registry_mut(&mut self) -> &mut SessionRegistry {
+        &mut self.registry
+    }
+
+    pub fn add_workspace(&mut self, workspace: Workspace) -> Result<(), DomainError> {
+        if self.workspaces.iter().any(|w| w.id() == workspace.id()) {
+            return Err(DomainError::DuplicateWorkspaceId {
+                workspace: workspace.id(),
+            });
+        }
+        if let Some(bc_id) = workspace.default_browsing_context_id() {
+            if self.browsing_context(bc_id).is_none() {
+                return Err(DomainError::BrowsingContextNotFound {
+                    context: bc_id.clone(),
+                });
+            }
+        }
+        let ws_id = workspace.id();
+        self.workspaces.push(workspace);
+        if !self
+            .navigation_contexts
+            .iter()
+            .any(|c| c.workspace_id() == ws_id)
+        {
+            self.navigation_contexts.push(NavigationContext::new(ws_id));
+        }
+        Ok(())
+    }
+
+    pub fn set_workspace_default_browsing_context(
+        &mut self,
+        workspace_id: WorkspaceId,
+        bctx_id: Option<BrowsingContextId>,
+    ) -> Result<(), DomainError> {
+        if let Some(ref id) = bctx_id {
+            if self.browsing_context(id).is_none() {
+                return Err(DomainError::BrowsingContextNotFound {
+                    context: id.clone(),
+                });
+            }
+        }
+        let Some(ws) = self.find_workspace_mut(workspace_id) else {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        };
+        ws.set_default_browsing_context_id(bctx_id);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn find_workspace(&self, workspace_id: WorkspaceId) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| w.id() == workspace_id)
+    }
+
+    pub fn find_workspace_mut(&mut self, workspace_id: WorkspaceId) -> Option<&mut Workspace> {
+        self.workspaces.iter_mut().find(|w| w.id() == workspace_id)
+    }
+
+    /// Registers a new session with a fresh named `NavigationContext` (named after the session).
+    pub fn register_session(
+        &mut self,
+        session_id: SessionId,
+        workspace_id: WorkspaceId,
+        name: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Result<NavigationContextId, DomainError> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        let nav_id = self.create_navigation_context(trimmed, workspace_id)?;
+        if let Err(err) =
+            self.register_session_in_context(session_id, workspace_id, nav_id, trimmed, command)
+        {
+            let _ = self.delete_navigation_context(nav_id);
+            return Err(err);
+        }
+        Ok(nav_id)
+    }
+
+    /// Registers a new session attached to an existing `NavigationContextId` in `workspace_id`.
+    pub fn register_session_in_context(
+        &mut self,
+        session_id: SessionId,
+        workspace_id: WorkspaceId,
+        navigation_context_id: NavigationContextId,
+        name: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Result<(), DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        if self.sessions.iter().any(|s| s.id == session_id) {
+            return Err(DomainError::DuplicateSessionId {
+                session: session_id,
+            });
+        }
+        let Some(ctx) = self.navigation_context(navigation_context_id) else {
+            return Err(DomainError::NavigationContextNotFound {
+                context: navigation_context_id,
+            });
+        };
+        if ctx.workspace_id() != workspace_id {
+            return Err(DomainError::CrossWorkspaceContextLink {
+                session: session_id,
+                context: navigation_context_id,
+            });
+        }
+        self.sessions.push(SessionMetadata {
+            id: session_id,
+            workspace_id,
+            navigation_context_id,
+            name: trimmed.to_owned(),
+            label: None,
+            command: command.into(),
+            tmux_target: session_id.tmux_name(),
+            attention: AttentionState::Idle,
+            mouse_mode: true,
+        });
+        self.registry.set_active_session(Some(session_id));
+        Ok(())
+    }
+
+    /// Switches active focus to `session_id` and returns its attached `NavigationContext`.
+    pub fn switch_session(
+        &mut self,
+        session_id: SessionId,
+    ) -> Result<&NavigationContext, DomainError> {
+        let Some(nav_id) = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.navigation_context_id)
+        else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        self.registry.set_active_session(Some(session_id));
+        self.navigation_context(nav_id)
+            .ok_or(DomainError::NavigationContextNotFound { context: nav_id })
+    }
+
+    pub fn set_session_options(
+        &mut self,
+        session_id: SessionId,
+        label: Option<String>,
+        mouse_mode: bool,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.label = label.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        meta.mouse_mode = mouse_mode;
+        Ok(())
+    }
+
+    pub fn rename_session(
+        &mut self,
+        session_id: SessionId,
+        new_name: impl Into<String>,
+    ) -> Result<(), DomainError> {
+        let new_name = new_name.into();
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.name = trimmed.to_owned();
+        Ok(())
+    }
+
+    pub fn remove_session(&mut self, session_id: SessionId) -> Result<(), DomainError> {
+        let Some(pos) = self.sessions.iter().position(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        self.sessions.remove(pos);
+        if self.registry.active_session() == Some(session_id) {
+            self.registry
+                .set_active_session(self.sessions.first().map(|s| s.id));
+        }
+        Ok(())
+    }
+}

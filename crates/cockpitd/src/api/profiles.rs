@@ -1,0 +1,107 @@
+//! Session profile preset CRUD handlers.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::Json;
+use cockpit_core::{ProfileId, SessionProfile};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::ApiError;
+use crate::state::AppState;
+
+#[derive(Deserialize)]
+pub struct ProfilePayloadRequest {
+    pub name: String,
+    pub icon: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub default_dir: Option<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    pub mouse_mode: Option<bool>,
+}
+
+fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
+    let trimmed = req.name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "profile name must not be empty",
+        ));
+    }
+    let icon = req
+        .icon
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "⚡".to_owned());
+    let default_dir = req
+        .default_dir
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let args = req
+        .args
+        .into_iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    Ok(SessionProfile {
+        id,
+        name: trimmed.to_owned(),
+        icon,
+        command: req.command.trim().to_owned(),
+        args,
+        default_dir,
+        env: req.env,
+        mouse_mode: req.mouse_mode.unwrap_or(true),
+    })
+}
+
+pub async fn create_profile(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<ProfilePayloadRequest>,
+) -> Result<(StatusCode, Json<SessionProfile>), ApiError> {
+    let profile = build_profile(ProfileId::new(), req)?;
+    let saved = profile.clone();
+    app.mutate_and_save_async(move |guard| -> Result<(), ApiError> {
+        guard.add_profile(saved);
+        Ok(())
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(profile)))
+}
+
+pub async fn update_profile(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<ProfilePayloadRequest>,
+) -> Result<Json<SessionProfile>, ApiError> {
+    let profile = build_profile(ProfileId(raw_id), req)?;
+    let saved = profile.clone();
+    app.mutate_and_save_async(move |guard| {
+        if !guard.update_profile(saved) {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(Json(profile))
+}
+
+pub async fn delete_profile(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    app.mutate_and_save_async(move |guard| {
+        if !guard.remove_profile(ProfileId(raw_id)) {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

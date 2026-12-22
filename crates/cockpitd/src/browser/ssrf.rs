@@ -1,0 +1,80 @@
+//! SSRF protection and loopback/ambiguous host validation for Web Tabs.
+
+use std::net::IpAddr;
+use std::str::FromStr;
+
+use cockpit_core::WebTabUrl;
+
+/// Validates a Web Tab URL and rejects alternate/canonical loopback representations targeting
+/// blocked ports (`cockpitd` loopback ports or active Chrome CDP debug ports).
+pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<WebTabUrl, String> {
+    let url = WebTabUrl::new(raw).map_err(|e| e.to_string())?;
+    let s = url.as_str();
+    let (default_port, rest) = if let Some(r) = s.strip_prefix("https://") {
+        (443_u16, r)
+    } else if let Some(r) = s.strip_prefix("http://") {
+        (80_u16, r)
+    } else {
+        return Err("unsupported scheme".to_owned());
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let (host, port_opt) = parse_authority_host_port(authority);
+    let effective_port = port_opt.unwrap_or(default_port);
+
+    if is_loopback_or_ambiguous_host(host) && blocked_ports.contains(&effective_port) {
+        return Err(format!(
+            "web tabs cannot navigate to blocked loopback port ({effective_port})"
+        ));
+    }
+    Ok(url)
+}
+
+fn is_loopback_or_ambiguous_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = IpAddr::from_str(&h) {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+            }
+        };
+    }
+    // Reject non-canonical IPv4 encodings that Chromium normalizes (decimal `2130706433`,
+    // hex `0x7f000001`, octal `0177.0.0.1`, shorthand `0`, `127.1`).
+    if h.chars().all(|c| c.is_ascii_digit())
+        || h.starts_with("0x")
+        || h.split('.').all(|part| {
+            !part.is_empty()
+                && (part.chars().all(|c| c.is_ascii_digit())
+                    || part.strip_prefix("0x").is_some_and(|hex| {
+                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+                    }))
+        })
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn parse_authority_host_port(authority: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((ipv6, after)) = rest.split_once(']') {
+            let port = after.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+            return (ipv6, port);
+        }
+        return (authority, None);
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if let Ok(port) = port_str.parse::<u16>() {
+            return (host, Some(port));
+        }
+    }
+    (authority, None)
+}

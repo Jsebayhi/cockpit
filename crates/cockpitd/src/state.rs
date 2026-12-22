@@ -35,7 +35,7 @@ pub struct AuthConfig {
     pub gateway_mac: Option<String>,
 }
 
-/// Error returned when a `CockpitState` read lock is poisoned.
+/// Error returned when a `CockpitState` read lock is poisoned or task fails.
 #[derive(Debug, Clone, Copy)]
 pub struct StateLockError;
 
@@ -45,6 +45,14 @@ pub enum StateMutateError<E> {
     LockPoisoned,
     Action(E),
     Store(StateStoreError),
+}
+
+/// Error returned by [`AppState::with_runtime_async`].
+#[derive(Debug)]
+pub enum RuntimeTaskError<E> {
+    LockPoisoned,
+    TaskFailed,
+    Action(E),
 }
 
 /// Shared daemon state injected into Axum handlers.
@@ -112,26 +120,51 @@ impl AppState {
         ViewportGeometry::new(120, 40)
     }
 
-    /// Reads a snapshot/projection of `CockpitState` under the mutex guard.
-    pub fn read_state<T>(&self, f: impl FnOnce(&CockpitState) -> T) -> Result<T, StateLockError> {
-        let guard = self.state.lock().map_err(|_| StateLockError)?;
-        Ok(f(&guard))
+    /// Async wrapper around `CockpitState` read access on Tokio's blocking thread pool.
+    pub async fn read_state_async<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&CockpitState) -> T + Send + 'static,
+    ) -> Result<T, StateLockError> {
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let guard = state.lock().map_err(|_| StateLockError)?;
+            Ok(f(&guard))
+        })
+        .await
+        .map_err(|_| StateLockError)?
     }
 
-    /// Atomically mutates `CockpitState` using a staged clone -> disk persist -> in-memory commit.
-    /// If the action or `store.save` fails, in-memory state remains untouched.
-    pub fn mutate_and_save<T, E>(
+    /// Async wrapper around [`Self::mutate_and_save`] that offloads `fsync` + `rename`
+    /// onto Tokio's blocking thread pool.
+    pub async fn mutate_and_save_async<T: Send + 'static, E: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut CockpitState) -> Result<T, E>,
+        f: impl FnOnce(&mut CockpitState) -> Result<T, E> + Send + 'static,
     ) -> Result<T, StateMutateError<E>> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| StateMutateError::LockPoisoned)?;
-        let mut staged = guard.clone();
-        let outcome = f(&mut staged).map_err(StateMutateError::Action)?;
-        self.store.save(&staged).map_err(StateMutateError::Store)?;
-        *guard = staged;
-        Ok(outcome)
+        let state = Arc::clone(&self.state);
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = state.lock().map_err(|_| StateMutateError::LockPoisoned)?;
+            let mut staged = guard.clone();
+            let outcome = f(&mut staged).map_err(StateMutateError::Action)?;
+            store.save(&staged).map_err(StateMutateError::Store)?;
+            *guard = staged;
+            Ok(outcome)
+        })
+        .await
+        .map_err(|_| StateMutateError::LockPoisoned)?
+    }
+
+    /// Runs a synchronous `SessionRuntime` operation on Tokio's blocking thread pool.
+    pub async fn with_runtime_async<T: Send + 'static, E: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn SessionRuntime) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, RuntimeTaskError<E>> {
+        let runtime = Arc::clone(&self.runtime);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = runtime.lock().map_err(|_| RuntimeTaskError::LockPoisoned)?;
+            f(&mut **guard).map_err(RuntimeTaskError::Action)
+        })
+        .await
+        .map_err(|_| RuntimeTaskError::TaskFailed)?
     }
 }
