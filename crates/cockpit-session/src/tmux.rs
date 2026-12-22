@@ -289,13 +289,14 @@ impl SessionRuntime for TmuxSessionRuntime {
         let output = self
             .base_cmd()
             .args([
-                "list-sessions",
+                "list-panes",
+                "-a",
                 "-F",
-                "#{session_name}|#{pane_pid}|#{session_attached}",
+                "#{session_name}|#{pane_pid}|#{session_attached}|#{pane_current_path}|#{pane_current_command}|#{session_activity}|#{window_bell_flag}|#{pane_title}",
             ])
             .output()
             .map_err(|err| {
-                SessionRuntimeError::Backend(format!("failed to execute tmux list-sessions: {err}"))
+                SessionRuntimeError::Backend(format!("failed to execute tmux list-panes: {err}"))
             })?;
 
         if !output.status.success() {
@@ -308,25 +309,52 @@ impl SessionRuntime for TmuxSessionRuntime {
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut seen = std::collections::HashSet::new();
         let mut sessions = Vec::new();
         for line in stdout.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.trim().is_empty() {
                 continue;
             }
-            let mut parts = trimmed.split('|');
-            let Some(name) = parts.next() else {
+            let mut parts = trimmed.splitn(8, '|');
+            let Some(name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let pane_pid = parts.next().and_then(|raw| raw.parse::<u32>().ok());
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
+            let pane_pid = parts.next().and_then(|raw| raw.trim().parse::<u32>().ok());
             let attached_clients = parts
                 .next()
-                .and_then(|raw| raw.parse::<u32>().ok())
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
                 .unwrap_or(0);
+            let pane_current_path = parts
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let pane_current_command = parts
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let session_activity = parts.next().and_then(|raw| raw.trim().parse::<u64>().ok());
+            let window_bell_flag = parts.next().is_some_and(|raw| raw.trim() == "1");
+            let pane_title = parts
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
             sessions.push(LiveSessionInfo {
                 tmux_name: name.to_owned(),
                 pane_pid,
                 attached_clients,
+                pane_current_path,
+                pane_current_command,
+                pane_title,
+                session_activity,
+                window_bell_flag,
             });
         }
         Ok(sessions)

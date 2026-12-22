@@ -20,6 +20,7 @@ pub struct MockSession {
     pub geometry: ViewportGeometry,
     pub resize_history: Vec<ViewportGeometry>,
     pub input_log: Vec<String>,
+    pub telemetry: LiveSessionInfo,
 }
 
 /// Pure in-memory `SessionRuntime` for sub-second unit tests (zero host shells).
@@ -39,6 +40,26 @@ impl MockSessionRuntime {
         self.sessions.get(&session_id)
     }
 
+    pub fn get_mut(&mut self, session_id: SessionId) -> Option<&mut MockSession> {
+        self.sessions.get_mut(&session_id)
+    }
+
+    pub fn set_telemetry(
+        &mut self,
+        session_id: SessionId,
+        pane_title: Option<String>,
+        session_activity: Option<u64>,
+        window_bell_flag: bool,
+    ) -> Result<(), SessionRuntimeError> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        };
+        session.telemetry.pane_title = pane_title;
+        session.telemetry.session_activity = session_activity;
+        session.telemetry.window_bell_flag = window_bell_flag;
+        Ok(())
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.sessions.len()
@@ -55,11 +76,17 @@ impl SessionRuntime for MockSessionRuntime {
         self.sessions.insert(
             config.session_id,
             MockSession {
-                workspace_dir: config.workspace_dir,
-                command: config.command,
+                workspace_dir: config.workspace_dir.clone(),
+                command: config.command.clone(),
                 geometry: config.geometry,
                 resize_history: vec![config.geometry],
                 input_log: Vec::new(),
+                telemetry: LiveSessionInfo {
+                    tmux_name: config.session_id.tmux_name(),
+                    pane_current_path: Some(config.workspace_dir.display().to_string()),
+                    pane_current_command: config.command.first().cloned(),
+                    ..LiveSessionInfo::default()
+                },
             },
         );
         Ok(())
@@ -110,15 +137,7 @@ impl SessionRuntime for MockSessionRuntime {
     }
 
     fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError> {
-        Ok(self
-            .sessions
-            .keys()
-            .map(|id| LiveSessionInfo {
-                tmux_name: id.tmux_name(),
-                pane_pid: None,
-                attached_clients: 0,
-            })
-            .collect())
+        Ok(self.sessions.values().map(|s| s.telemetry.clone()).collect())
     }
 
     fn terminate_session(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {

@@ -26,11 +26,16 @@ pub struct SessionLaunchConfig {
 }
 
 /// Live session telemetry reported by the backing runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveSessionInfo {
     pub tmux_name: String,
     pub pane_pid: Option<u32>,
     pub attached_clients: u32,
+    pub pane_current_path: Option<String>,
+    pub pane_current_command: Option<String>,
+    pub pane_title: Option<String>,
+    pub session_activity: Option<u64>,
+    pub window_bell_flag: bool,
 }
 
 /// Errors returned by a session runtime implementation.
