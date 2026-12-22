@@ -97,6 +97,18 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/sessions", post(api::create_session))
         .route("/api/v1/sessions/{id}/switch", post(api::switch_session))
         .route(
+            "/api/v1/sessions/{id}/dismiss-warning",
+            post(api::dismiss_session_warning),
+        )
+        .route(
+            "/api/v1/recovery/restore",
+            post(api::restore_recoverable_sessions),
+        )
+        .route(
+            "/api/v1/recovery/discard",
+            post(api::discard_recoverable_sessions),
+        )
+        .route(
             "/api/v1/sessions/{id}/navigation-context",
             post(api::link_session_navigation_context),
         )

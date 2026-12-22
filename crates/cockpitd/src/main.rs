@@ -37,6 +37,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if initial_state.seed_default_browsing_contexts_if_needed() {
         seeded = true;
     }
+    if let Ok(raw_boot_id) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+        if initial_state.archive_sessions_for_reboot(raw_boot_id) {
+            seeded = true;
+        }
+    }
     if seeded {
         store.save(&initial_state)?;
     }

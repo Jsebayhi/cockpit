@@ -44,15 +44,17 @@ pub use ingress::{
 };
 pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloadRequest};
 pub use sessions::{
-    create_session, delete_session, get_session_scrollback, rename_session, send_session_input,
-    session_ws, switch_session, CreateSessionRequest, CreateSessionResponse, RenameSessionRequest,
+    create_session, delete_session, discard_recoverable_sessions, dismiss_session_warning,
+    get_session_scrollback, rename_session, restore_recoverable_sessions, send_session_input,
+    session_ws, switch_session, CreateSessionRequest, CreateSessionResponse,
+    DiscardRecoveryRequest, RenameSessionRequest, RestoreRecoveryRequest, RestoreRecoveryResponse,
     ScrollbackQuery, ScrollbackResponse, SessionInputRequest, WsQuery,
 };
 pub use workspaces::{
     add_workspace_root, browse_host_dirs, create_workspace, delete_workspace, get_state,
     remove_workspace_root, update_workspace, BrowseDirsResponse, CreateWorkspaceRequest,
-    HostDirEntry, SessionStatusView, StateSnapshotResponse, UpdateWorkspaceRequest,
-    WorkspaceRootRequest,
+    HostDirEntry, RecoverableSessionView, SessionStatusView, StateSnapshotResponse,
+    UpdateWorkspaceRequest, WorkspaceRootRequest,
 };
 
 #[derive(Deserialize)]
@@ -66,6 +68,7 @@ pub struct ApiErrorBody {
     pub error: String,
 }
 
+#[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,

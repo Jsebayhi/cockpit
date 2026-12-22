@@ -24,6 +24,7 @@ pub struct TrackedSession {
 #[derive(Debug, Default)]
 pub struct SessionMonitorTracker {
     sessions: HashMap<SessionId, TrackedSession>,
+    pub tick_count: u64,
 }
 
 impl SessionMonitorTracker {
@@ -120,12 +121,25 @@ fn current_unix_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+struct KnownSessionSnapshot {
+    id: SessionId,
+    tmux_target: String,
+    attention: AttentionState,
+    command: String,
+    argv: Vec<String>,
+    working_dir: Option<String>,
+    resume_id: Option<String>,
+}
+
 /// Performs one non-blocking monitor pass over live tmux sessions.
 pub async fn poll_sessions_once(
     app: &Arc<AppState>,
     tracker: &mut SessionMonitorTracker,
     now_secs: u64,
 ) {
+    tracker.tick_count = tracker.tick_count.wrapping_add(1);
+    let check_cwd = tracker.tick_count % 5 == 0;
+
     let Ok(live_sessions) = app.with_runtime_async(|rt| rt.list_live_sessions()).await else {
         return;
     };
@@ -135,36 +149,123 @@ pub async fn poll_sessions_once(
         .map(|info| (info.tmux_name.clone(), info))
         .collect();
 
-    let known_sessions: Vec<(SessionId, String, AttentionState)> = app
+    let known_sessions: Vec<KnownSessionSnapshot> = app
         .read_state_async(|guard| {
             guard
                 .sessions()
                 .iter()
-                .map(|s| (s.id, s.tmux_target.clone(), s.attention))
+                .map(|s| KnownSessionSnapshot {
+                    id: s.id,
+                    tmux_target: s.tmux_target.clone(),
+                    attention: s.attention,
+                    command: s.command.clone(),
+                    argv: s.argv.clone(),
+                    working_dir: s.working_dir.clone(),
+                    resume_id: s.resume_id.clone(),
+                })
                 .collect()
         })
         .await
         .unwrap_or_default();
 
-    let known_ids: Vec<SessionId> = known_sessions.iter().map(|(id, _, _)| *id).collect();
+    let known_ids: Vec<SessionId> = known_sessions.iter().map(|s| s.id).collect();
     tracker.retain_known(&known_ids);
 
-    for (session_id, tmux_target, current_attention) in known_sessions {
-        let Some(info) = by_name.get(&tmux_target) else {
+    // Reap sessions that exited normally during this same boot.
+    let dead_ids: Vec<SessionId> = known_sessions
+        .iter()
+        .filter(|s| !by_name.contains_key(&s.tmux_target))
+        .map(|s| s.id)
+        .collect();
+    if !dead_ids.is_empty() {
+        let dead_for_save = dead_ids.clone();
+        let _ = app
+            .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+                for sid in &dead_for_save {
+                    let _ = guard.remove_session(*sid);
+                }
+                Ok(())
+            })
+            .await;
+        if let Ok(mut leases) = app.leases.lock() {
+            for sid in &dead_ids {
+                leases.remove(sid);
+            }
+        }
+        if let Ok(mut warnings) = app.restore_warnings.lock() {
+            for sid in &dead_ids {
+                warnings.remove(sid);
+            }
+        }
+    }
+
+    let adapters = crate::adapters::load_adapters();
+    let mut tracking_updates: Vec<(SessionId, Option<String>, Option<String>)> = Vec::new();
+
+    for snap in known_sessions {
+        let Some(info) = by_name.get(&snap.tmux_target) else {
             continue;
         };
-        let entry = tracker.entry_for(session_id);
-        if let Some(next_state) = classify_attention(
+        let entry = tracker.entry_for(snap.id);
+        let next_state = classify_attention(
             info,
             entry,
-            current_attention,
+            snap.attention,
             now_secs,
             app.idle_threshold_secs,
-        ) {
-            let _ = app
-                .update_session_attention_async(session_id, next_state)
-                .await;
+        );
+        if let Some(st) = next_state {
+            let _ = app.update_session_attention_async(snap.id, st).await;
         }
+
+        let start_argv: Vec<String> = if !snap.argv.is_empty() {
+            snap.argv
+        } else {
+            snap.command.split_whitespace().map(str::to_owned).collect()
+        };
+        let fd_pattern = crate::adapters::resolve_adapter(&start_argv, &adapters)
+            .and_then(|ad| ad.detect_fd_glob.as_deref())
+            .map(str::to_owned);
+
+        let should_detect_fd =
+            fd_pattern.is_some() && (snap.resume_id.is_none() || next_state == Some(AttentionState::Idle));
+
+        let next_id = match (fd_pattern, info.pane_pid) {
+            (Some(pat), Some(pid)) if should_detect_fd => {
+                let detected = tokio::task::spawn_blocking(move || {
+                    crate::adapters::detect_fd_glob(pid, &pat)
+                })
+                .await
+                .ok()
+                .flatten();
+                detected.filter(|id| Some(id.as_str()) != snap.resume_id.as_deref())
+            }
+            _ => None,
+        };
+
+        let next_dir = if check_cwd {
+            info.pane_current_path
+                .as_deref()
+                .filter(|p| Some(*p) != snap.working_dir.as_deref())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+
+        if next_dir.is_some() || next_id.is_some() {
+            tracking_updates.push((snap.id, next_dir, next_id));
+        }
+    }
+
+    if !tracking_updates.is_empty() {
+        let _ = app
+            .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+                for (sid, dir, rid) in tracking_updates {
+                    let _ = guard.update_session_runtime_tracking(sid, dir, rid);
+                }
+                Ok(())
+            })
+            .await;
     }
 }
 

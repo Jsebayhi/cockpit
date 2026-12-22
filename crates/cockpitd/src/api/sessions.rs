@@ -113,12 +113,18 @@ pub async fn create_session(
     let session_id = SessionId::new();
     let geometry = AppState::default_geometry().map_err(|e| ApiError::internal(e.to_string()))?;
 
+    let adapters = crate::adapters::load_adapters();
+    let adapter = crate::adapters::resolve_adapter(&command_parts, &adapters);
+    let (launch_parts, initial_resume_id) =
+        crate::adapters::prepare_launch_argv(&command_parts, adapter);
+    let working_dir_str = workspace_dir.to_string_lossy().into_owned();
+    let env_for_save = req.env.clone();
     let env_for_launch = req.env;
     app.with_runtime_async(move |rt| {
         rt.launch_session(SessionLaunchConfig {
             session_id,
             workspace_dir,
-            command: command_parts,
+            command: launch_parts,
             geometry,
             env: env_for_launch,
             mouse_mode,
@@ -130,6 +136,7 @@ pub async fn create_session(
     let session_name_for_save = req.name;
     let nav_name_for_save = req.navigation_context_name;
     let label_for_save = req.label;
+    let argv_for_save = command_parts;
     let register_result = app
         .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
             let ctx_id = match requested_ctx_id {
@@ -155,6 +162,13 @@ pub async fn create_session(
                 display_cmd,
             )?;
             staged.set_session_options(session_id, label_for_save, mouse_mode)?;
+            staged.set_session_launch_metadata(
+                session_id,
+                argv_for_save,
+                Some(working_dir_str),
+                env_for_save,
+                initial_resume_id,
+            )?;
             Ok(())
         })
         .await;
@@ -234,6 +248,224 @@ pub async fn delete_session(
             .lock()
             .map_err(|_| ApiError::internal("lease lock poisoned"))?;
         leases.remove(&session_id);
+    }
+    if let Ok(mut warnings) = app.restore_warnings.lock() {
+        warnings.remove(&session_id);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct RestoreRecoveryRequest {
+    pub session_ids: Vec<Uuid>,
+}
+
+#[derive(Serialize)]
+pub struct RestoreFailure {
+    pub id: Uuid,
+    pub error: String,
+}
+
+#[derive(Serialize)]
+pub struct RestoreRecoveryResponse {
+    pub restored: Vec<SessionId>,
+    pub failed: Vec<RestoreFailure>,
+}
+
+pub async fn restore_recoverable_sessions(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<RestoreRecoveryRequest>,
+) -> Result<Json<RestoreRecoveryResponse>, ApiError> {
+    let adapters = crate::adapters::load_adapters();
+    let geometry = AppState::default_geometry().map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut restored = Vec::new();
+    let mut failed = Vec::new();
+
+    for raw_id in req.session_ids {
+        let sid = SessionId(raw_id);
+        let lookup = app
+            .read_state_async(move |guard| {
+                let rec = guard
+                    .recoverable_sessions()
+                    .iter()
+                    .find(|r| r.id == sid)
+                    .cloned();
+                let ws_info = rec.as_ref().and_then(|r| {
+                    guard.find_workspace(r.workspace_id).map(|w| {
+                        let fallback_nav = guard
+                            .navigation_contexts()
+                            .iter()
+                            .find(|c| c.workspace_id() == r.workspace_id)
+                            .map(cockpit_core::NavigationContext::id);
+                        let nav_ok = guard
+                            .navigation_context(r.navigation_context_id)
+                            .is_some_and(|c| c.workspace_id() == r.workspace_id);
+                        (w.root_path().to_owned(), nav_ok, fallback_nav)
+                    })
+                });
+                (rec, ws_info)
+            })
+            .await?;
+
+        let (Some(rec), Some((ws_root, nav_ok, fallback_nav))) = lookup else {
+            failed.push(RestoreFailure {
+                id: raw_id,
+                error: "recoverable session or workspace not found".to_owned(),
+            });
+            continue;
+        };
+        let Some(target_nav_id) = (if nav_ok {
+            Some(rec.navigation_context_id)
+        } else {
+            fallback_nav
+        }) else {
+            failed.push(RestoreFailure {
+                id: raw_id,
+                error: "no navigation context available in workspace".to_owned(),
+            });
+            continue;
+        };
+
+        let resolved_dir = rec
+            .working_dir
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from(&ws_root));
+        if !resolved_dir.is_dir() {
+            failed.push(RestoreFailure {
+                id: raw_id,
+                error: format!("workspace directory '{}' does not exist", resolved_dir.display()),
+            });
+            continue;
+        }
+
+        let start_argv = if !rec.argv.is_empty() {
+            rec.argv.clone()
+        } else if rec.command.trim().is_empty() || rec.command.trim() == "shell" {
+            Vec::new()
+        } else {
+            rec.command
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        };
+        let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
+        let (launch_argv, new_resume_id, mut restore_warning) =
+            crate::adapters::build_restore_argv(&rec, adapter);
+
+        if let Some(ref orig_dir) = rec.working_dir {
+            let orig_path = std::path::Path::new(orig_dir);
+            if !orig_path.is_dir() && restore_warning.is_none() {
+                restore_warning = Some(format!(
+                    "Previous directory '{orig_dir}' no longer exists; opened in workspace root."
+                ));
+            }
+        }
+
+        let env_for_launch = rec.env.clone();
+        let mouse_mode = rec.mouse_mode;
+        let dir_for_save = resolved_dir.to_string_lossy().into_owned();
+        let launch_res = app
+            .with_runtime_async(move |rt| {
+                rt.launch_session(SessionLaunchConfig {
+                    session_id: sid,
+                    workspace_dir: resolved_dir,
+                    command: launch_argv,
+                    geometry,
+                    env: env_for_launch,
+                    mouse_mode,
+                })
+            })
+            .await;
+        if let Err(err) = launch_res {
+            failed.push(RestoreFailure {
+                id: raw_id,
+                error: format!("{err:?}"),
+            });
+            continue;
+        }
+
+        let final_resume_id = new_resume_id.or_else(|| rec.resume_id.clone());
+        let save_res = app
+            .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
+                let _ = staged.take_recoverable_session(sid);
+                staged.register_session_in_context(
+                    sid,
+                    rec.workspace_id,
+                    target_nav_id,
+                    rec.name,
+                    rec.command,
+                )?;
+                staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
+                staged.set_session_launch_metadata(
+                    sid,
+                    start_argv,
+                    Some(dir_for_save),
+                    rec.env,
+                    final_resume_id,
+                )?;
+                Ok(())
+            })
+            .await;
+
+        if let Err(err) = save_res {
+            let _ = app
+                .with_runtime_async(move |rt| {
+                    let _ = rt.terminate_session(sid);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .await;
+            failed.push(RestoreFailure {
+                id: raw_id,
+                error: format!("{err:?}"),
+            });
+            continue;
+        }
+
+        if let Ok(mut leases) = app.leases.lock() {
+            leases.insert(sid, ViewportLease::new(geometry));
+        }
+        if let Ok(mut warnings) = app.restore_warnings.lock() {
+            if let Some(w) = restore_warning {
+                warnings.insert(sid, w);
+            } else {
+                warnings.remove(&sid);
+            }
+        }
+        restored.push(sid);
+    }
+
+    Ok(Json(RestoreRecoveryResponse { restored, failed }))
+}
+
+#[derive(Deserialize)]
+pub struct DiscardRecoveryRequest {
+    pub session_ids: Option<Vec<Uuid>>,
+}
+
+pub async fn discard_recoverable_sessions(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<DiscardRecoveryRequest>,
+) -> Result<StatusCode, ApiError> {
+    let ids: Option<Vec<SessionId>> = req
+        .session_ids
+        .map(|list| list.into_iter().map(SessionId).collect());
+    app.mutate_and_save_async(move |guard| -> Result<(), ApiError> {
+        guard.discard_recoverable_sessions(ids.as_deref());
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn dismiss_session_warning(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let session_id = SessionId(raw_id);
+    if let Ok(mut warnings) = app.restore_warnings.lock() {
+        warnings.remove(&session_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -585,5 +817,8 @@ async fn reap_single_session(app: &AppState, session_id: SessionId) {
         .await;
     if let Ok(mut leases) = app.leases.lock() {
         leases.remove(&session_id);
+    }
+    if let Ok(mut warnings) = app.restore_warnings.lock() {
+        warnings.remove(&session_id);
     }
 }

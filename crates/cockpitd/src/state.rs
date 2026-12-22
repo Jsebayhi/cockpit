@@ -74,6 +74,8 @@ pub struct AppState {
     pub events_tx: broadcast::Sender<String>,
     /// Lazy-spawned host Chrome CDP manager for `BrowsingContext` Web Tabs.
     pub browser: Arc<BrowserManager>,
+    /// Ephemeral per-session restore warnings (e.g. reopened fresh without a captured ID).
+    pub restore_warnings: Mutex<HashMap<SessionId, String>>,
     /// Loopback port.
     pub loopback_port: u16,
     /// Seconds of inactivity after `Working` before a session transitions to `Idle`.
@@ -106,6 +108,7 @@ impl AppState {
             plugin_locks: PluginLocks::default(),
             events_tx,
             browser: Arc::new(BrowserManager::new()),
+            restore_warnings: Mutex::new(HashMap::new()),
             loopback_port: 7000,
             idle_threshold_secs: read_idle_threshold_secs(),
         }

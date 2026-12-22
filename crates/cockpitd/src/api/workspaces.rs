@@ -9,8 +9,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
-    BrowsingContext, BrowsingContextId, DomainError, NavigationContext, SessionId, SessionMetadata,
-    SessionProfile, TabId, TabKind, Workspace, WorkspaceId,
+    BrowsingContext, BrowsingContextId, DomainError, NavigationContext, RecoverableSession,
+    SessionId, SessionMetadata, SessionProfile, TabId, TabKind, Workspace, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -24,6 +24,15 @@ pub struct SessionStatusView {
     pub metadata: SessionMetadata,
     pub alive: bool,
     pub navigation: Option<NavigationContext>,
+    pub restore_warning: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RecoverableSessionView {
+    #[serde(flatten)]
+    pub session: RecoverableSession,
+    pub can_resume: bool,
+    pub will_start_fresh: bool,
 }
 
 #[derive(Serialize)]
@@ -39,60 +48,40 @@ pub struct StateSnapshotResponse {
     pub profiles: Vec<SessionProfile>,
     pub navigation_contexts: Vec<NavigationContext>,
     pub browsing_contexts: Vec<BrowsingContext>,
-}
-
-async fn reap_exited_sessions(app: &AppState, live_names: &HashSet<String>) {
-    let live_clone = live_names.clone();
-    let dead_ids: Vec<SessionId> = app
-        .read_state_async(move |guard| {
-            guard
-                .sessions()
-                .iter()
-                .filter(|meta| !live_clone.contains(&meta.tmux_target))
-                .map(|meta| meta.id)
-                .collect()
-        })
-        .await
-        .unwrap_or_default();
-    if dead_ids.is_empty() {
-        return;
-    }
-    let dead_for_save = dead_ids.clone();
-    let _ = app
-        .mutate_and_save_async(move |guard| -> Result<(), std::convert::Infallible> {
-            for sid in &dead_for_save {
-                let _ = guard.remove_session(*sid);
-            }
-            Ok(())
-        })
-        .await;
-    if let Ok(mut leases) = app.leases.lock() {
-        for sid in &dead_ids {
-            leases.remove(sid);
-        }
-    }
+    pub recoverable_sessions: Vec<RecoverableSessionView>,
 }
 
 pub async fn get_state(
     State(app): State<Arc<AppState>>,
 ) -> Result<Json<StateSnapshotResponse>, ApiError> {
-    let live_names_result: Option<HashSet<String>> = app
+    let live_names: HashSet<String> = app
         .with_runtime_async(|rt| {
             Ok::<_, std::convert::Infallible>(
                 rt.list_live_sessions()
                     .ok()
-                    .map(|list| list.into_iter().map(|s| s.tmux_name).collect()),
+                    .map(|list| list.into_iter().map(|s| s.tmux_name).collect())
+                    .unwrap_or_default(),
             )
         })
         .await?;
 
-    if let Some(live_names) = &live_names_result {
-        reap_exited_sessions(&app, live_names).await;
-    }
-    let live_names = live_names_result.unwrap_or_default();
+    let warnings_snapshot: std::collections::HashMap<SessionId, String> = app
+        .restore_warnings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let adapters = crate::adapters::load_adapters();
 
-    let (workspaces, profiles, navigation_contexts, browsing_contexts, active_session, sessions) =
-        app.read_state_async(move |guard| {
+    let (
+        workspaces,
+        profiles,
+        navigation_contexts,
+        browsing_contexts,
+        active_session,
+        sessions,
+        recoverable_sessions,
+    ) = app
+        .read_state_async(move |guard| {
             let sessions = guard
                 .sessions()
                 .iter()
@@ -102,6 +91,20 @@ pub async fn get_state(
                     navigation: guard
                         .navigation_context(meta.navigation_context_id)
                         .cloned(),
+                    restore_warning: warnings_snapshot.get(&meta.id).cloned(),
+                })
+                .collect();
+            let recoverable_sessions = guard
+                .recoverable_sessions()
+                .iter()
+                .map(|rec| {
+                    let (can_resume, will_start_fresh) =
+                        crate::adapters::classify_recoverable(rec, &adapters);
+                    RecoverableSessionView {
+                        session: rec.clone(),
+                        can_resume,
+                        will_start_fresh,
+                    }
                 })
                 .collect();
             (
@@ -111,6 +114,7 @@ pub async fn get_state(
                 guard.browsing_contexts().to_vec(),
                 guard.registry().active_session(),
                 sessions,
+                recoverable_sessions,
             )
         })
         .await?;
@@ -129,6 +133,7 @@ pub async fn get_state(
         profiles,
         navigation_contexts,
         browsing_contexts,
+        recoverable_sessions,
     }))
 }
 
