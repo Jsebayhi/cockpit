@@ -982,3 +982,109 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
 
     Ok(())
 }
+
+#[test]
+fn session_launch_metadata_runtime_tracking_and_attention_transitions(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{AgentKind, AttentionState, SessionMetadata};
+
+    assert_eq!(AgentKind::detect_from_command("agy"), AgentKind::Agy);
+    assert_eq!(
+        AgentKind::detect_from_command("/usr/local/bin/agy --continue"),
+        AgentKind::Agy
+    );
+    assert_eq!(
+        AgentKind::detect_from_command("gemini --yolo"),
+        AgentKind::Gemini
+    );
+    assert_eq!(AgentKind::detect_from_command("shell"), AgentKind::Generic);
+    assert_eq!(AgentKind::detect_from_command("   "), AgentKind::Generic);
+
+    // Legacy SessionMetadata JSON without new fields deserializes with defaults.
+    let legacy_json = r#"{
+        "id": "11111111-1111-1111-1111-111111111111",
+        "workspace_id": "22222222-2222-2222-2222-222222222222",
+        "navigation_context_id": "33333333-3333-3333-3333-333333333333",
+        "name": "legacy",
+        "command": "agy",
+        "tmux_target": "cockpit-1111",
+        "attention": "idle"
+    }"#;
+    let legacy: SessionMetadata = serde_json::from_str(legacy_json)?;
+    assert_eq!(legacy.agent_kind, AgentKind::Generic);
+    assert_eq!(legacy.working_dir, None);
+    assert_eq!(legacy.agent_session_id, None);
+    assert!(legacy.env.is_empty());
+
+    let mut state = CockpitState::new();
+    let ws = Workspace::new("ws", "/tmp/ws")?;
+    let ws_id = ws.id();
+    state.add_workspace(ws)?;
+    let sid = SessionId::new();
+    state.register_session(sid, ws_id, "s1", "agy")?;
+
+    let mut env = std::collections::HashMap::new();
+    env.insert("FOO".to_owned(), "bar".to_owned());
+    state.set_session_launch_metadata(
+        sid,
+        Some(" /tmp/ws/sub ".to_owned()),
+        env,
+        AgentKind::Agy,
+        Some("  ".to_owned()),
+    )?;
+    let meta = &state.sessions()[0];
+    assert_eq!(meta.working_dir.as_deref(), Some("/tmp/ws/sub"));
+    assert_eq!(meta.agent_kind, AgentKind::Agy);
+    assert_eq!(meta.agent_session_id, None);
+    assert_eq!(meta.env.get("FOO").map(String::as_str), Some("bar"));
+
+    // Runtime tracking returns true only when something changes.
+    assert!(!state.update_session_runtime_tracking(sid, Some("/tmp/ws/sub".to_owned()), None)?);
+    assert!(state.update_session_runtime_tracking(
+        sid,
+        Some("/tmp/ws/other".to_owned()),
+        Some("conv-123".to_owned())
+    )?);
+    assert!(!state.update_session_runtime_tracking(
+        sid,
+        Some("/tmp/ws/other".to_owned()),
+        Some("conv-123".to_owned())
+    )?);
+    assert_eq!(
+        state.sessions()[0].agent_session_id.as_deref(),
+        Some("conv-123")
+    );
+
+    // Attention transitions return Some(previous) only on change.
+    assert_eq!(state.set_session_attention(sid, AttentionState::Idle)?, None);
+    assert_eq!(
+        state.set_session_attention(sid, AttentionState::Working)?,
+        Some(AttentionState::Idle)
+    );
+    assert_eq!(
+        state.set_session_attention(sid, AttentionState::NeedsInput)?,
+        Some(AttentionState::Working)
+    );
+
+    let missing = SessionId::new();
+    assert!(matches!(
+        state.set_session_launch_metadata(
+            missing,
+            None,
+            std::collections::HashMap::new(),
+            AgentKind::Generic,
+            None
+        ),
+        Err(DomainError::SessionNotFound { .. })
+    ));
+    assert!(matches!(
+        state.update_session_runtime_tracking(missing, None, None),
+        Err(DomainError::SessionNotFound { .. })
+    ));
+    assert!(matches!(
+        state.set_session_attention(missing, AttentionState::Idle),
+        Err(DomainError::SessionNotFound { .. })
+    ));
+
+    Ok(())
+}

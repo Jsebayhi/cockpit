@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
+    AgentKind, AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
     NavigationContextId, ProfileId, SessionId, SessionMetadata, SessionProfile, SessionRegistry,
     Tab, TabId, Workspace, WorkspaceId,
 };
@@ -617,16 +617,22 @@ impl CockpitState {
                 context: navigation_context_id,
             });
         }
+        let command_str: String = command.into();
+        let agent_kind = AgentKind::detect_from_command(&command_str);
         self.sessions.push(SessionMetadata {
             id: session_id,
             workspace_id,
             navigation_context_id,
             name: trimmed.to_owned(),
             label: None,
-            command: command.into(),
+            command: command_str,
             tmux_target: session_id.tmux_name(),
             attention: AttentionState::Idle,
             mouse_mode: true,
+            working_dir: None,
+            env: HashMap::new(),
+            agent_kind,
+            agent_session_id: None,
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())
@@ -673,6 +679,93 @@ impl CockpitState {
         });
         meta.mouse_mode = mouse_mode;
         Ok(())
+    }
+
+    pub fn set_session_launch_metadata(
+        &mut self,
+        session_id: SessionId,
+        working_dir: Option<String>,
+        env: HashMap<String, String>,
+        agent_kind: AgentKind,
+        agent_session_id: Option<String>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.working_dir = working_dir.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        meta.env = env;
+        meta.agent_kind = agent_kind;
+        meta.agent_session_id = agent_session_id.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        Ok(())
+    }
+
+    /// Updates live-discovered `working_dir` and/or `agent_session_id` only when changed.
+    pub fn update_session_runtime_tracking(
+        &mut self,
+        session_id: SessionId,
+        working_dir: Option<String>,
+        agent_session_id: Option<String>,
+    ) -> Result<bool, DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        let mut changed = false;
+        if let Some(dir) = working_dir
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            if meta.working_dir.as_deref() != Some(dir.as_str()) {
+                meta.working_dir = Some(dir);
+                changed = true;
+            }
+        }
+        if let Some(aid) = agent_session_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            if meta.agent_session_id.as_deref() != Some(aid.as_str()) {
+                meta.agent_session_id = Some(aid);
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Updates `attention` for `session_id`, returning `Some(previous)` if it changed.
+    pub fn set_session_attention(
+        &mut self,
+        session_id: SessionId,
+        attention: AttentionState,
+    ) -> Result<Option<AttentionState>, DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        if meta.attention == attention {
+            return Ok(None);
+        }
+        let previous = meta.attention;
+        meta.attention = attention;
+        Ok(Some(previous))
     }
 
     pub fn rename_session(

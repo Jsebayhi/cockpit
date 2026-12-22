@@ -21,7 +21,7 @@ pub use ids::{
 };
 pub use navigation::{NavigationContext, Tab, TabKind};
 pub use plugin::{PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile};
-pub use session::{AttentionState, SessionMetadata, SessionProfile, SessionRegistry};
+pub use session::{AgentKind, AttentionState, SessionMetadata, SessionProfile, SessionRegistry};
 pub use state::{CockpitState, STATE_SCHEMA_VERSION};
 pub use viewport::{ViewportGeometry, ViewportLease};
 pub use workspace::Workspace;
