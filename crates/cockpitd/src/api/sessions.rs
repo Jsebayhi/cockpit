@@ -740,7 +740,7 @@ async fn handle_session_ws(
                                             if let Ok(mut leases) = app.leases.lock() {
                                                 let lease = leases
                                                     .entry(session_id)
-                                                    .or_insert_with(|| ViewportGeometry::new(cols, rows).map(ViewportLease::new).unwrap_or_else(|_| ViewportLease::new(geom)));
+                                                    .or_insert_with(|| ViewportLease::new(geom));
                                                 let prev_geom = lease.geometry();
                                                 if claim || lease.holder().is_none() {
                                                     lease.claim(client_id);

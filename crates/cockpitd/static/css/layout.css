@@ -211,16 +211,21 @@
     /* Live Connection / VPN Reconnect Banner */
     .conn-banner {
       display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 160;
       align-items: center;
       gap: 8px;
-      padding: 5px 12px;
+      padding: calc(5px + env(safe-area-inset-top, 0px)) 12px 5px 12px;
       font-size: 12px;
-      flex-shrink: 0;
       border-bottom: 1px solid var(--border);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
     }
     .conn-banner.open { display: flex; }
-    .conn-banner.warn { background: #d2992222; color: #e3b341; }
-    .conn-banner.err { background: #f8514922; color: #ff7b72; }
+    .conn-banner.warn { background: #261f12; color: #e3b341; border-bottom-color: #d2992266; }
+    .conn-banner.err { background: #281416; color: #ff7b72; border-bottom-color: #f8514966; }
     #conn-banner-text {
       flex: 1;
       min-width: 0;

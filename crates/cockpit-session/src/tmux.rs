@@ -207,6 +207,26 @@ impl SessionRuntime for TmuxSessionRuntime {
             .args(["set-option", "-w", "-t", &target, "window-size", "manual"])
             .output();
 
+        // Skip resize-window if tmux is already at the requested geometry so reconnecting
+        // never triggers a redundant SIGWINCH + full-history terminal redraw.
+        if let Ok(current) = self
+            .base_cmd()
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                &target,
+                "#{window_width} #{window_height}",
+            ])
+            .output()
+        {
+            if current.status.success()
+                && String::from_utf8_lossy(&current.stdout).trim() == format!("{cols} {rows}")
+            {
+                return Ok(());
+            }
+        }
+
         let output = self
             .base_cmd()
             .args(["resize-window", "-t", &target, "-x", &cols, "-y", &rows])
