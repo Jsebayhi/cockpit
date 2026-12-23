@@ -57,6 +57,7 @@ echo "==> Probing http://127.0.0.1:${PORT}/healthz..."
 for i in $(seq 1 10); do
     if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
         echo "==> Deploy SUCCESS: cockpitd is healthy on http://127.0.0.1:${PORT}"
+        ./scripts/status.sh "${PORT}" || true
         exit 0
     fi
     sleep 0.5

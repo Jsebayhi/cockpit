@@ -106,6 +106,10 @@ dev-clean: dev-down
 deploy:
     ./scripts/deploy.sh
 
+# Check live cockpitd health, version, and session attention states
+status port="7000":
+    ./scripts/status.sh {{port}}
+
 # Full shutdown: stop cockpitd (and headless Chrome) plus all cockpit-* tmux sessions
 stop-all:
     systemctl --user stop cockpitd.service || true
