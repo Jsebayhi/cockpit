@@ -17,6 +17,7 @@ pub struct IngressStatusResponse {
     pub can_manage: bool,
     pub lan_enabled: bool,
     pub lan_url: Option<String>,
+    pub lan_password: Option<String>,
     pub lan_pairing_url: Option<String>,
     pub gateway_mac: Option<String>,
 }
@@ -29,6 +30,11 @@ fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatu
     );
     let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     let lan_url = if lan_enabled { auth.lan_url } else { None };
+    let lan_password = if can_manage && lan_enabled {
+        auth.lan_token.clone()
+    } else {
+        None
+    };
     let lan_pairing_url = if can_manage && lan_enabled {
         match (&lan_url, &auth.lan_token) {
             (Some(u), Some(tok)) => Some(format!("{u}/#pair={tok}")),
@@ -41,6 +47,7 @@ fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatu
         can_manage,
         lan_enabled,
         lan_url,
+        lan_password,
         lan_pairing_url,
         gateway_mac: if lan_enabled { auth.gateway_mac } else { None },
     }
@@ -54,6 +61,44 @@ pub async fn get_ingress_status(
         .map(|Extension(c)| c)
         .unwrap_or(IngressChannel::HomeLan);
     Json(build_ingress_status(&app, ch))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateLanPasswordRequest {
+    pub password: Option<String>,
+}
+
+pub async fn update_lan_password(
+    channel: Option<Extension<IngressChannel>>,
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<UpdateLanPasswordRequest>,
+) -> Result<Json<IngressStatusResponse>, ApiError> {
+    let Some(Extension(ch)) = channel else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Network ingress settings can only be changed from the host or authenticated VPN UI",
+        ));
+    };
+    if !matches!(ch, IngressChannel::Loopback | IngressChannel::RemoteProxy) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Network ingress settings can only be changed from the host or authenticated VPN UI",
+        ));
+    }
+    if !app.lan_active.load(Ordering::SeqCst) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Enable LAN access before updating the LAN password",
+        ));
+    }
+    let state_dir = crate::paths::ensure_cockpit_state_dir()
+        .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
+    let next_pw = crate::lan::set_lan_pairing_password(&state_dir, req.password.as_deref())
+        .map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
+    if let Ok(mut auth) = app.auth.write() {
+        auth.lan_token = Some(next_pw);
+    }
+    Ok(Json(build_ingress_status(&app, ch)))
 }
 
 #[derive(Deserialize)]

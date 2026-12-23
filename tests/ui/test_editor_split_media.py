@@ -498,10 +498,10 @@ def test_architect_sketchpad_and_send_path_to_terminal(ensure_demo_workspace: st
     assert annotated_png.startswith(b"\x89PNG\r\n\x1a\n")
 
 
-def test_word_wrap_menu_ctrl_page_session_switch_and_lan_qr(
+def test_word_wrap_menu_ctrl_page_session_switch_and_lan_password(
     ensure_demo_workspace: str, page: Page
 ) -> None:
-    """Verify Word Wrap overflow toggle, Ctrl+PageUp/Down session switching, and LAN pairing QR SVG."""
+    """Verify Word Wrap overflow toggle, Ctrl+PageUp/Down session switching, and 3-word LAN password UI."""
     # 1. Word Wrap menu toggle persists localStorage and updates label
     page.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
     expect(page.locator("#btn-tab-more")).to_be_visible()
@@ -549,7 +549,7 @@ def test_word_wrap_menu_ctrl_page_session_switch_and_lan_qr(
     page.keyboard.press("Control+PageUp")
     expect(page.locator("#active-session-label")).to_have_text("qs-1")
 
-    # 3. LAN pairing QR code renders valid SVG with rect + path
+    # 3. LAN pairing password input renders 3-word passphrase
     page.evaluate(
         """async () => {
             const { renderLanPopover } = await import('/static/js/modals.js');
@@ -557,13 +557,10 @@ def test_word_wrap_menu_ctrl_page_session_switch_and_lan_qr(
                 lan_enabled: true,
                 lan_url: 'https://192.168.1.21:7443',
                 gateway_mac: 'aa:bb:cc:dd:ee:ff',
-                lan_pairing_url: 'https://192.168.1.21:7443/#pair=testtoken1234567890',
+                lan_password: 'cedar-prism-orbit',
                 can_manage: true,
             });
         }"""
     )
-    qr_svg = page.locator("#net-lan-qr svg")
-    expect(qr_svg).to_be_attached()
-    expect(qr_svg.locator("rect")).to_be_attached()
-    d_attr = qr_svg.locator("path").get_attribute("d")
-    assert d_attr and len(d_attr) > 50 and d_attr.startswith("M")
+    expect(page.locator("#net-lan-pair-wrap")).to_be_attached()
+    expect(page.locator("#net-lan-password")).to_have_value("cedar-prism-orbit")

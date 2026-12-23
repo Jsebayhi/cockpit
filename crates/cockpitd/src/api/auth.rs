@@ -248,9 +248,10 @@ pub async fn pair_lan_client(
         ));
     };
     if !constant_time_eq(req.token.trim().as_bytes(), expected.as_bytes()) {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
-            "Invalid LAN pairing token",
+            "Invalid LAN password",
         ));
     }
     let cookie = format!(

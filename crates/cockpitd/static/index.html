@@ -66,12 +66,13 @@
             <div id="net-lan-details" style="display:none;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
               <div style="font-size:11px;color:var(--muted);word-break:break-all">URL: <code id="net-lan-url"></code><br/>Router MAC: <code id="net-lan-mac"></code></div>
               <div id="net-lan-pair-wrap" style="display:none;flex-direction:column;gap:4px">
-                <label style="font-size:11px;color:var(--muted);font-weight:600">One-Click Kitchen Pairing Link</label>
-                <div style="display:flex;gap:6px">
-                  <input id="net-lan-pair-url" readonly style="flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:11px" />
-                  <button type="button" id="btn-copy-lan-pair" class="xs-btn" data-action="copy-lan-pair-url">📋 Copy</button>
+                <label style="font-size:11px;color:var(--muted);font-weight:600">LAN Password (3 words or custom)</label>
+                <div style="display:flex;gap:4px">
+                  <input id="net-lan-password" type="text" placeholder="word-word-word" style="flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:11.5px;font-family:ui-monospace,monospace" />
+                  <button type="button" id="btn-save-lan-password" class="xs-btn" data-action="save-lan-password" title="Save custom LAN password">💾</button>
+                  <button type="button" id="btn-roll-lan-password" class="xs-btn" data-action="roll-lan-password" title="Generate new 3-word password">↻</button>
+                  <button type="button" id="btn-copy-lan-password" class="xs-btn" data-action="copy-lan-password" title="Copy password">📋</button>
                 </div>
-                <div id="net-lan-qr" class="lan-qr-wrap" title="Scan with your phone camera to pair on Home LAN"></div>
               </div>
             </div>
             <div id="lan-readonly-note" style="display:none;font-size:11px;color:var(--muted)">ℹ️ Controlled from the host (<code>127.0.0.1:7000</code>) or authenticated VPN UI.</div>
@@ -426,11 +427,11 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-hdr"><span>🔐 Unlock Cockpit (Home LAN)</span></div>
       <div style="font-size:12.5px;color:var(--muted)">
-        Enter the LAN pairing token from your main computer (<code>just lan-info</code>) to pair this browser via an HttpOnly Secure cookie.
+        Enter the LAN password from your main computer (<code>just lan-info</code>) to pair this browser via an HttpOnly Secure cookie.
       </div>
       <div class="field">
-        <label>Pairing Token</label>
-        <input id="lan-pair-token" type="password" placeholder="Paste 64-character pairing token" data-keydown-action="enter-submit-lan-pair" />
+        <label>Home LAN Password</label>
+        <input id="lan-pair-token" type="password" placeholder="Enter LAN password (e.g. word-word-word)" data-keydown-action="enter-submit-lan-pair" />
       </div>
       <div id="lan-pair-error" style="color:var(--red);font-size:12px;display:none"></div>
       <div class="modal-ftr">

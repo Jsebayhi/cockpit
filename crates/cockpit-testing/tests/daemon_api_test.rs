@@ -13,7 +13,10 @@ use cockpitd::files::{
     delete_path_multi, list_directory, list_directory_multi, read_file_view, read_file_view_multi,
     rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
-use cockpitd::lan::{ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac};
+use cockpitd::lan::{
+    ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac,
+    set_lan_pairing_password,
+};
 use cockpitd::plugins::{
     discover_plugins_in_dir, load_remote_allowed_user_from_dir, parse_unit_metadata,
     read_status_file, save_remote_allowed_user_to_dir,
@@ -299,11 +302,23 @@ IP address       HW type     Flags       HW address            Mask     Device
         .ok_or("expected gateway MAC to be parsed")?;
     assert_eq!(mac.to_string(), "aa:bb:cc:dd:ee:01");
 
-    // Pairing token is 64 hex chars and stable across reloads
+    // Default pairing password is 3 words separated by '-' and stable across reloads
     let tok1 = ensure_lan_pairing_token(&dir.0)?;
-    assert_eq!(tok1.len(), 64);
+    assert_eq!(tok1.split('-').count(), 3);
     let tok2 = ensure_lan_pairing_token(&dir.0)?;
     assert_eq!(tok1, tok2);
+
+    // Legacy 64-char hex token auto-migrates to a 3-word passphrase
+    std::fs::write(dir.0.join("lan-token"), format!("{}\n", "a".repeat(64)))?;
+    let migrated = ensure_lan_pairing_token(&dir.0)?;
+    assert_eq!(migrated.split('-').count(), 3);
+
+    // Custom password update & validation
+    let custom = set_lan_pairing_password(&dir.0, Some("my-secret-pass"))?;
+    assert_eq!(custom, "my-secret-pass");
+    assert_eq!(ensure_lan_pairing_token(&dir.0)?, "my-secret-pass");
+    assert!(set_lan_pairing_password(&dir.0, Some("short")).is_err());
+    assert!(set_lan_pairing_password(&dir.0, Some("bad space pass")).is_err());
 
     // Local-CA / self-signed TLS acceptor builds cleanly for private LAN IP
     let _acceptor = ensure_lan_tls_acceptor(

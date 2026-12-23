@@ -39,8 +39,9 @@ pub use files::{
 };
 pub use ingress::{
     get_ingress_status, get_plugin_logs, healthz, list_plugins, set_remote_user, start_plugin,
-    stop_plugin, toggle_lan_ingress, HealthResponse, IngressStatusResponse, PluginLogsResponse,
-    SetRemoteUserRequest, SetRemoteUserResponse, ToggleLanRequest,
+    stop_plugin, toggle_lan_ingress, update_lan_password, HealthResponse, IngressStatusResponse,
+    PluginLogsResponse, SetRemoteUserRequest, SetRemoteUserResponse, ToggleLanRequest,
+    UpdateLanPasswordRequest,
 };
 pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloadRequest};
 pub use sessions::{

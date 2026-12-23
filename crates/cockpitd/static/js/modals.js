@@ -1,7 +1,6 @@
 import { pluginLogsCache, store } from "./state.js";
 import { api, countSessionsForContext, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
-import { renderQrSvg } from "./qrcode.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -416,21 +415,11 @@ export function renderLanPopover(st) {
     document.getElementById("net-lan-url").textContent = st.lan_url || "";
     document.getElementById("net-lan-mac").textContent = st.gateway_mac || "";
     const pairWrap = document.getElementById("net-lan-pair-wrap");
-    const qrWrap = document.getElementById("net-lan-qr");
-    if (st.lan_pairing_url) {
+    if (st.lan_password) {
       pairWrap.style.display = "flex";
-      document.getElementById("net-lan-pair-url").value = st.lan_pairing_url;
-      if (qrWrap) {
-        const svg = renderQrSvg(st.lan_pairing_url, 148);
-        qrWrap.innerHTML = svg;
-        qrWrap.classList.toggle("open", Boolean(svg));
-      }
+      document.getElementById("net-lan-password").value = st.lan_password;
     } else {
       pairWrap.style.display = "none";
-      if (qrWrap) {
-        qrWrap.innerHTML = "";
-        qrWrap.classList.remove("open");
-      }
     }
   } else {
     lanDetails.style.display = "none";
@@ -456,13 +445,47 @@ export async function toggleLanFromUi() {
   }
 }
 
-export async function copyLanPairUrl() {
-  const val = document.getElementById("net-lan-pair-url").value;
+export async function copyLanPassword() {
+  const val = document.getElementById("net-lan-password").value;
   if (!val) return;
   await navigator.clipboard.writeText(val).catch(() => {});
-  const btn = document.getElementById("btn-copy-lan-pair");
-  btn.textContent = "✅ Copied";
-  setTimeout(() => { btn.textContent = "📋 Copy"; }, 1500);
+  const btn = document.getElementById("btn-copy-lan-password");
+  btn.textContent = "✅";
+  setTimeout(() => { btn.textContent = "📋"; }, 1500);
+}
+
+export async function saveLanPassword() {
+  const errEl = document.getElementById("lan-pop-error");
+  errEl.style.display = "none";
+  const val = document.getElementById("net-lan-password").value.trim();
+  try {
+    store.lastIngressStatus = await api("/api/v1/ingress/lan/password", {
+      method: "POST",
+      body: JSON.stringify({ password: val }),
+    });
+    renderLanPopover(store.lastIngressStatus);
+    const btn = document.getElementById("btn-save-lan-password");
+    btn.textContent = "✅";
+    setTimeout(() => { btn.textContent = "💾"; }, 1500);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = "block";
+  }
+}
+
+export async function rollLanPassword() {
+  const errEl = document.getElementById("lan-pop-error");
+  errEl.style.display = "none";
+  try {
+    store.lastIngressStatus = await api("/api/v1/ingress/lan/password", {
+      method: "POST",
+      body: JSON.stringify({ password: null }),
+    });
+    renderLanPopover(store.lastIngressStatus);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.style.display = "block";
+  }
 }
 
 export function pluginDotClass(state) {
