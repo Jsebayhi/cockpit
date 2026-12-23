@@ -57,6 +57,13 @@ pub enum RuntimeTaskError<E> {
     Action(E),
 }
 
+/// Global brute-force throttle for `POST /api/v1/auth/pair`.
+#[derive(Debug, Default)]
+pub struct LanPairThrottle {
+    pub failed_attempts: u32,
+    pub locked_until: Option<tokio::time::Instant>,
+}
+
 /// Shared daemon state injected into Axum handlers.
 pub struct AppState {
     pub state: Arc<Mutex<CockpitState>>,
@@ -76,6 +83,8 @@ pub struct AppState {
     pub browser: Arc<BrowserManager>,
     /// Ephemeral per-session restore warnings (e.g. reopened fresh without a captured ID).
     pub restore_warnings: Mutex<HashMap<SessionId, String>>,
+    /// Global brute-force lockout state for LAN password pairing.
+    pub lan_pair_throttle: Mutex<LanPairThrottle>,
     /// Loopback port.
     pub loopback_port: u16,
     /// Seconds of inactivity after `Working` before a session transitions to `Idle`.
@@ -109,6 +118,7 @@ impl AppState {
             events_tx,
             browser: Arc::new(BrowserManager::new()),
             restore_warnings: Mutex::new(HashMap::new()),
+            lan_pair_throttle: Mutex::new(LanPairThrottle::default()),
             loopback_port: 7000,
             idle_threshold_secs: read_idle_threshold_secs(),
         }

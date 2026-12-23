@@ -80,12 +80,12 @@ fn check_same_origin_for_channel(
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    let max_len = a.len().max(b.len());
+    let mut diff = usize::from(a.len() != b.len());
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
     }
     diff == 0
 }
@@ -240,6 +240,19 @@ pub async fn pair_lan_client(
     Json(req): Json<PairLanRequest>,
 ) -> Result<Response, ApiError> {
     check_same_origin(&headers)?;
+    let now = tokio::time::Instant::now();
+    if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
+        if let Some(until) = throttle.locked_until {
+            if now < until {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many failed LAN password attempts; try again in 15 seconds",
+                ));
+            }
+            throttle.locked_until = None;
+            throttle.failed_attempts = 0;
+        }
+    }
     let auth = app.auth_snapshot();
     let Some(expected) = &auth.lan_token else {
         return Err(ApiError::new(
@@ -249,10 +262,21 @@ pub async fn pair_lan_client(
     };
     if !constant_time_eq(req.token.trim().as_bytes(), expected.as_bytes()) {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
+            throttle.failed_attempts = throttle.failed_attempts.saturating_add(1);
+            if throttle.failed_attempts >= 5 {
+                throttle.locked_until =
+                    tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(15));
+            }
+        }
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "Invalid LAN password",
         ));
+    }
+    if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
+        throttle.failed_attempts = 0;
+        throttle.locked_until = None;
     }
     let cookie = format!(
         "__Host-cockpit_lan={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000",
