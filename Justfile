@@ -152,4 +152,13 @@ test-ui python="": release
         PY="python3"
       fi
     fi
-    "$PY" -m pytest -v tests/ui/
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -- true 2>/dev/null; then
+      systemd-run --user --scope --quiet \
+        -p CPUQuota=150% \
+        -p MemoryHigh=2G \
+        -p MemoryMax=3G \
+        -p TasksMax=256 \
+        -- nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
+    else
+      nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
+    fi

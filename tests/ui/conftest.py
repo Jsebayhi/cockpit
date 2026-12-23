@@ -139,7 +139,10 @@ def live_daemon(request: pytest.FixtureRequest) -> Generator[str, None, None]:
 @pytest.fixture(scope="module")
 def browser() -> Generator[Browser, None, None]:
     with sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
+        b = p.chromium.launch(
+            headless=True,
+            args=["--disable-gpu", "--disable-dev-shm-usage", "--renderer-process-limit=2"],
+        )
         yield b
         b.close()
 
