@@ -201,6 +201,12 @@ impl SessionRuntime for TmuxSessionRuntime {
         let cols = geometry.cols().to_string();
         let rows = geometry.rows().to_string();
 
+        // Lock window sizing to manual so tmux attach/detach never ping-pongs behind ViewportLease.
+        let _ = self
+            .base_cmd()
+            .args(["set-option", "-w", "-t", &target, "window-size", "manual"])
+            .output();
+
         let output = self
             .base_cmd()
             .args(["resize-window", "-t", &target, "-x", &cols, "-y", &rows])

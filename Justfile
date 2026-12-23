@@ -157,7 +157,7 @@ test-ui python="": release
         -p CPUQuota=150% \
         -p MemoryHigh=2G \
         -p MemoryMax=3G \
-        -p TasksMax=256 \
+        -p TasksMax=1024 \
         -- nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
     else
       nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/

@@ -606,20 +606,25 @@ async fn handle_session_ws(
 ) {
     let client_id = ClientId::new();
     // Respect an existing ViewportLease holder BEFORE attaching so passive viewers don't shrink tmux.
-    let attach_geometry = if let Ok(mut leases) = app.leases.lock() {
+    let (attach_geometry, claimed_unowned) = if let Ok(mut leases) = app.leases.lock() {
         let lease = leases
             .entry(session_id)
             .or_insert_with(|| ViewportLease::new(initial_geometry));
         if lease.holder().is_none() {
             lease.claim(client_id);
             let _ = lease.authorize_resize(client_id, initial_geometry);
-            initial_geometry
+            (initial_geometry, true)
         } else {
-            lease.geometry()
+            (lease.geometry(), false)
         }
     } else {
-        initial_geometry
+        (initial_geometry, false)
     };
+    if claimed_unowned {
+        let _ = app
+            .with_runtime_async(move |rt| rt.resize_session(session_id, attach_geometry))
+            .await;
+    }
 
     let attached = match app
         .with_runtime_async(move |rt| rt.attach_pty(session_id, attach_geometry))
@@ -678,6 +683,7 @@ async fn handle_session_ws(
     });
 
     let mut pty = pty;
+    let mut last_pty_geom = attach_geometry;
 
     let mut pty_eof = false;
     let mut last_input_mark: Option<tokio::time::Instant> = None;
@@ -697,9 +703,9 @@ async fn handle_session_ws(
                     pty_eof = true;
                     break;
                 };
-                // Coalesce immediately-ready PTY chunks (up to 32 KiB) so full tmux scroll redraws
-                // arrive in a single WebSocket frame with minimal paint/network jitter.
-                while bytes.len() < 32 * 1024 {
+                // Coalesce immediately-ready PTY chunks (up to 128 KiB) so full tmux scroll redraws
+                // arrive in fewer WebSocket frames with minimal paint/network jitter.
+                while bytes.len() < 128 * 1024 {
                     match rx.try_recv() {
                         Ok(more) => bytes.extend_from_slice(&more),
                         Err(_) => break,
@@ -730,19 +736,30 @@ async fn handle_session_ws(
                                 }
                                 Ok(WsControlFrame::Resize { cols, rows, claim }) => {
                                     if let Ok(geom) = ViewportGeometry::new(cols, rows) {
-                                        let allowed = if let Ok(mut leases) = app.leases.lock() {
-                                            let lease = leases
-                                                .entry(session_id)
-                                                .or_insert_with(|| ViewportLease::new(geom));
-                                            if claim || lease.holder().is_none() {
-                                                lease.claim(client_id);
-                                            }
-                                            lease.authorize_resize(client_id, geom).is_ok()
-                                        } else {
-                                            false
-                                        };
-                                        if allowed {
+                                        let (allowed, window_changed) =
+                                            if let Ok(mut leases) = app.leases.lock() {
+                                                let lease = leases
+                                                    .entry(session_id)
+                                                    .or_insert_with(|| ViewportGeometry::new(cols, rows).map(ViewportLease::new).unwrap_or_else(|_| ViewportLease::new(geom)));
+                                                let prev_geom = lease.geometry();
+                                                if claim || lease.holder().is_none() {
+                                                    lease.claim(client_id);
+                                                }
+                                                let ok = lease.authorize_resize(client_id, geom).is_ok();
+                                                (ok, ok && prev_geom != geom)
+                                            } else {
+                                                (false, false)
+                                            };
+                                        if allowed && geom != last_pty_geom {
                                             let _ = pty.resize(geom);
+                                            last_pty_geom = geom;
+                                        }
+                                        if window_changed {
+                                            let _ = app
+                                                .with_runtime_async(move |rt| {
+                                                    rt.resize_session(session_id, geom)
+                                                })
+                                                .await;
                                         }
                                     }
                                     continue;
