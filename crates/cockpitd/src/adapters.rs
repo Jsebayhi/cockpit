@@ -24,11 +24,30 @@ pub struct AgentAdapter {
     #[serde(default)]
     pub detect_fd_glob: Option<String>,
     #[serde(default)]
+    pub detect_fd_globs: Vec<String>,
+    #[serde(default)]
     pub needs_input_title_cues: Vec<String>,
     #[serde(default)]
     pub working_title_cues: Vec<String>,
     #[serde(default)]
     pub ready_title_cues: Vec<String>,
+}
+
+impl AgentAdapter {
+    /// Returns deduplicated FD glob patterns ordered by priority (`detect_fd_glob` first).
+    #[must_use]
+    pub fn fd_patterns(&self) -> Vec<String> {
+        let mut patterns = Vec::new();
+        if let Some(primary) = self.detect_fd_glob.as_deref().filter(|s| !s.is_empty()) {
+            patterns.push(primary.to_owned());
+        }
+        for pat in &self.detect_fd_globs {
+            if !pat.is_empty() && !patterns.iter().any(|existing| existing == pat) {
+                patterns.push(pat.clone());
+            }
+        }
+        patterns
+    }
 }
 
 /// Built-in adapters for common CLI agents (overridable by `~/.config/cockpit/agents/*.json`).
@@ -45,6 +64,7 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
                 "{session_id}".to_owned(),
             ],
             detect_fd_glob: Some("*/presence/{session_id}.lock".to_owned()),
+            detect_fd_globs: vec!["*/conversations/{session_id}.db".to_owned()],
             needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
@@ -59,6 +79,7 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
                 "{session_id}".to_owned(),
             ],
             detect_fd_glob: None,
+            detect_fd_globs: Vec::new(),
             needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
             working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
             ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
@@ -360,6 +381,14 @@ pub fn detect_fd_glob(pane_pid: u32, pattern: &str) -> Option<String> {
     detect_fd_glob_in_proc(Path::new("/proc"), pane_pid, pattern)
 }
 
+/// Evaluates an ordered list of FD glob patterns and returns the first matched session ID.
+#[must_use]
+pub fn detect_fd_globs(pane_pid: u32, patterns: &[String]) -> Option<String> {
+    patterns
+        .iter()
+        .find_map(|pat| detect_fd_glob(pane_pid, pat))
+}
+
 fn detect_fd_glob_in_proc(proc_root: &Path, pane_pid: u32, pattern: &str) -> Option<String> {
     let (prefix, suffix) = parse_fd_pattern(pattern)?;
     let mut queue = VecDeque::new();
@@ -583,6 +612,28 @@ mod tests {
             ),
             Some("33333333-3333-3333-3333-333333333333")
         );
+
+        // Verify fallback from presence/*.lock to conversations/*.db
+        let conv_dir = dir.path().join("conversations");
+        fs::create_dir_all(&conv_dir)?;
+        let conv_db = conv_dir.join("44444444-4444-4444-4444-444444444444.db");
+        fs::write(&conv_db, "")?;
+        fs::create_dir_all(proc_dir.join("300/fd"))?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&conv_db, proc_dir.join("300/fd/17"))?;
+            let patterns = [
+                "*/presence/{session_id}.lock".to_owned(),
+                "*/conversations/{session_id}.db".to_owned(),
+            ];
+            let found = patterns
+                .iter()
+                .find_map(|pat| detect_fd_glob_in_proc(&proc_dir, 300, pat));
+            assert_eq!(
+                found.as_deref(),
+                Some("44444444-4444-4444-4444-444444444444")
+            );
+        }
         Ok(())
     }
 }

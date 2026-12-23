@@ -269,20 +269,20 @@ pub async fn poll_sessions_once(
             let _ = app.update_session_attention_async(snap.id, st).await;
         }
 
-        let fd_pattern = adapter
-            .and_then(|ad| ad.detect_fd_glob.as_deref())
-            .map(str::to_owned);
+        let fd_patterns: Vec<String> =
+            adapter.map_or_else(Vec::new, crate::adapters::AgentAdapter::fd_patterns);
 
-        let should_detect_fd = fd_pattern.is_some()
+        let should_detect_fd = !fd_patterns.is_empty()
             && (snap.resume_id.is_none() || next_state == Some(AttentionState::Idle));
 
-        let next_id = match (fd_pattern, info.pane_pid) {
-            (Some(pat), Some(pid)) if should_detect_fd => {
-                let detected =
-                    tokio::task::spawn_blocking(move || crate::adapters::detect_fd_glob(pid, &pat))
-                        .await
-                        .ok()
-                        .flatten();
+        let next_id = match (should_detect_fd, info.pane_pid) {
+            (true, Some(pid)) => {
+                let detected = tokio::task::spawn_blocking(move || {
+                    crate::adapters::detect_fd_globs(pid, &fd_patterns)
+                })
+                .await
+                .ok()
+                .flatten();
                 detected.filter(|id| Some(id.as_str()) != snap.resume_id.as_deref())
             }
             _ => None,
@@ -490,6 +490,7 @@ mod tests {
             start_extra_argv: Vec::new(),
             resume_argv: Vec::new(),
             detect_fd_glob: None,
+            detect_fd_globs: Vec::new(),
             needs_input_title_cues: vec!["ASK_HUMAN".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: vec!["ALL_DONE".to_owned()],
