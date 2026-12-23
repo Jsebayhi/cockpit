@@ -37,6 +37,7 @@ cockpit-session = { path = "crates/cockpit-session" }
 cockpit-ingress = { path = "crates/cockpit-ingress" }
 cockpitd = { path = "crates/cockpitd" }
 axum = { version = "0.8", features = ["ws"] }
+argon2 = "0.5"
 blake3 = "1"
 futures-util = "0.3"
 hyper = { version = "1", features = ["http1", "server"] }

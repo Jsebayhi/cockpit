@@ -6,9 +6,8 @@ import {
   applyDotenvPaste,
   closeModals,
   closeProfileForm,
-  copyLanPassword,
-  rollLanPassword,
   saveLanPassword,
+  toggleLanPasswordChange,
   openProfileForm,
   openProfilesModal,
   openSessionWizard,
@@ -351,9 +350,8 @@ const CLICK_ACTIONS = {
   "close-profile-form": () => closeProfileForm(),
   "close-web-tab-modal": () => closeWebTabModal(),
   "collapse-all-dirs": () => collapseAllDirs(),
-  "copy-lan-password": () => copyLanPassword(),
-  "roll-lan-password": () => rollLanPassword(),
   "save-lan-password": () => saveLanPassword(),
+  "toggle-lan-pw-change": () => toggleLanPasswordChange(),
   "copy-mobile-scrollback-reader": () => copyMobileScrollbackReader(),
   "create-bctx-from-modal": () => createBrowsingContextFromModal(),
   "create-new-sketch": () => createNewSketch(),
@@ -502,6 +500,9 @@ document.addEventListener("keydown", (ev) => {
     case "enter-submit-lan-pair":
       if (ev.key === "Enter") submitLanPair();
       break;
+    case "enter-save-lan-password":
+      if (ev.key === "Enter") saveLanPassword();
+      break;
     case "enter-create-bctx":
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -532,13 +533,5 @@ if ("serviceWorker" in navigator) {
   });
 }
 (async () => {
-  const hash = window.location.hash || "";
-  const m = hash.match(/#pair=([a-zA-Z0-9_-]+)/);
-  if (m && m[1]) {
-    const cleanUrl = window.location.pathname + window.location.search;
-    window.history.replaceState({}, "", cleanUrl);
-    await submitLanPair(m[1]);
-  } else {
-    await refreshState();
-  }
+  await refreshState();
 })();

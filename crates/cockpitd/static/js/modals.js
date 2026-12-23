@@ -410,19 +410,21 @@ export function renderLanPopover(st) {
   lanBtn.className = st.lan_enabled ? "danger" : "primary";
   lanBtn.disabled = !st.can_manage;
 
+  const setupWrap = document.getElementById("net-lan-setup-wrap");
+  if (setupWrap) {
+    setupWrap.style.display = (!st.lan_enabled && !st.lan_password_set && st.can_manage) ? "flex" : "none";
+  }
+
   if (st.lan_enabled) {
     lanDetails.style.display = "flex";
     document.getElementById("net-lan-url").textContent = st.lan_url || "";
     document.getElementById("net-lan-mac").textContent = st.gateway_mac || "";
-    const pairWrap = document.getElementById("net-lan-pair-wrap");
-    if (st.lan_password) {
-      pairWrap.style.display = "flex";
-      document.getElementById("net-lan-password").value = st.lan_password;
-    } else {
-      pairWrap.style.display = "none";
-    }
+    const badge = document.getElementById("net-lan-pw-badge");
+    if (badge) badge.textContent = st.lan_password_set ? "Password: Set" : "Password: Not set";
   } else {
     lanDetails.style.display = "none";
+    const changeWrap = document.getElementById("net-lan-change-wrap");
+    if (changeWrap) changeWrap.style.display = "none";
   }
   document.getElementById("lan-readonly-note").style.display = st.can_manage ? "none" : "block";
 }
@@ -431,11 +433,17 @@ export async function toggleLanFromUi() {
   if (!store.lastIngressStatus) return;
   document.getElementById("lan-pop-error").style.display = "none";
   const next = !store.lastIngressStatus.lan_enabled;
+  const setupInp = document.getElementById("net-lan-setup-password");
+  const payload = { enabled: next };
+  if (next && setupInp && setupInp.value.trim()) {
+    payload.password = setupInp.value.trim();
+  }
   try {
     store.lastIngressStatus = await api("/api/v1/ingress/lan", {
       method: "POST",
-      body: JSON.stringify({ enabled: next }),
+      body: JSON.stringify(payload),
     });
+    if (setupInp) setupInp.value = "";
     renderLanPopover(store.lastIngressStatus);
     await refreshState();
   } catch (e) {
@@ -445,43 +453,36 @@ export async function toggleLanFromUi() {
   }
 }
 
-export async function copyLanPassword() {
-  const val = document.getElementById("net-lan-password").value;
-  if (!val) return;
-  await navigator.clipboard.writeText(val).catch(() => {});
-  const btn = document.getElementById("btn-copy-lan-password");
-  btn.textContent = "✅";
-  setTimeout(() => { btn.textContent = "📋"; }, 1500);
+export function toggleLanPasswordChange() {
+  const wrap = document.getElementById("net-lan-change-wrap");
+  if (!wrap) return;
+  const open = wrap.style.display === "flex";
+  wrap.style.display = open ? "none" : "flex";
+  if (!open) {
+    const inp = document.getElementById("net-lan-new-password");
+    if (inp) { inp.value = ""; inp.focus(); }
+  }
 }
 
 export async function saveLanPassword() {
   const errEl = document.getElementById("lan-pop-error");
   errEl.style.display = "none";
-  const val = document.getElementById("net-lan-password").value.trim();
+  const inp = document.getElementById("net-lan-new-password");
+  const val = (inp ? inp.value : "").trim();
   try {
     store.lastIngressStatus = await api("/api/v1/ingress/lan/password", {
       method: "POST",
       body: JSON.stringify({ password: val }),
     });
+    if (inp) inp.value = "";
+    const wrap = document.getElementById("net-lan-change-wrap");
+    if (wrap) wrap.style.display = "none";
     renderLanPopover(store.lastIngressStatus);
-    const btn = document.getElementById("btn-save-lan-password");
-    btn.textContent = "✅";
-    setTimeout(() => { btn.textContent = "💾"; }, 1500);
-  } catch (e) {
-    errEl.textContent = e.message;
-    errEl.style.display = "block";
-  }
-}
-
-export async function rollLanPassword() {
-  const errEl = document.getElementById("lan-pop-error");
-  errEl.style.display = "none";
-  try {
-    store.lastIngressStatus = await api("/api/v1/ingress/lan/password", {
-      method: "POST",
-      body: JSON.stringify({ password: null }),
-    });
-    renderLanPopover(store.lastIngressStatus);
+    const btn = document.getElementById("btn-toggle-lan-pw-change");
+    if (btn) {
+      btn.textContent = "✅ Saved";
+      setTimeout(() => { btn.textContent = "Change password"; }, 1500);
+    }
   } catch (e) {
     errEl.textContent = e.message;
     errEl.style.display = "block";

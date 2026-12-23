@@ -549,7 +549,22 @@ def test_word_wrap_menu_ctrl_page_session_switch_and_lan_password(
     page.keyboard.press("Control+PageUp")
     expect(page.locator("#active-session-label")).to_have_text("qs-1")
 
-    # 3. LAN pairing password input renders 3-word passphrase
+    # 3. LAN password setup & write-only steady-state popover (no plaintext exposed)
+    page.evaluate(
+        """async () => {
+            const { renderLanPopover } = await import('/static/js/modals.js');
+            renderLanPopover({
+                lan_enabled: false,
+                lan_url: null,
+                gateway_mac: null,
+                lan_password_set: false,
+                can_manage: true,
+            });
+        }"""
+    )
+    expect(page.locator("#net-lan-setup-wrap")).to_be_attached()
+    assert page.evaluate("() => document.getElementById('net-lan-setup-wrap').style.display") == "flex"
+
     page.evaluate(
         """async () => {
             const { renderLanPopover } = await import('/static/js/modals.js');
@@ -557,10 +572,10 @@ def test_word_wrap_menu_ctrl_page_session_switch_and_lan_password(
                 lan_enabled: true,
                 lan_url: 'https://192.168.1.21:7443',
                 gateway_mac: 'aa:bb:cc:dd:ee:ff',
-                lan_password: 'cedar-prism-orbit',
+                lan_password_set: true,
                 can_manage: true,
             });
         }"""
     )
-    expect(page.locator("#net-lan-pair-wrap")).to_be_attached()
-    expect(page.locator("#net-lan-password")).to_have_value("cedar-prism-orbit")
+    expect(page.locator("#net-lan-pw-badge")).to_have_text("Password: Set")
+    assert page.evaluate("() => document.getElementById('net-lan-setup-wrap').style.display") == "none"

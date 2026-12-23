@@ -17,8 +17,7 @@ pub struct IngressStatusResponse {
     pub can_manage: bool,
     pub lan_enabled: bool,
     pub lan_url: Option<String>,
-    pub lan_password: Option<String>,
-    pub lan_pairing_url: Option<String>,
+    pub lan_password_set: bool,
     pub gateway_mac: Option<String>,
 }
 
@@ -30,25 +29,18 @@ fn build_ingress_status(app: &AppState, channel: IngressChannel) -> IngressStatu
     );
     let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     let lan_url = if lan_enabled { auth.lan_url } else { None };
-    let lan_password = if can_manage && lan_enabled {
-        auth.lan_token.clone()
+    let lan_password_set = if can_manage {
+        auth.lan_auth.is_some()
+            || crate::paths::cockpit_state_dir()
+                .is_some_and(|d| crate::lan::load_lan_auth(&d).is_some())
     } else {
-        None
-    };
-    let lan_pairing_url = if can_manage && lan_enabled {
-        match (&lan_url, &auth.lan_token) {
-            (Some(u), Some(tok)) => Some(format!("{u}/#pair={tok}")),
-            _ => None,
-        }
-    } else {
-        None
+        false
     };
     IngressStatusResponse {
         can_manage,
         lan_enabled,
         lan_url,
-        lan_password,
-        lan_pairing_url,
+        lan_password_set,
         gateway_mac: if lan_enabled { auth.gateway_mac } else { None },
     }
 }
@@ -65,7 +57,7 @@ pub async fn get_ingress_status(
 
 #[derive(Deserialize)]
 pub struct UpdateLanPasswordRequest {
-    pub password: Option<String>,
+    pub password: String,
 }
 
 pub async fn update_lan_password(
@@ -85,18 +77,17 @@ pub async fn update_lan_password(
             "Network ingress settings can only be changed from the host or authenticated VPN UI",
         ));
     }
-    if !app.lan_active.load(Ordering::SeqCst) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "Enable LAN access before updating the LAN password",
-        ));
-    }
     let state_dir = crate::paths::ensure_cockpit_state_dir()
         .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
-    let next_pw = crate::lan::set_lan_pairing_password(&state_dir, req.password.as_deref())
+    let pw = req.password;
+    let creds = tokio::task::spawn_blocking(move || crate::lan::save_lan_password(&state_dir, &pw))
+        .await
+        .map_err(|e| ApiError::internal(format!("password task failed: {e}")))?
         .map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
-    if let Ok(mut auth) = app.auth.write() {
-        auth.lan_token = Some(next_pw);
+    if app.lan_active.load(Ordering::SeqCst) {
+        if let Ok(mut auth) = app.auth.write() {
+            auth.lan_auth = Some(creds);
+        }
     }
     Ok(Json(build_ingress_status(&app, ch)))
 }
@@ -105,6 +96,8 @@ pub async fn update_lan_password(
 pub struct ToggleLanRequest {
     pub enabled: bool,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 pub async fn toggle_lan_ingress(
@@ -136,7 +129,7 @@ pub async fn toggle_lan_ingress(
         crate::lan::remove_lan_env();
         app.lan_active.store(false, Ordering::SeqCst);
         if let Ok(mut auth) = app.auth.write() {
-            auth.lan_token = None;
+            auth.lan_auth = None;
             auth.lan_url = None;
             auth.gateway_mac = None;
         }
@@ -170,8 +163,17 @@ pub async fn toggle_lan_ingress(
 
     let state_dir = crate::paths::ensure_cockpit_state_dir()
         .map_err(|e| ApiError::internal(format!("state dir error: {e}")))?;
-    let token = crate::lan::ensure_lan_pairing_token(&state_dir)
-        .map_err(|e| ApiError::internal(format!("token error: {e}")))?;
+    let maybe_pw = req.password.filter(|p| !p.trim().is_empty());
+    let state_dir_for_auth = state_dir.clone();
+    let creds = tokio::task::spawn_blocking(move || match maybe_pw {
+        Some(pw) => crate::lan::save_lan_password(&state_dir_for_auth, &pw),
+        None => crate::lan::load_lan_auth(&state_dir_for_auth).ok_or_else(|| {
+            "Set a LAN password (at least 8 characters) before enabling Home LAN".to_owned()
+        }),
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("auth task failed: {e}")))?
+    .map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
     let hostname = std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_owned())
@@ -184,7 +186,7 @@ pub async fn toggle_lan_ingress(
 
     let url = cfg.url();
     if let Ok(mut auth) = app.auth.write() {
-        auth.lan_token = Some(token);
+        auth.lan_auth = Some(creds);
         auth.lan_url = Some(url);
         auth.gateway_mac = Some(gateway_mac.to_string());
     }

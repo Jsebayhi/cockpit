@@ -29,8 +29,8 @@ pub enum IngressChannel {
 pub struct AuthConfig {
     /// When `Some`, `RemoteProxy` (`remote-ingress.sock`) requests must carry `Tailscale-User-Login` matching this user.
     pub remote_allowed_user: Option<String>,
-    /// When `Some`, Home LAN HTTPS requests must present this pairing token via `__Host-cockpit_lan` cookie or header.
-    pub lan_token: Option<String>,
+    /// When `Some`, Home LAN HTTPS requests must present a signed `__Host-cockpit_lan` cookie.
+    pub lan_auth: Option<crate::lan::LanAuthCredentials>,
     /// Advertised Home LAN HTTPS URL (e.g. `https://192.168.1.42:7443`) when LAN mode is active.
     pub lan_url: Option<String>,
     /// Pinned home router gateway MAC when LAN mode is active.

@@ -10,12 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
 use axum::Router;
 use cockpit_ingress::{IngressMode, MacAddress};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_rustls::TlsAcceptor;
@@ -77,19 +80,39 @@ impl LanConfig {
     }
 }
 
-/// Writes a secret file atomically with `0600` permissions from creation (zero `0644` race window).
+/// Writes a secret file atomically via a `0600` temp file + `fs::rename` (zero `0644` race window).
 fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let tmp_name = format!(
+        "{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("secret"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    Ok(())
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut f = opts.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// Pure parser for Linux `/proc/net/route` + `/proc/net/arp` to resolve the lowest-metric
@@ -196,110 +219,109 @@ pub fn remove_lan_env() {
     }
 }
 
-/// 256 short, unambiguous lowercase words for default 3-word LAN passphrases (24 bits CSPRNG).
-const LAN_WORDS: [&str; 256] = [
-    "acorn", "alder", "amber", "anchor", "apple", "apron", "arbor", "arrow", "aspen", "atlas",
-    "attic", "audio", "augur", "azure", "bacon", "badge", "bagel", "baker", "bamboo", "banjo",
-    "barge", "basil", "basin", "batch", "beach", "beard", "beaver", "beech", "berry", "bevel",
-    "birch", "bison", "blade", "blank", "blaze", "blend", "blink", "block", "bloom", "board",
-    "boast", "bonus", "boost", "booth", "boxer", "brace", "braid", "brain", "brake", "brand",
-    "brass", "brave", "bread", "brick", "bride", "brief", "brine", "brisk", "broad", "brook",
-    "broom", "brown", "brush", "buddy", "build", "cabin", "cable", "cache", "cadet", "camel",
-    "canal", "candy", "canoe", "caper", "cargo", "carol", "carry", "carve", "cedar", "cello",
-    "chafe", "chain", "chair", "chalk", "champ", "chant", "charm", "chart", "chase", "cheap",
-    "check", "cheek", "chess", "chest", "chick", "chief", "child", "chili", "chill", "chime",
-    "china", "chirp", "chord", "chore", "cider", "cigar", "cinch", "civic", "claim", "clamp",
-    "clang", "clasp", "class", "clean", "clear", "clerk", "click", "cliff", "climb", "cling",
-    "cloak", "clock", "clone", "close", "cloth", "cloud", "clove", "clown", "coach", "coast",
-    "cobra", "cocoa", "comet", "comic", "coral", "couch", "cough", "could", "count", "court",
-    "cover", "craft", "crane", "crash", "crate", "crave", "crawl", "craze", "creak", "cream",
-    "creek", "creep", "crest", "crisp", "crook", "cross", "crowd", "crown", "crude", "cruel",
-    "crumb", "crush", "crust", "cubic", "curry", "curve", "cycle", "daisy", "dance", "datum",
-    "dealt", "debut", "decoy", "delta", "dense", "depot", "depth", "derby", "desk", "dial",
-    "diary", "digit", "diner", "disco", "ditch", "diver", "dodge", "donor", "donut", "doubt",
-    "dough", "draft", "drain", "drake", "drama", "drank", "drape", "drawn", "dream", "dress",
-    "drift", "drill", "drink", "drive", "drone", "drove", "eager", "eagle", "early", "earth",
-    "easel", "ebony", "edict", "eight", "elbow", "elder", "elect", "elite", "ember", "empty",
-    "enact", "ended", "enter", "entry", "envoy", "equal", "equip", "erase", "erect", "error",
-    "essay", "ether", "event", "every", "exact", "exile", "extra", "fable", "facet", "faint",
-    "faith", "false", "fancy", "feast", "fence", "ferry", "fetch", "fever", "fiber", "field",
-    "fifth", "fifty", "fight", "final", "finch", "orbit",
-];
-
-/// Generates a random 3-word `-`-separated LAN passphrase (e.g. `amber-cedar-orbit`).
-#[must_use]
-pub fn generate_lan_passphrase() -> String {
-    let uuid = Uuid::new_v4();
-    let bytes = uuid.as_bytes();
-    let w1 = bytes
-        .first()
-        .and_then(|&b| LAN_WORDS.get(usize::from(b)))
-        .copied()
-        .unwrap_or("amber");
-    let w2 = bytes
-        .get(1)
-        .and_then(|&b| LAN_WORDS.get(usize::from(b)))
-        .copied()
-        .unwrap_or("cedar");
-    let w3 = bytes
-        .get(2)
-        .and_then(|&b| LAN_WORDS.get(usize::from(b)))
-        .copied()
-        .unwrap_or("orbit");
-    format!("{w1}-{w2}-{w3}")
+/// Persisted write-only Home LAN auth credentials (`lan-auth.json`, mode `0600`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanAuthCredentials {
+    pub password_hash: String,
+    pub session_secret: String,
 }
 
-/// Validates a custom or generated LAN pairing password (8..=128 cookie-safe ASCII chars).
+/// Validates a user-defined Home LAN password (8..=128 non-control characters).
 #[must_use]
 pub fn is_valid_lan_password(pw: &str) -> bool {
     let trimmed = pw.trim();
-    (8..=128).contains(&trimmed.len())
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    (8..=128).contains(&trimmed.len()) && !trimmed.bytes().any(|b| b.is_ascii_control())
 }
 
-/// Returns `true` if `s` is a legacy 64-char hex pairing token from pre-v0.30.2.
+/// Hashes a Home LAN password with Argon2id and a 16-byte OS CSPRNG salt.
+pub fn hash_lan_password(password: &str) -> Result<String, String> {
+    let salt_uuid = Uuid::new_v4();
+    let salt = SaltString::encode_b64(salt_uuid.as_bytes())
+        .map_err(|e| format!("failed to encode Argon2 salt: {e}"))?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("failed to hash LAN password: {e}"))
+}
+
+/// Verifies a candidate Home LAN password against an Argon2id PHC hash string.
 #[must_use]
-pub fn is_legacy_hex_token(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+pub fn verify_lan_password(password: &str, password_hash: &str) -> bool {
+    PasswordHash::new(password_hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
 }
 
-/// Ensures a `0600`-protected LAN pairing password exists in `state_dir/lan-token`.
-/// Automatically migrates legacy 64-char hex tokens to a 3-word passphrase.
-pub fn ensure_lan_pairing_token(state_dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
-    fs::create_dir_all(state_dir)?;
-    let path = state_dir.join("lan-token");
-    if let Ok(existing) = fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if is_valid_lan_password(trimmed) && !is_legacy_hex_token(trimmed) {
-            return Ok(trimmed.to_owned());
-        }
-    }
-    let passphrase = generate_lan_passphrase();
-    write_secret_file(&path, format!("{passphrase}\n").as_bytes())?;
-    Ok(passphrase)
+/// Signs a stateless `__Host-cockpit_lan` cookie value (`<expires_unix>.<blake3_mac>`).
+#[must_use]
+pub fn sign_lan_session_cookie(session_secret: &str, expires_unix: u64) -> String {
+    let key = blake3::hash(session_secret.as_bytes());
+    let mac = blake3::keyed_hash(key.as_bytes(), expires_unix.to_string().as_bytes()).to_hex();
+    format!("{expires_unix}.{mac}")
 }
 
-/// Updates `state_dir/lan-token` to a validated custom password or a newly rolled 3-word passphrase.
-pub fn set_lan_pairing_password(state_dir: &Path, custom: Option<&str>) -> Result<String, String> {
-    fs::create_dir_all(state_dir).map_err(|e| format!("failed to create state dir: {e}"))?;
-    let next = match custom {
-        Some(raw) => {
-            let trimmed = raw.trim();
-            if !is_valid_lan_password(trimmed) {
-                return Err(
-                    "LAN password must be 8–128 characters (letters, digits, '-', '_', '.')"
-                        .to_owned(),
-                );
-            }
-            trimmed.to_owned()
-        }
-        None => generate_lan_passphrase(),
+/// Verifies a `__Host-cockpit_lan` cookie value against `session_secret` and `now_unix`.
+#[must_use]
+pub fn verify_lan_session_cookie(session_secret: &str, cookie_val: &str, now_unix: u64) -> bool {
+    let trimmed = cookie_val.trim();
+    let Some((exp_str, _)) = trimmed.split_once('.') else {
+        return false;
     };
-    write_secret_file(&state_dir.join("lan-token"), format!("{next}\n").as_bytes())
-        .map_err(|e| format!("failed to save LAN password: {e}"))?;
-    Ok(next)
+    let Ok(expires_unix) = exp_str.parse::<u64>() else {
+        return false;
+    };
+    if expires_unix <= now_unix {
+        return false;
+    }
+    let expected = sign_lan_session_cookie(session_secret, expires_unix);
+    let a = expected.as_bytes();
+    let b = trimmed.as_bytes();
+    let max_len = a.len().max(b.len());
+    let mut diff = usize::from(a.len() != b.len());
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+/// Loads persisted Home LAN credentials from `state_dir/lan-auth.json`, if present and valid.
+#[must_use]
+pub fn load_lan_auth(state_dir: &Path) -> Option<LanAuthCredentials> {
+    let raw = fs::read_to_string(state_dir.join("lan-auth.json")).ok()?;
+    let creds: LanAuthCredentials = serde_json::from_str(&raw).ok()?;
+    if creds.password_hash.is_empty() || creds.session_secret.len() < 32 {
+        return None;
+    }
+    Some(creds)
+}
+
+/// Validates, hashes (Argon2id), and persists a user-defined LAN password to `state_dir/lan-auth.json` (`0600`),
+/// rotating `session_secret` so previously paired devices must re-authenticate.
+pub fn save_lan_password(state_dir: &Path, password: &str) -> Result<LanAuthCredentials, String> {
+    let trimmed = password.trim();
+    if !is_valid_lan_password(trimmed) {
+        return Err("LAN password must be 8–128 characters without control characters".to_owned());
+    }
+    fs::create_dir_all(state_dir).map_err(|e| format!("failed to create state dir: {e}"))?;
+    let password_hash = hash_lan_password(trimmed)?;
+    let session_secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let creds = LanAuthCredentials {
+        password_hash,
+        session_secret,
+    };
+    let json = serde_json::to_string_pretty(&creds)
+        .map_err(|e| format!("failed to serialize LAN auth: {e}"))?;
+    write_secret_file(
+        &state_dir.join("lan-auth.json"),
+        format!("{json}\n").as_bytes(),
+    )
+    .map_err(|e| format!("failed to save LAN password: {e}"))?;
+    let _ = fs::remove_file(state_dir.join("lan-token"));
+    Ok(creds)
 }
 
 /// Generates (or loads) a self-signed TLS certificate for `lan_ip` + `hostname` and builds a `TlsAcceptor`.

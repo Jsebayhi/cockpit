@@ -65,15 +65,18 @@
             <div id="lan-pop-error" style="color:var(--red);font-size:11.5px;display:none"></div>
             <div id="net-lan-details" style="display:none;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border)">
               <div style="font-size:11px;color:var(--muted);word-break:break-all">URL: <code id="net-lan-url"></code><br/>Router MAC: <code id="net-lan-mac"></code></div>
-              <div id="net-lan-pair-wrap" style="display:none;flex-direction:column;gap:4px">
-                <label style="font-size:11px;color:var(--muted);font-weight:600">LAN Password (3 words or custom)</label>
-                <div style="display:flex;gap:4px">
-                  <input id="net-lan-password" type="text" placeholder="word-word-word" style="flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:11.5px;font-family:ui-monospace,monospace" />
-                  <button type="button" id="btn-save-lan-password" class="xs-btn" data-action="save-lan-password" title="Save custom LAN password">💾</button>
-                  <button type="button" id="btn-roll-lan-password" class="xs-btn" data-action="roll-lan-password" title="Generate new 3-word password">↻</button>
-                  <button type="button" id="btn-copy-lan-password" class="xs-btn" data-action="copy-lan-password" title="Copy password">📋</button>
-                </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <span id="net-lan-pw-badge" class="ctx-badge">Password: Set</span>
+                <button type="button" id="btn-toggle-lan-pw-change" class="xs-btn" data-action="toggle-lan-pw-change">Change password</button>
               </div>
+              <div id="net-lan-change-wrap" style="display:none;gap:4px">
+                <input id="net-lan-new-password" type="password" placeholder="New LAN password (min 8 chars)" data-keydown-action="enter-save-lan-password" style="flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:11.5px" />
+                <button type="button" id="btn-save-lan-password" class="xs-btn primary" data-action="save-lan-password">Save</button>
+              </div>
+            </div>
+            <div id="net-lan-setup-wrap" style="display:none;flex-direction:column;gap:4px">
+              <label style="font-size:11px;color:var(--muted);font-weight:600">Set LAN Password (stored one-way)</label>
+              <input id="net-lan-setup-password" type="password" placeholder="At least 8 characters" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font-size:12px" />
             </div>
             <div id="lan-readonly-note" style="display:none;font-size:11px;color:var(--muted)">ℹ️ Controlled from the host (<code>127.0.0.1:7000</code>) or authenticated VPN UI.</div>
             <button id="btn-toggle-lan" class="primary" data-action="toggle-lan-from-ui">Enable LAN</button>
@@ -427,11 +430,11 @@
     <div class="modal" style="max-width:420px">
       <div class="modal-hdr"><span>🔐 Unlock Cockpit (Home LAN)</span></div>
       <div style="font-size:12.5px;color:var(--muted)">
-        Enter the LAN password from your main computer (<code>just lan-info</code>) to pair this browser via an HttpOnly Secure cookie.
+        Enter your Home LAN password to pair this browser via an HttpOnly Secure cookie.
       </div>
       <div class="field">
         <label>Home LAN Password</label>
-        <input id="lan-pair-token" type="password" placeholder="Enter LAN password (e.g. word-word-word)" data-keydown-action="enter-submit-lan-pair" />
+        <input id="lan-pair-token" type="password" placeholder="Enter your Home LAN password" data-keydown-action="enter-submit-lan-pair" />
       </div>
       <div id="lan-pair-error" style="color:var(--red);font-size:12px;display:none"></div>
       <div class="modal-ftr">

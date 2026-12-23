@@ -57,11 +57,12 @@ async fn json_req(
 async fn router_ui_assets_and_channel_auth_boundaries_work(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new("cockpit-auth")?;
+    let creds = cockpitd::lan::save_lan_password(&dir.0, "router-auth-secret")?;
     let app = make_app(
         &dir,
         AuthConfig {
             remote_allowed_user: Some("owner@example.com".to_owned()),
-            lan_token: Some("a".repeat(64)),
+            lan_auth: Some(creds),
             lan_url: Some("https://192.168.1.42:7443".to_owned()),
             gateway_mac: Some("aa:bb:cc:dd:ee:01".to_owned()),
         },
@@ -144,7 +145,9 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
         .method(Method::POST)
         .uri("/api/v1/auth/pair")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "token": "a".repeat(64) }).to_string()))?;
+        .body(Body::from(
+            json!({ "token": "router-auth-secret" }).to_string(),
+        ))?;
     let (st, hdrs, _) = send_req(&lan, pair_req).await?;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let set_cookie = hdrs
@@ -154,7 +157,7 @@ async fn router_ui_assets_and_channel_auth_boundaries_work(
     assert!(set_cookie.contains("__Host-cockpit_lan="));
 
     // Paired HomeLan client can read state & ingress (can_manage=false), but gets 403 on host-only admin routes
-    let cookie_val = format!("__Host-cockpit_lan={}", "a".repeat(64));
+    let cookie_val = set_cookie.split(';').next().unwrap_or("").to_owned();
     let req_ing = Request::builder()
         .method(Method::GET)
         .uri("/api/v1/ingress")

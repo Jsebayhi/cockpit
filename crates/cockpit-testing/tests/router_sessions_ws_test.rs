@@ -269,7 +269,7 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
     let app = make_app(
         &dir,
         AuthConfig {
-            lan_token: None,
+            lan_auth: None,
             ..AuthConfig::default()
         },
     );
@@ -294,10 +294,13 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
     let (st, _) = json_req(&lan_disabled, Method::GET, "/api/v1/state", None).await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
+    let lan_creds = cockpitd::lan::save_lan_password(&dir.0, "ws-test-password")?;
+    let lan_cookie =
+        cockpitd::lan::sign_lan_session_cookie(&lan_creds.session_secret, 4_000_000_000);
     let app_lan = make_app(
         &dir,
         AuthConfig {
-            lan_token: Some("c".repeat(64)),
+            lan_auth: Some(lan_creds),
             ..AuthConfig::default()
         },
     );
@@ -313,7 +316,7 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
     let ok_hdr_req = Request::builder()
         .method(Method::GET)
         .uri("/api/v1/state")
-        .header("X-Cockpit-Lan-Token", "c".repeat(64))
+        .header("X-Cockpit-Lan-Token", lan_cookie)
         .body(Body::empty())?;
     let (st, _, _) = send_req(&lan_router, ok_hdr_req).await?;
     assert_eq!(st, StatusCode::OK);

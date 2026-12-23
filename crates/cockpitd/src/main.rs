@@ -9,7 +9,7 @@ use cockpit_ingress::IngressMode;
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
 use cockpitd::lan::{
-    ensure_lan_pairing_token, ensure_lan_tls_acceptor, serve_lan_https, LanConfig,
+    ensure_lan_tls_acceptor, load_lan_auth, serve_lan_https, LanAuthCredentials, LanConfig,
 };
 use cockpitd::paths::ensure_cockpit_state_dir;
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
@@ -62,23 +62,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
-    let (lan_token, lan_url, lan_acceptor) = if let Some(ref cfg) = lan_cfg {
-        let lan_init = (|| -> Result<(String, String, tokio_rustls::TlsAcceptor), Box<dyn std::error::Error>> {
+    let (lan_auth, lan_url, lan_acceptor) = if let Some(ref cfg) = lan_cfg {
+        let lan_init = (|| -> Result<(LanAuthCredentials, String, tokio_rustls::TlsAcceptor), Box<dyn std::error::Error>> {
             let state_dir = ensure_cockpit_state_dir()?;
-            let token = ensure_lan_pairing_token(&state_dir)?;
+            let creds = load_lan_auth(&state_dir)
+                .ok_or("no LAN password set in lan-auth.json; set one from the host UI")?;
             let hostname = std::fs::read_to_string("/etc/hostname")
                 .ok()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "cockpit".to_owned());
             let acceptor = ensure_lan_tls_acceptor(&state_dir.join("tls"), cfg.lan_ip, &hostname)?;
-            Ok((token, cfg.url(), acceptor))
+            Ok((creds, cfg.url(), acceptor))
         })();
         match lan_init {
-            Ok((token, url, acceptor)) => (Some(token), Some(url), Some(acceptor)),
+            Ok((creds, url, acceptor)) => (Some(creds), Some(url), Some(acceptor)),
             Err(err) => {
                 tracing::error!(
-                    "Failed to initialize Home LAN TLS/token; continuing loopback-only: {err}"
+                    "Failed to initialize Home LAN TLS/auth; continuing loopback-only: {err}"
                 );
                 (None, None, None)
             }
@@ -95,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store,
             AuthConfig {
                 remote_allowed_user,
-                lan_token,
+                lan_auth,
                 lan_url,
                 gateway_mac: lan_gateway_mac,
             },

@@ -62,10 +62,11 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
     fs::write(ws_root.join("doc.txt"), "initial\n")?;
     fs::write(ws_root.join("bin.dat"), b"\x00\x01\x02\x03")?;
 
+    let lan_creds = cockpitd::lan::save_lan_password(&dir.0, "ctx-test-secret")?;
     let app = make_app(
         &dir,
         AuthConfig {
-            lan_token: Some("b".repeat(64)),
+            lan_auth: Some(lan_creds),
             ..AuthConfig::default()
         },
     );
@@ -362,7 +363,7 @@ async fn browsing_contexts_crud_and_open_local_guard_work() -> Result<(), Box<dy
         &dir,
         AuthConfig {
             remote_allowed_user: Some("owner@example.com".to_owned()),
-            lan_token: Some("b".repeat(64)),
+            lan_auth: None,
             lan_url: Some("https://192.168.1.42:7443".to_owned()),
             gateway_mac: Some("aa:bb:cc:dd:ee:02".to_owned()),
         },

@@ -14,8 +14,8 @@ use cockpitd::files::{
     rename_path, rename_path_multi, write_file_atomic, FileApiError,
 };
 use cockpitd::lan::{
-    ensure_lan_pairing_token, ensure_lan_tls_acceptor, parse_default_gateway_mac,
-    set_lan_pairing_password,
+    ensure_lan_tls_acceptor, load_lan_auth, parse_default_gateway_mac, save_lan_password,
+    sign_lan_session_cookie, verify_lan_password, verify_lan_session_cookie,
 };
 use cockpitd::plugins::{
     discover_plugins_in_dir, load_remote_allowed_user_from_dir, parse_unit_metadata,
@@ -76,7 +76,7 @@ fn tailscale_auth_rejects_unauthorized_user_header() -> Result<(), Box<dyn std::
         AtomicStateStore::new(dir.0.join("state.json")),
         AuthConfig {
             remote_allowed_user: Some("owner@example.com".to_owned()),
-            lan_token: None,
+            lan_auth: None,
             lan_url: None,
             gateway_mac: None,
         },
@@ -302,23 +302,35 @@ IP address       HW type     Flags       HW address            Mask     Device
         .ok_or("expected gateway MAC to be parsed")?;
     assert_eq!(mac.to_string(), "aa:bb:cc:dd:ee:01");
 
-    // Default pairing password is 3 words separated by '-' and stable across reloads
-    let tok1 = ensure_lan_pairing_token(&dir.0)?;
-    assert_eq!(tok1.split('-').count(), 3);
-    let tok2 = ensure_lan_pairing_token(&dir.0)?;
-    assert_eq!(tok1, tok2);
+    // Write-only Argon2id LAN password + signed session cookie
+    assert!(load_lan_auth(&dir.0).is_none());
+    let creds = save_lan_password(&dir.0, "kitchen-secret-99")?;
+    assert!(!creds.password_hash.contains("kitchen-secret-99"));
+    assert!(verify_lan_password(
+        "kitchen-secret-99",
+        &creds.password_hash
+    ));
+    assert!(!verify_lan_password("wrong-password", &creds.password_hash));
+    let loaded = load_lan_auth(&dir.0).ok_or("expected saved lan-auth.json")?;
+    assert_eq!(loaded.password_hash, creds.password_hash);
+    assert!(save_lan_password(&dir.0, "short").is_err());
 
-    // Legacy 64-char hex token auto-migrates to a 3-word passphrase
-    std::fs::write(dir.0.join("lan-token"), format!("{}\n", "a".repeat(64)))?;
-    let migrated = ensure_lan_pairing_token(&dir.0)?;
-    assert_eq!(migrated.split('-').count(), 3);
-
-    // Custom password update & validation
-    let custom = set_lan_pairing_password(&dir.0, Some("my-secret-pass"))?;
-    assert_eq!(custom, "my-secret-pass");
-    assert_eq!(ensure_lan_pairing_token(&dir.0)?, "my-secret-pass");
-    assert!(set_lan_pairing_password(&dir.0, Some("short")).is_err());
-    assert!(set_lan_pairing_password(&dir.0, Some("bad space pass")).is_err());
+    let signed = sign_lan_session_cookie(&creds.session_secret, 2_000_000_000);
+    assert!(verify_lan_session_cookie(
+        &creds.session_secret,
+        &signed,
+        1_900_000_000
+    ));
+    assert!(!verify_lan_session_cookie(
+        &creds.session_secret,
+        &signed,
+        2_000_000_001
+    ));
+    assert!(!verify_lan_session_cookie(
+        &creds.session_secret,
+        "kitchen-secret-99",
+        1_900_000_000
+    ));
 
     // Local-CA / self-signed TLS acceptor builds cleanly for private LAN IP
     let _acceptor = ensure_lan_tls_acceptor(
@@ -334,7 +346,7 @@ IP address       HW type     Flags       HW address            Mask     Device
         AtomicStateStore::new(dir.0.join("state.json")),
         AuthConfig {
             remote_allowed_user: Some("owner@example.com".to_owned()),
-            lan_token: Some(tok1.clone()),
+            lan_auth: Some(creds),
             lan_url: Some("https://192.168.1.42:7443".to_owned()),
             gateway_mac: Some("aa:bb:cc:dd:ee:01".to_owned()),
         },
@@ -352,12 +364,12 @@ IP address       HW type     Flags       HW address            Mask     Device
         .ok_or("expected 401 for spoofed Host/Tailscale header on HomeLan channel")?;
     assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 
-    // HomeLan channel with valid __Host-cockpit_lan cookie -> Ok (no Tailscale header needed)
+    // HomeLan channel with valid signed __Host-cockpit_lan cookie -> Ok; raw password as cookie -> 401
     let mut lan_with_cookie = HeaderMap::new();
     lan_with_cookie.insert("Host", HeaderValue::from_static("192.168.1.42:7443"));
     lan_with_cookie.insert(
         "Cookie",
-        HeaderValue::from_str(&format!("__Host-cockpit_lan={tok1}"))?,
+        HeaderValue::from_str(&format!("__Host-cockpit_lan={signed}"))?,
     );
     assert!(check_channel_auth(&lan_with_cookie, IngressChannel::HomeLan, &app).is_ok());
 

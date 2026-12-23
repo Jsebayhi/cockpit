@@ -79,6 +79,12 @@ fn check_same_origin_for_channel(
     Ok(())
 }
 
+fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     let max_len = a.len().max(b.len());
     let mut diff = usize::from(a.len() != b.len());
@@ -125,7 +131,7 @@ pub fn check_channel_auth(
 
     match channel {
         IngressChannel::HomeLan => {
-            let Some(expected_token) = &auth.lan_token else {
+            let Some(creds) = &auth.lan_auth else {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "LAN access is not enabled on this Cockpit instance",
@@ -137,10 +143,14 @@ pub fn check_channel_auth(
                     "LAN pairing required",
                 ));
             };
-            if !constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
+            if !crate::lan::verify_lan_session_cookie(
+                &creds.session_secret,
+                provided,
+                current_unix_secs(),
+            ) {
                 return Err(ApiError::new(
                     StatusCode::UNAUTHORIZED,
-                    "Invalid LAN pairing token",
+                    "Invalid or expired LAN session",
                 ));
             }
             Ok(())
@@ -254,13 +264,20 @@ pub async fn pair_lan_client(
         }
     }
     let auth = app.auth_snapshot();
-    let Some(expected) = &auth.lan_token else {
+    let Some(creds) = auth.lan_auth else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "LAN access is not enabled on this Cockpit instance",
         ));
     };
-    if !constant_time_eq(req.token.trim().as_bytes(), expected.as_bytes()) {
+    let candidate = req.token.trim().to_owned();
+    let hash_for_verify = creds.password_hash.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        crate::lan::verify_lan_password(&candidate, &hash_for_verify)
+    })
+    .await
+    .unwrap_or(false);
+    if !verified {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
             throttle.failed_attempts = throttle.failed_attempts.saturating_add(1);
@@ -278,9 +295,10 @@ pub async fn pair_lan_client(
         throttle.failed_attempts = 0;
         throttle.locked_until = None;
     }
+    let expires_unix = current_unix_secs().saturating_add(2_592_000);
+    let signed_cookie = crate::lan::sign_lan_session_cookie(&creds.session_secret, expires_unix);
     let cookie = format!(
-        "__Host-cockpit_lan={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000",
-        expected
+        "__Host-cockpit_lan={signed_cookie}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=2592000"
     );
     let mut resp_headers = HeaderMap::new();
     let cookie_val = axum::http::HeaderValue::from_str(&cookie)
