@@ -9,7 +9,18 @@ import { connectWs, notifySessionAttention, renderSessionBar } from "./terminal.
 
 // --- API & State ---
 export async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const ctrl = !opts.signal ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+  let res;
+  try {
+    res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      ...opts,
+      ...(ctrl ? { signal: ctrl.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (res.status === 401 && path !== "/api/v1/auth/pair") {
     document.getElementById("lan-unlock-modal").classList.add("open");
     throw new Error("LAN pairing required");
@@ -44,6 +55,19 @@ export function setStatus(cls, text) {
   const mobDot = document.getElementById("mob-status-dot");
   if (mobDot) mobDot.className = "dot " + cls;
   document.getElementById("status-text").textContent = text;
+  const banner = document.getElementById("conn-banner");
+  const bannerDot = document.getElementById("conn-banner-dot");
+  const bannerText = document.getElementById("conn-banner-text");
+  if (banner && bannerDot && bannerText) {
+    if (cls === "err" || cls === "warn") {
+      banner.classList.remove("warn", "err");
+      banner.classList.add("open", cls);
+      bannerDot.className = "dot " + cls;
+      bannerText.textContent = text;
+    } else {
+      banner.classList.remove("open", "warn", "err");
+    }
+  }
 }
 
 export function setClientSession(id, isExplicitNone = false) {
@@ -419,80 +443,92 @@ export async function refreshState() {
   }
 }
 
-(function startFileSyncEngine() {
-  let sseTreeTimer = null;
-  if (window.EventSource) {
-    try {
-      const es = new EventSource("/api/v1/events");
-      es.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "session_attention") {
-            const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
-            if (targetSess) targetSess.attention = msg.attention;
-            renderSessionBar();
-            updateMobileChrome();
-            const mobBackdrop = document.getElementById("mob-sheet-backdrop");
-            const mobTitle = document.getElementById("mob-sheet-title");
-            if (mobBackdrop && mobBackdrop.classList.contains("open") && mobTitle && mobTitle.textContent === "Sessions & Workspaces") {
-              openMobileSessionsSheet();
-            }
-            notifySessionAttention(msg);
-            return;
-          }
-          if (msg.type !== "file_changed") return;
-          if (msg.kind !== "saved" && msg.workspace_id === store.selectedWorkspaceId) {
-            if (sseTreeTimer) clearTimeout(sseTreeTimer);
-            sseTreeTimer = setTimeout(() => {
-              sseTreeTimer = null;
-              reloadTree().catch(() => {});
-            }, 200);
-          }
-          if (
-            msg.kind === "deleted"
-            && store.isEditorSplit
-            && store.pane2FileState
-            && msg.workspace_id === store.pane2FileState.wsId
-            && (msg.path === store.pane2FileState.path || store.pane2FileState.path.startsWith(msg.path + "/"))
-          ) {
-            closeEditorSplit();
-          }
-          if (
-            msg.kind === "deleted"
-            && store.openFileState
-            && msg.workspace_id === store.openFileState.wsId
-            && (msg.path === store.openFileState.path || store.openFileState.path.startsWith(msg.path + "/"))
-          ) {
-            clearEditor();
-            return;
-          }
-          if (
-            msg.kind === "saved"
-            && store.isEditorSplit
-            && store.pane2FileState
-            && msg.workspace_id === store.pane2FileState.wsId
-            && msg.path === store.pane2FileState.path
-            && msg.etag !== store.pane2FileState.etag
-            && !isSameSplitFile()
-          ) {
-            const p2Dirty = store.monacoEditor2 && !store.pane2FileState.previewMode && store.monacoEditor2.getValue() !== store.pane2FileState.originalContent;
-            if (!p2Dirty) {
-              loadFileIntoPane2(store.pane2FileState.wsId, store.pane2FileState.path, store.pane2FileState.previewMode);
-            }
-          }
-          if (
-            msg.kind === "saved"
-            && store.openFileState
-            && msg.workspace_id === store.openFileState.wsId
-            && msg.path === store.openFileState.path
-            && msg.etag !== store.openFileState.etag
-          ) {
-            checkOpenFileSync(false);
-          }
-        } catch (_) {}
-      };
-    } catch (_) {}
+let activeEventSource = null;
+let sseTreeTimer = null;
+
+function handleSseMessage(ev) {
+  try {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "session_attention") {
+      const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
+      if (targetSess) targetSess.attention = msg.attention;
+      renderSessionBar();
+      updateMobileChrome();
+      const mobBackdrop = document.getElementById("mob-sheet-backdrop");
+      const mobTitle = document.getElementById("mob-sheet-title");
+      if (mobBackdrop && mobBackdrop.classList.contains("open") && mobTitle && mobTitle.textContent === "Sessions & Workspaces") {
+        openMobileSessionsSheet();
+      }
+      notifySessionAttention(msg);
+      return;
+    }
+    if (msg.type !== "file_changed") return;
+    if (msg.kind !== "saved" && msg.workspace_id === store.selectedWorkspaceId) {
+      if (sseTreeTimer) clearTimeout(sseTreeTimer);
+      sseTreeTimer = setTimeout(() => {
+        sseTreeTimer = null;
+        reloadTree().catch(() => {});
+      }, 200);
+    }
+    if (
+      msg.kind === "deleted"
+      && store.isEditorSplit
+      && store.pane2FileState
+      && msg.workspace_id === store.pane2FileState.wsId
+      && (msg.path === store.pane2FileState.path || store.pane2FileState.path.startsWith(msg.path + "/"))
+    ) {
+      closeEditorSplit();
+    }
+    if (
+      msg.kind === "deleted"
+      && store.openFileState
+      && msg.workspace_id === store.openFileState.wsId
+      && (msg.path === store.openFileState.path || store.openFileState.path.startsWith(msg.path + "/"))
+    ) {
+      clearEditor();
+      return;
+    }
+    if (
+      msg.kind === "saved"
+      && store.isEditorSplit
+      && store.pane2FileState
+      && msg.workspace_id === store.pane2FileState.wsId
+      && msg.path === store.pane2FileState.path
+      && msg.etag !== store.pane2FileState.etag
+      && !isSameSplitFile()
+    ) {
+      const p2Dirty = store.monacoEditor2 && !store.pane2FileState.previewMode && store.monacoEditor2.getValue() !== store.pane2FileState.originalContent;
+      if (!p2Dirty) {
+        loadFileIntoPane2(store.pane2FileState.wsId, store.pane2FileState.path, store.pane2FileState.previewMode);
+      }
+    }
+    if (
+      msg.kind === "saved"
+      && store.openFileState
+      && msg.workspace_id === store.openFileState.wsId
+      && msg.path === store.openFileState.path
+      && msg.etag !== store.openFileState.etag
+    ) {
+      checkOpenFileSync(false);
+    }
+  } catch (_) {}
+}
+
+export function reconnectEventStream(force = true) {
+  if (!window.EventSource) return;
+  if (!force && activeEventSource && activeEventSource.readyState === EventSource.OPEN) return;
+  if (activeEventSource) {
+    try { activeEventSource.close(); } catch (_) {}
+    activeEventSource = null;
   }
+  try {
+    activeEventSource = new EventSource("/api/v1/events");
+    activeEventSource.onmessage = handleSseMessage;
+  } catch (_) {}
+}
+
+(function startFileSyncEngine() {
+  reconnectEventStream();
   async function checkPane2MediaSync() {
     if (!store.isEditorSplit || !store.pane2FileState || !store.pane2FileState.mediaKind || store.pane2FileState.isSvg || isSameSplitFile()) return;
     const p2Ws = store.pane2FileState.wsId;

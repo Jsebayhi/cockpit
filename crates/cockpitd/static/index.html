@@ -106,6 +106,12 @@
       <button type="button" id="mob-overflow-btn" class="mob-icon-btn" data-action="open-mobile-overflow-sheet" title="More actions">⋯</button>
     </div>
 
+    <div id="conn-banner" class="conn-banner" role="status" aria-live="polite">
+      <span id="conn-banner-dot" class="dot warn"></span>
+      <span id="conn-banner-text">Reconnecting to Cockpit…</span>
+      <button type="button" id="btn-conn-retry" class="xs-btn" data-action="retry-connection">↻ Retry</button>
+    </div>
+
     <main>
       <!-- Left: Sidebar with Files | Workspaces Switcher -->
       <section id="pane-files" class="pane sidebar">

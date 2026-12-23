@@ -101,6 +101,7 @@ import {
   toggleIdleNotifications,
   toggleMobileRawKeys,
   updateNotifyToggleUi,
+  verifyOrReconnectOnResume,
 } from "./terminal.js";
 
 // --- Panel Toggles & Desktop Resizers ---
@@ -386,6 +387,7 @@ const CLICK_ACTIONS = {
   "queue-workspace-root": () => queueWorkspaceRoot(),
   "refresh-mobile-scrollback-reader": () => refreshMobileScrollbackReader(),
   "reload-tree": () => reloadTree(),
+  "retry-connection": () => verifyOrReconnectOnResume(true),
   "remove-active-workspace": () => removeActiveWorkspace(),
   "remove-env-row": (el) => el.parentElement && el.parentElement.remove(),
   "reset-all-shortcuts": () => resetAllShortcuts(),
@@ -527,11 +529,23 @@ if ("serviceWorker" in navigator) {
     if (!data || data.type !== "focus_session" || !data.sessionId) return;
     setClientSession(data.sessionId);
     const targetSess = (store.appState.sessions || []).find((s) => s.id === data.sessionId);
-    if (targetSess) saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
+    if (targetSess) {
+      saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
+      updateMobileChrome();
+    }
     setMobilePane("terminal");
-    refreshState().catch(() => {});
+    verifyOrReconnectOnResume(true);
   });
 }
 (async () => {
+  const params = new URLSearchParams(window.location.search);
+  const urlSessionId = params.get("session");
+  if (urlSessionId) {
+    setClientSession(urlSessionId);
+    params.delete("session");
+    const qs = params.toString();
+    const cleanUrl = window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash;
+    window.history.replaceState({}, "", cleanUrl);
+  }
   await refreshState();
 })();

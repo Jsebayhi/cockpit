@@ -102,6 +102,8 @@ export const store = {
   wsConnectTimer: null,
   wsPingTimer: null,
   resumeInFlight: false,
+  resumeRetryTimer: null,
+  resumeRetryDelay: 2000,
   lastIngressStatus: null,
   discoveredPlugins: [],
   openPluginPopoverId: null,

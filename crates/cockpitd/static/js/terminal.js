@@ -1,5 +1,5 @@
 import { getSavedMobileFontSize, isMobileViewport, store } from "./state.js";
-import { api, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
+import { api, getActiveSession, getActiveWorkspace, reconnectEventStream, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
@@ -824,19 +824,35 @@ export async function waitForDaemonReachable(maxAttempts = 4) {
 
 export async function verifyOrReconnectOnResume(forceImmediately = false) {
   if (store.resumeInFlight) return;
+  if (store.resumeRetryTimer) { clearTimeout(store.resumeRetryTimer); store.resumeRetryTimer = null; }
   store.resumeInFlight = true;
   try {
-    const reachable = await waitForDaemonReachable(4);
+    const hadRetryPending = store.resumeRetryDelay > 2000;
+    const hasActiveSess = Boolean(getActiveSession());
+    if (forceImmediately || (hasActiveSess && (!store.ws || store.ws.readyState !== WebSocket.OPEN))) {
+      setStatus("warn", "Reconnecting to Cockpit…");
+    }
+    const reachable = await waitForDaemonReachable(3);
     if (!reachable) {
-      setStatus("err", "Offline — retrying...");
+      setStatus("err", "VPN / host unreachable — retrying automatically…");
+      store.resumeRetryTimer = setTimeout(() => {
+        store.resumeRetryTimer = null;
+        if (document.visibilityState === "visible") verifyOrReconnectOnResume(true);
+      }, store.resumeRetryDelay);
+      store.resumeRetryDelay = Math.min(Math.round(store.resumeRetryDelay * 1.5), 5000);
       return;
     }
+    store.resumeRetryDelay = 2000;
+    reconnectEventStream(forceImmediately || hadRetryPending);
     await refreshState().catch(() => {});
     const active = getActiveSession();
-    if (!active) return;
+    if (!active) {
+      setStatus("ok", "Ready");
+      return;
+    }
 
     if (forceImmediately || !store.ws || store.ws.readyState !== WebSocket.OPEN || store.ws._sessionId !== active.id) {
-      setStatus("err", "Reconnecting...");
+      setStatus("warn", "Reconnecting terminal…");
       connectWs(active.id, true);
       return;
     }

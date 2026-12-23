@@ -208,3 +208,24 @@
     .ws-sess-row:hover { background: #21262d; color: var(--text); }
     .ws-sess-row.active { background: #1f6feb26; color: var(--text); }
 
+    /* Live Connection / VPN Reconnect Banner */
+    .conn-banner {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      font-size: 12px;
+      flex-shrink: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .conn-banner.open { display: flex; }
+    .conn-banner.warn { background: #d2992222; color: #e3b341; }
+    .conn-banner.err { background: #f8514922; color: #ff7b72; }
+    #conn-banner-text {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+

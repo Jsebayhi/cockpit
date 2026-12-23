@@ -127,3 +127,65 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     expect(pg.locator("#mob-reader-pre")).to_contain_text("MOB_COMPOSER_OK", timeout=5000)
     pg.locator("#mob-reader-overlay button", has_text="Live").click()
     expect(pg.locator("#mob-reader-overlay")).not_to_be_visible()
+
+
+def test_mobile_reconnect_banner_and_notification_session_query(
+    ensure_demo_workspace: str, live_daemon: str, make_context
+) -> None:
+    """Verify #conn-banner visibility on mobile and ?session=<id> notification deep-linking."""
+    _, pg = make_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+
+    # 1. Reconnect banner shows on warn/err and hides on ok
+    pg.evaluate(
+        """async () => {
+            const { setStatus } = await import('/static/js/api.js');
+            setStatus('err', 'VPN / host unreachable — retrying automatically…');
+        }"""
+    )
+    expect(pg.locator("#conn-banner")).to_be_visible()
+    expect(pg.locator("#conn-banner-text")).to_have_text("VPN / host unreachable — retrying automatically…")
+    expect(pg.locator("#btn-conn-retry")).to_be_visible()
+
+    pg.evaluate(
+        """async () => {
+            const { setStatus } = await import('/static/js/api.js');
+            setStatus('ok', 'Connected');
+        }"""
+    )
+    expect(pg.locator("#conn-banner")).not_to_be_visible()
+
+    # 2. ?session=<id> selects the notification's target session on boot and strips query param
+    sess_b_id = pg.evaluate(
+        """async (wsId) => {
+            const st = await (await fetch('/api/v1/state')).json();
+            const nav = (st.navigation_contexts || []).find(n => n.workspace_id === wsId);
+            for (const name of ['notif-a', 'notif-b']) {
+                const resp = await fetch('/api/v1/sessions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        workspace_id: wsId,
+                        navigation_context_id: nav.id,
+                        name,
+                        command: 'bash',
+                        args: ['--norc']
+                    })
+                });
+                const created = await resp.json();
+                if (name === 'notif-b') return created.session_id || created.id;
+            }
+            return null;
+        }""",
+        ensure_demo_workspace,
+    )
+    assert sess_b_id
+
+    _, pg2 = make_context(
+        viewport={"width": 390, "height": 844},
+        has_touch=True,
+        is_mobile=True,
+        goto=False,
+    )
+    pg2.goto(f"{live_daemon}/?session={sess_b_id}", wait_until="networkidle")
+    expect(pg2.locator("#mob-ctx-label")).to_have_text("notif-b", timeout=5000)
+    assert "session=" not in pg2.url

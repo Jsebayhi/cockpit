@@ -10,10 +10,11 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const sessionId = event.notification.data && event.notification.data.sessionId;
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+    (async () => {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       for (const client of clients) {
         if ("focus" in client) {
-          client.focus();
+          await client.focus();
           if (sessionId) {
             client.postMessage({ type: "focus_session", sessionId });
           }
@@ -21,8 +22,9 @@ self.addEventListener("notificationclick", (event) => {
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow("/");
+        const targetUrl = sessionId ? `/?session=${encodeURIComponent(sessionId)}` : "/";
+        return self.clients.openWindow(targetUrl);
       }
-    })
+    })()
   );
 });
