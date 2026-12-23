@@ -33,6 +33,7 @@ ExecStart=${BIN_PATH} --port ${PORT}
 Restart=on-failure
 RestartSec=1
 KillMode=process
+TimeoutStopSec=5
 Environment=RUST_LOG=info
 Environment=TERM=xterm-256color
 Environment=PATH=${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}

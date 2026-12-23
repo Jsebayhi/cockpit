@@ -141,10 +141,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("cockpitd listening on http://{addr}");
 
+    let (sig_tx, mut sig_rx) = watch::channel(false);
     let shutdown_state = Arc::clone(&app_state);
-    axum::serve(listener, loopback_router)
-        .with_graceful_shutdown(async move {
+    let serve_fut = std::future::IntoFuture::into_future(
+        axum::serve(listener, loopback_router).with_graceful_shutdown(async move {
             shutdown_signal().await;
+            let _ = sig_tx.send(true);
             let _ = shutdown_tx.send(true);
             if let Ok(mut guard) = shutdown_state.lan_shutdown_tx.lock() {
                 if let Some(tx) = guard.take() {
@@ -155,18 +157,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::spawn(async move {
                 browser_for_shutdown.stop_all().await;
             });
-        })
-        .await?;
+        }),
+    );
+    tokio::pin!(serve_fut);
 
-    if let Some(handle) = lan_handle {
-        let _ = handle.await;
+    tokio::select! {
+        res = &mut serve_fut => {
+            res?;
+        }
+        _ = sig_rx.changed() => {
+            // Bound HTTP/SSE/WS connection draining so hot-redeploys finish in ~1-2s instead of 90s.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut serve_fut).await;
+        }
     }
-    #[cfg(unix)]
-    {
-        let _ = remote_unix_handle.await;
-    }
-    let _ = monitor_handle.await;
-    app_state.browser.stop_all().await;
+
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        if let Some(handle) = lan_handle {
+            let _ = handle.await;
+        }
+        #[cfg(unix)]
+        {
+            let _ = remote_unix_handle.await;
+        }
+        let _ = monitor_handle.await;
+        app_state.browser.stop_all().await;
+    })
+    .await;
 
     tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");
     Ok(())

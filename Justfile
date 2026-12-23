@@ -106,6 +106,12 @@ dev-clean: dev-down
 deploy:
     ./scripts/deploy.sh
 
+# Full shutdown: stop cockpitd (and headless Chrome) plus all cockpit-* tmux sessions
+stop-all:
+    systemctl --user stop cockpitd.service || true
+    for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^cockpit-' || true); do tmux kill-session -t "$s" 2>/dev/null || true; done
+    @if [ -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" ]; then tmux -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" kill-server 2>/dev/null || true; fi
+
 # Cut a versioned release (default: minor bump), tag, push to origin, and hot-redeploy
 ship bump="minor":
     ./scripts/ship.sh {{bump}}
