@@ -16,6 +16,10 @@ const MONITOR_POLL_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TrackedSession {
     pub last_activity: Option<u64>,
+    pub last_session_activity: Option<u64>,
+    pub last_window_activity: Option<u64>,
+    pub last_pane_hash: Option<[u8; 32]>,
+    pub pane_changed: bool,
     pub seen_working: bool,
     pub cue_active: bool,
 }
@@ -71,8 +75,10 @@ pub fn classify_attention(
 
     if cue_now {
         entry.seen_working = false;
+        entry.pane_changed = false;
         if let Some(act) = info.session_activity {
             entry.last_activity = Some(act);
+            entry.last_session_activity = Some(act);
         }
         if !entry.cue_active {
             entry.cue_active = true;
@@ -82,17 +88,32 @@ pub fn classify_attention(
     }
     entry.cue_active = false;
 
+    let working_by_title = !plain_shell && crate::adapters::matches_working_title(title, adapter);
+    if working_by_title || entry.pane_changed {
+        entry.pane_changed = false;
+        entry.last_activity = Some(now_secs);
+        if let Some(act) = info.session_activity {
+            entry.last_session_activity = Some(act);
+        }
+        entry.seen_working = true;
+        return (current_attention != AttentionState::Working).then_some(AttentionState::Working);
+    }
+
     if let Some(act) = info.session_activity {
-        match entry.last_activity {
+        match entry.last_session_activity {
             None => {
                 // Initial observation on attach/startup: preserve Working so it can still transition to Idle.
-                entry.last_activity = Some(act);
+                entry.last_session_activity = Some(act);
+                if entry.last_activity.is_none() {
+                    entry.last_activity = Some(act);
+                }
                 if current_attention == AttentionState::Working {
                     entry.seen_working = true;
                 }
                 return None;
             }
             Some(prev) if act != prev => {
+                entry.last_session_activity = Some(act);
                 entry.last_activity = Some(act);
                 entry.seen_working = true;
                 return Some(AttentionState::Working);
@@ -214,6 +235,28 @@ pub async fn poll_sessions_once(
         };
         let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
         let entry = tracker.entry_for(snap.id);
+        let title = info.pane_title.as_deref().unwrap_or("");
+        let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
+        let skip_pane_probe = plain_shell
+            || info.window_bell_flag
+            || crate::adapters::matches_needs_input_title(title, adapter)
+            || crate::adapters::matches_working_title(title, adapter);
+        if !skip_pane_probe
+            && info.window_activity.is_some()
+            && info.window_activity != entry.last_window_activity
+        {
+            entry.last_window_activity = info.window_activity;
+            if let Ok(text) = app
+                .with_runtime_async(move |rt| rt.capture_pane(snap.id, 0))
+                .await
+            {
+                let hash = *blake3::hash(text.as_bytes()).as_bytes();
+                if entry.last_pane_hash.is_some_and(|prev| prev != hash) {
+                    entry.pane_changed = true;
+                }
+                entry.last_pane_hash = Some(hash);
+            }
+        }
         let next_state = classify_attention(
             info,
             entry,
@@ -448,6 +491,7 @@ mod tests {
             resume_argv: Vec::new(),
             detect_fd_glob: None,
             needs_input_title_cues: vec!["ASK_HUMAN".to_owned()],
+            working_title_cues: Vec::new(),
             ready_title_cues: vec!["ALL_DONE".to_owned()],
         };
         let mut c_entry = TrackedSession::default();
@@ -492,6 +536,57 @@ mod tests {
                 10,
                 Some(&custom)
             ),
+            Some(AttentionState::Idle)
+        );
+    }
+
+    #[test]
+    fn classify_attention_keeps_working_on_working_title_cue_even_past_silence_threshold() {
+        let adapters = crate::adapters::builtin_adapters();
+        let gemini = crate::adapters::resolve_adapter(&["gemini".to_owned()], &adapters);
+        let mut entry = TrackedSession::default();
+        let info = LiveSessionInfo {
+            tmux_name: "cockpit-gem".to_owned(),
+            pane_current_command: Some("node".to_owned()),
+            pane_title: Some("✦  Working… (c4-brain)".to_owned()),
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 500, 30, gemini),
+            Some(AttentionState::Working)
+        );
+        // Subsequent ticks while still working return None and never drop to Idle.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Working, 600, 30, gemini),
+            None
+        );
+    }
+
+    #[test]
+    fn classify_attention_keeps_working_when_pane_changed_and_idles_when_static() {
+        let mut entry = TrackedSession {
+            pane_changed: true,
+            ..TrackedSession::default()
+        };
+        let info = LiveSessionInfo {
+            tmux_name: "cockpit-agy".to_owned(),
+            pane_current_command: Some("agy".to_owned()),
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        // Pane output changed -> promote back to Working even though session_activity is old.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 500, 30, None),
+            Some(AttentionState::Working)
+        );
+        // Still working until 30s after the last pane change (now=500 -> 530).
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Working, 520, 30, None),
+            None
+        );
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Working, 530, 30, None),
             Some(AttentionState::Idle)
         );
     }

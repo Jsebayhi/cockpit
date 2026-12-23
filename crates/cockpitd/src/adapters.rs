@@ -26,6 +26,8 @@ pub struct AgentAdapter {
     #[serde(default)]
     pub needs_input_title_cues: Vec<String>,
     #[serde(default)]
+    pub working_title_cues: Vec<String>,
+    #[serde(default)]
     pub ready_title_cues: Vec<String>,
 }
 
@@ -44,6 +46,7 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
             ],
             detect_fd_glob: Some("*/presence/{session_id}.lock".to_owned()),
             needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
+            working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
         },
         AgentAdapter {
@@ -57,6 +60,7 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
             ],
             detect_fd_glob: None,
             needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
+            working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
             ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
         },
     ]
@@ -144,6 +148,19 @@ pub fn matches_ready_title(title: &str, adapter: Option<&AgentAdapter>) -> bool 
             .iter()
             .any(|cue| !cue.is_empty() && title.contains(cue)),
         None => title.contains('◇') || title.starts_with("Ready ("),
+    }
+}
+
+/// Returns `true` when `title` matches any configured `Working` cue for `adapter`
+/// (falling back to generic cues when no adapter is matched).
+#[must_use]
+pub fn matches_working_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
+    match adapter {
+        Some(ad) => ad
+            .working_title_cues
+            .iter()
+            .any(|cue| !cue.is_empty() && title.contains(cue)),
+        None => title.contains('✦') || title.contains("Working…"),
     }
 }
 

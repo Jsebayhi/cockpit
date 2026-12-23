@@ -35,6 +35,7 @@ pub struct LiveSessionInfo {
     pub pane_current_command: Option<String>,
     pub pane_title: Option<String>,
     pub session_activity: Option<u64>,
+    pub window_activity: Option<u64>,
     pub window_bell_flag: bool,
 }
 

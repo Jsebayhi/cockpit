@@ -383,7 +383,7 @@ impl SessionRuntime for TmuxSessionRuntime {
                 "list-panes",
                 "-a",
                 "-F",
-                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{pane_current_command}|#{pane_current_path}|#{pane_title}",
+                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{pane_current_command}|#{pane_current_path}|#{pane_title}|#{window_activity}",
             ])
             .output()
             .map_err(|err| {
@@ -407,7 +407,7 @@ impl SessionRuntime for TmuxSessionRuntime {
             if trimmed.trim().is_empty() {
                 continue;
             }
-            let mut parts = trimmed.splitn(9, '|');
+            let mut parts = trimmed.splitn(10, '|');
             let Some(name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
@@ -434,12 +434,17 @@ impl SessionRuntime for TmuxSessionRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let window_activity = parts.next().and_then(|raw| raw.trim().parse::<u64>().ok());
 
             match by_session.get_mut(name) {
                 Some((had_active, existing)) => {
                     existing.window_bell_flag |= window_bell_flag;
                     existing.session_activity = match (existing.session_activity, session_activity)
                     {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    existing.window_activity = match (existing.window_activity, window_activity) {
                         (Some(a), Some(b)) => Some(a.max(b)),
                         (a, b) => a.or(b),
                     };
@@ -465,6 +470,7 @@ impl SessionRuntime for TmuxSessionRuntime {
                                 pane_current_command,
                                 pane_title,
                                 session_activity,
+                                window_activity,
                                 window_bell_flag,
                             },
                         ),
