@@ -85,6 +85,8 @@ pub struct AppState {
     pub restore_warnings: Mutex<HashMap<SessionId, String>>,
     /// Global brute-force lockout state for LAN password pairing.
     pub lan_pair_throttle: Mutex<LanPairThrottle>,
+    /// Caps concurrent Argon2id verifications on `/api/v1/auth/pair` to prevent CPU/RAM DoS.
+    pub lan_pair_semaphore: Arc<tokio::sync::Semaphore>,
     /// Loopback port.
     pub loopback_port: u16,
     /// Seconds of inactivity after `Working` before a session transitions to `Idle`.
@@ -119,6 +121,7 @@ impl AppState {
             browser: Arc::new(BrowserManager::new()),
             restore_warnings: Mutex::new(HashMap::new()),
             lan_pair_throttle: Mutex::new(LanPairThrottle::default()),
+            lan_pair_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             loopback_port: 7000,
             idle_threshold_secs: read_idle_threshold_secs(),
         }

@@ -263,6 +263,12 @@ pub async fn pair_lan_client(
             throttle.failed_attempts = 0;
         }
     }
+    let Ok(_permit) = app.lan_pair_semaphore.try_acquire() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent LAN login attempts; try again shortly",
+        ));
+    };
     let auth = app.auth_snapshot();
     let Some(creds) = auth.lan_auth else {
         return Err(ApiError::new(
@@ -271,12 +277,16 @@ pub async fn pair_lan_client(
         ));
     };
     let candidate = req.token.trim().to_owned();
-    let hash_for_verify = creds.password_hash.clone();
-    let verified = tokio::task::spawn_blocking(move || {
-        crate::lan::verify_lan_password(&candidate, &hash_for_verify)
-    })
-    .await
-    .unwrap_or(false);
+    let verified = if crate::lan::is_valid_lan_password(&candidate) {
+        let hash_for_verify = creds.password_hash.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::lan::verify_lan_password(&candidate, &hash_for_verify)
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
     if !verified {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
