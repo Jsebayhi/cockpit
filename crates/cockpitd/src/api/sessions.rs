@@ -539,6 +539,8 @@ pub async fn get_session_scrollback(
 pub struct WsQuery {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
+    #[serde(default)]
+    pub claim: bool,
 }
 
 #[derive(Deserialize)]
@@ -550,6 +552,10 @@ enum WsControlFrame {
         #[serde(default)]
         claim: bool,
     },
+    Scroll {
+        lines: i32,
+    },
+    ExitScroll,
     Ping,
 }
 
@@ -563,7 +569,8 @@ pub async fn session_ws(
     let cols = query.cols.unwrap_or(120).clamp(20, 400);
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
     let geometry = ViewportGeometry::new(cols, rows)?;
-    Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id, geometry)))
+    let claim = query.claim;
+    Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id, geometry, claim)))
 }
 
 fn maybe_mark_ws_working(
@@ -598,19 +605,46 @@ fn maybe_mark_ws_working(
     });
 }
 
+fn spawn_pty_reader(
+    pty: &mut cockpit_session::AttachedPty,
+) -> Option<(
+    tokio::sync::mpsc::Receiver<Vec<u8>>,
+    tokio::task::JoinHandle<()>,
+)> {
+    let mut reader = pty.take_reader()?;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(128);
+    let reader_task = tokio::task::spawn_blocking(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            match std::io::Read::read(&mut reader, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Some(slice) = buf.get(..n) {
+                        if tx.blocking_send(slice.to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Some((rx, reader_task))
+}
+
 async fn handle_session_ws(
     socket: WebSocket,
     app: Arc<AppState>,
     session_id: SessionId,
     initial_geometry: ViewportGeometry,
+    claim: bool,
 ) {
     let client_id = ClientId::new();
-    // Respect an existing ViewportLease holder BEFORE attaching so passive viewers don't shrink tmux.
-    let (attach_geometry, claimed_unowned) = if let Ok(mut leases) = app.leases.lock() {
+    // Respect an existing ViewportLease holder BEFORE attaching unless ?claim=1 is requested.
+    let (attach_geometry, should_resize_tmux) = if let Ok(mut leases) = app.leases.lock() {
         let lease = leases
             .entry(session_id)
             .or_insert_with(|| ViewportLease::new(initial_geometry));
-        if lease.holder().is_none() {
+        if claim || lease.holder().is_none() {
             lease.claim(client_id);
             let _ = lease.authorize_resize(client_id, initial_geometry);
             (initial_geometry, true)
@@ -620,11 +654,15 @@ async fn handle_session_ws(
     } else {
         (initial_geometry, false)
     };
-    if claimed_unowned {
-        let _ = app
-            .with_runtime_async(move |rt| rt.resize_session(session_id, attach_geometry))
-            .await;
-    }
+    let resized_tmux = if should_resize_tmux {
+        matches!(
+            app.with_runtime_async(move |rt| rt.resize_session(session_id, attach_geometry))
+                .await,
+            Ok(true)
+        )
+    } else {
+        false
+    };
 
     let attached = match app
         .with_runtime_async(move |rt| rt.attach_pty(session_id, attach_geometry))
@@ -661,28 +699,17 @@ async fn handle_session_ws(
         }
     };
 
-    let Some(mut reader) = pty.take_reader() else {
+    let Some((mut rx, reader_task)) = spawn_pty_reader(&mut pty) else {
         return;
     };
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(128);
-    let reader_task = tokio::task::spawn_blocking(move || {
-        let mut buf = [0_u8; 4096];
-        loop {
-            match std::io::Read::read(&mut reader, &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if let Some(slice) = buf.get(..n) {
-                        if tx.blocking_send(slice.to_vec()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    });
-
-    let mut pty = pty;
+    let mut coalescer = crate::api::vt_coalescer::VtBurstCoalescer::new(
+        attach_geometry.cols(),
+        attach_geometry.rows(),
+    );
+    if resized_tmux {
+        coalescer.arm_post_resize();
+    }
     let mut last_pty_geom = attach_geometry;
 
     let mut pty_eof = false;
@@ -690,6 +717,8 @@ async fn handle_session_ws(
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // consume immediate first tick
+    let mut coalesce_tick = tokio::time::interval(std::time::Duration::from_millis(33));
+    coalesce_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -698,21 +727,29 @@ async fn handle_session_ws(
                     break;
                 }
             }
+            _ = coalesce_tick.tick(), if coalescer.is_coalescing() => {
+                if let Some(frame) = coalescer.tick(std::time::Instant::now()) {
+                    if sender.send(Message::Binary(frame.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             chunk = rx.recv() => {
                 let Some(mut bytes) = chunk else {
                     pty_eof = true;
                     break;
                 };
-                // Coalesce immediately-ready PTY chunks (up to 128 KiB) so full tmux scroll redraws
-                // arrive in fewer WebSocket frames with minimal paint/network jitter.
+                // Coalesce immediately-ready PTY chunks (up to 128 KiB) before feeding VtBurstCoalescer.
                 while bytes.len() < 128 * 1024 {
                     match rx.try_recv() {
                         Ok(more) => bytes.extend_from_slice(&more),
                         Err(_) => break,
                     }
                 }
-                if sender.send(Message::Binary(bytes.into())).await.is_err() {
-                    break;
+                if let Some(out) = coalescer.ingest(&bytes, std::time::Instant::now()) {
+                    if sender.send(Message::Binary(out.into())).await.is_err() {
+                        break;
+                    }
                 }
             }
             incoming = receiver.next() => {
@@ -753,6 +790,7 @@ async fn handle_session_ws(
                                         if allowed && geom != last_pty_geom {
                                             let _ = pty.resize(geom);
                                             last_pty_geom = geom;
+                                            coalescer.resize(geom.cols(), geom.rows());
                                         }
                                         if window_changed {
                                             let _ = app
@@ -762,6 +800,22 @@ async fn handle_session_ws(
                                                 .await;
                                         }
                                     }
+                                    continue;
+                                }
+                                Ok(WsControlFrame::Scroll { lines }) => {
+                                    let _ = app
+                                        .with_runtime_async(move |rt| {
+                                            rt.scroll_history(session_id, lines)
+                                        })
+                                        .await;
+                                    continue;
+                                }
+                                Ok(WsControlFrame::ExitScroll) => {
+                                    let _ = app
+                                        .with_runtime_async(move |rt| {
+                                            rt.exit_copy_mode(session_id)
+                                        })
+                                        .await;
                                     continue;
                                 }
                                 Err(_) => {}

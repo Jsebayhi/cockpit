@@ -7,7 +7,7 @@ import { focusTabInCurrentContext } from "./media-viewer.js";
 import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile } from "./split-markdown.js";
-import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml } from "./terminal.js";
+import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, syncMobileKeyboardCursorOffset } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -20,15 +20,36 @@ if (window.visualViewport) {
         document.documentElement.classList.remove("kb-open");
         document.documentElement.style.removeProperty("--vvh");
         document.documentElement.style.removeProperty("--vv-top");
+        document.documentElement.style.removeProperty("--xterm-kb-lock-h");
+        document.documentElement.style.removeProperty("--xterm-kb-offset");
         return;
       }
       const vv = window.visualViewport;
       const kbOpen = (window.innerHeight - vv.height) > 120;
+      const wasKbOpen = document.documentElement.classList.contains("kb-open");
+      if (!wasKbOpen && kbOpen) {
+        const wrap = document.getElementById("xterm-wrap");
+        if (wrap && wrap.clientHeight > 0) {
+          document.documentElement.style.setProperty("--xterm-kb-lock-h", `${wrap.clientHeight}px`);
+        }
+      } else if (wasKbOpen && !kbOpen) {
+        document.documentElement.style.removeProperty("--xterm-kb-lock-h");
+        document.documentElement.style.removeProperty("--xterm-kb-offset");
+      }
       document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
       document.documentElement.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
       document.documentElement.classList.toggle("kb-open", kbOpen);
       if (store.currentMobilePane === "terminal") {
-        setTimeout(() => { fitAndResize(false); if (kbOpen) store.term.scrollToBottom(); }, 40);
+        if (kbOpen) {
+          setTimeout(() => {
+            syncMobileKeyboardCursorOffset();
+            store.term.scrollToBottom();
+          }, 40);
+        } else if (wasKbOpen) {
+          setTimeout(() => fitAndResize(false), 60);
+        } else {
+          setTimeout(() => fitAndResize(false), 40);
+        }
       }
     });
   };

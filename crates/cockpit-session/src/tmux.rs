@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use cockpit_core::{SessionId, ViewportGeometry};
 
@@ -20,6 +22,7 @@ const MIN_TMUX_MINOR: u32 = 2;
 #[derive(Debug, Clone)]
 pub struct TmuxSessionRuntime {
     socket_path: PathBuf,
+    options_applied: Arc<AtomicBool>,
 }
 
 impl TmuxSessionRuntime {
@@ -34,7 +37,10 @@ impl TmuxSessionRuntime {
                 ))
             })?;
         }
-        Ok(Self { socket_path })
+        Ok(Self {
+            socket_path,
+            options_applied: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     /// Resolves `$XDG_RUNTIME_DIR/cockpit/tmux.sock` per pure XDG compliance.
@@ -52,6 +58,7 @@ impl TmuxSessionRuntime {
 
     /// Terminates the isolated private `tmux` server (intended for hermetic test cleanup).
     pub fn kill_server(&self) -> Result<(), SessionRuntimeError> {
+        self.options_applied.store(false, Ordering::Relaxed);
         let output = self.base_cmd().arg("kill-server").output().map_err(|err| {
             SessionRuntimeError::Backend(format!("failed to execute tmux kill-server: {err}"))
         })?;
@@ -81,6 +88,9 @@ impl TmuxSessionRuntime {
     }
 
     fn apply_server_options(&self) -> Result<(), SessionRuntimeError> {
+        if self.options_applied.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let options: &[(&str, &str)] = &[
             ("prefix", "None"),
             ("status", "off"),
@@ -129,6 +139,7 @@ impl TmuxSessionRuntime {
                 ])
                 .output();
         }
+        self.options_applied.store(true, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -175,6 +186,10 @@ impl SessionRuntime for TmuxSessionRuntime {
         }
 
         self.apply_server_options()?;
+        let _ = self
+            .base_cmd()
+            .args(["set-option", "-w", "-t", &target, "window-size", "manual"])
+            .output();
         let mouse_val = if config.mouse_mode { "on" } else { "off" };
         let mouse_out = self
             .base_cmd()
@@ -196,7 +211,7 @@ impl SessionRuntime for TmuxSessionRuntime {
         &mut self,
         session_id: SessionId,
         geometry: ViewportGeometry,
-    ) -> Result<(), SessionRuntimeError> {
+    ) -> Result<bool, SessionRuntimeError> {
         let target = session_id.tmux_name();
         let cols = geometry.cols().to_string();
         let rows = geometry.rows().to_string();
@@ -223,7 +238,7 @@ impl SessionRuntime for TmuxSessionRuntime {
             if current.status.success()
                 && String::from_utf8_lossy(&current.stdout).trim() == format!("{cols} {rows}")
             {
-                return Ok(());
+                return Ok(false);
             }
         }
 
@@ -236,7 +251,7 @@ impl SessionRuntime for TmuxSessionRuntime {
             })?;
 
         if output.status.success() {
-            return Ok(());
+            return Ok(true);
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         if is_session_missing(&stderr) {
@@ -287,13 +302,63 @@ impl SessionRuntime for TmuxSessionRuntime {
         Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
     }
 
+    fn scroll_history(
+        &mut self,
+        session_id: SessionId,
+        lines: i32,
+    ) -> Result<(), SessionRuntimeError> {
+        if lines == 0 {
+            return Ok(());
+        }
+        let target = session_id.tmux_name();
+        if lines < 0 {
+            let _ = self
+                .base_cmd()
+                .args(["copy-mode", "-e", "-t", &target])
+                .output();
+            let count = lines.unsigned_abs().clamp(1, 50).to_string();
+            let _ = self
+                .base_cmd()
+                .args(["send-keys", "-t", &target, "-X", "-N", &count, "scroll-up"])
+                .output();
+        } else {
+            let count = lines.clamp(1, 50).to_string();
+            let _ = self
+                .base_cmd()
+                .args([
+                    "send-keys",
+                    "-t",
+                    &target,
+                    "-X",
+                    "-N",
+                    &count,
+                    "scroll-down",
+                ])
+                .output();
+        }
+        Ok(())
+    }
+
+    fn exit_copy_mode(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {
+        let target = session_id.tmux_name();
+        let _ = self
+            .base_cmd()
+            .args(["send-keys", "-t", &target, "-X", "cancel"])
+            .output();
+        Ok(())
+    }
+
     fn capture_pane(
         &self,
         session_id: SessionId,
         scrollback_lines: u32,
     ) -> Result<String, SessionRuntimeError> {
         let target = session_id.tmux_name();
-        let start = format!("-{scrollback_lines}");
+        let start = if scrollback_lines == 0 {
+            "0".to_owned()
+        } else {
+            format!("-{scrollback_lines}")
+        };
         let output = self
             .base_cmd()
             .args(["capture-pane", "-t", &target, "-p", "-e", "-S", &start])

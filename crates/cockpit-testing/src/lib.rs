@@ -96,13 +96,14 @@ impl SessionRuntime for MockSessionRuntime {
         &mut self,
         session_id: SessionId,
         geometry: ViewportGeometry,
-    ) -> Result<(), SessionRuntimeError> {
+    ) -> Result<bool, SessionRuntimeError> {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return Err(SessionRuntimeError::NotFound(session_id));
         };
+        let changed = session.geometry != geometry;
         session.geometry = geometry;
         session.resize_history.push(geometry);
-        Ok(())
+        Ok(changed)
     }
 
     fn send_literal(
@@ -122,6 +123,24 @@ impl SessionRuntime for MockSessionRuntime {
             return Err(SessionRuntimeError::NotFound(session_id));
         };
         session.input_log.push(format!("<{key}>"));
+        Ok(())
+    }
+
+    fn scroll_history(
+        &mut self,
+        session_id: SessionId,
+        _lines: i32,
+    ) -> Result<(), SessionRuntimeError> {
+        if !self.sessions.contains_key(&session_id) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Ok(())
+    }
+
+    fn exit_copy_mode(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError> {
+        if !self.sessions.contains_key(&session_id) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
         Ok(())
     }
 

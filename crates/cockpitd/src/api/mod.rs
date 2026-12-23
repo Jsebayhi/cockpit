@@ -6,6 +6,7 @@ pub mod files;
 pub mod ingress;
 pub mod profiles;
 pub mod sessions;
+pub mod vt_coalescer;
 pub mod workspaces;
 
 use axum::http::StatusCode;

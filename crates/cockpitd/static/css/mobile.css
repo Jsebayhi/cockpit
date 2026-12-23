@@ -183,6 +183,14 @@
       /* Terminal mobile ergonomics */
       #xterm-container { padding: 2px 3px; overscroll-behavior: contain; touch-action: none; }
       #xterm-container .xterm-viewport::-webkit-scrollbar { display: none; }
+      html.kb-open #xterm-wrap { overflow: hidden; }
+      html.kb-open #xterm-container {
+        flex: 0 0 var(--xterm-kb-lock-h, 100%);
+        height: var(--xterm-kb-lock-h, 100%);
+        min-height: var(--xterm-kb-lock-h, 100%);
+        transform: translateY(var(--xterm-kb-offset, 0px));
+        will-change: transform;
+      }
 
       /* Dual-Mode Mobile Keyboard Dock (Composer + 8-Key Raw Accessory Bar) */
       .mob-kb-dock {

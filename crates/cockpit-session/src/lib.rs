@@ -69,7 +69,7 @@ pub trait SessionRuntime {
         &mut self,
         session_id: SessionId,
         geometry: ViewportGeometry,
-    ) -> Result<(), SessionRuntimeError>;
+    ) -> Result<bool, SessionRuntimeError>;
 
     fn send_literal(
         &mut self,
@@ -78,6 +78,14 @@ pub trait SessionRuntime {
     ) -> Result<(), SessionRuntimeError>;
 
     fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError>;
+
+    fn scroll_history(
+        &mut self,
+        session_id: SessionId,
+        lines: i32,
+    ) -> Result<(), SessionRuntimeError>;
+
+    fn exit_copy_mode(&mut self, session_id: SessionId) -> Result<(), SessionRuntimeError>;
 
     fn capture_pane(
         &self,

@@ -121,6 +121,27 @@ store.term.onData((data) => {
 });
 
 
+export function syncMobileKeyboardCursorOffset() {
+  if (!document.documentElement.classList.contains("kb-open")) {
+    document.documentElement.style.setProperty("--xterm-kb-offset", "0px");
+    return;
+  }
+  const wrap = document.getElementById("xterm-wrap");
+  const cont = document.getElementById("xterm-container");
+  const wrapH = wrap ? wrap.clientHeight : 0;
+  const contH = cont ? cont.clientHeight : 0;
+  if (wrapH <= 0 || contH <= wrapH) {
+    document.documentElement.style.setProperty("--xterm-kb-offset", "0px");
+    return;
+  }
+  const rows = Math.max(1, store.term.rows || 24);
+  const cursorY = store.term.buffer.active.cursorY || 0;
+  const cellH = contH / rows;
+  const cursorBottomPx = (cursorY + 1) * cellH;
+  const offset = Math.max(0, Math.min(contH - wrapH, Math.ceil(cursorBottomPx + cellH - wrapH)));
+  document.documentElement.style.setProperty("--xterm-kb-offset", `${-offset}px`);
+}
+
 export function updateTerminalLivePill() {
   const pill = document.getElementById("btn-term-live");
   if (!pill) return;
@@ -129,12 +150,16 @@ export function updateTerminalLivePill() {
   pill.classList.toggle("visible", scrolledUp);
 }
 store.term.onScroll(updateTerminalLivePill);
-store.term.onWriteParsed(updateTerminalLivePill);
+store.term.onCursorMove(syncMobileKeyboardCursorOffset);
+store.term.onWriteParsed(() => {
+  updateTerminalLivePill();
+  syncMobileKeyboardCursorOffset();
+});
 
 export function jumpTerminalToLive() {
   if (store.inTmuxHistoryScroll && store.ws && store.ws.readyState === WebSocket.OPEN) {
-    // Exit tmux copy-mode cleanly and snap immediately back to live bottom
-    store.ws.send("q");
+    // Exit tmux copy-mode safely via server-side cancel (never sends literal "q" to prompts).
+    store.ws.send(JSON.stringify({ type: "exit_scroll" }));
   }
   store.inTmuxHistoryScroll = false;
   store.term.scrollToBottom();
@@ -210,16 +235,15 @@ export function jumpTerminalToLive() {
       const count = Math.min(Math.abs(steps), 36);
       const applied = steps > 0 ? count : -count;
       accumY -= applied * stepPx;
-      const { col, row } = lastTouch ? touchToCell(lastTouch) : { col: 1, row: 1 };
-      // Finger drags DOWN (steps > 0) -> scroll UP into history (SGR button 64).
-      // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (SGR button 65).
-      const btn = steps > 0 ? 64 : 65;
+      // Finger drags DOWN (steps > 0) -> scroll UP into history (negative lines).
+      // Finger drags UP (steps < 0) -> scroll DOWN toward bottom (positive lines).
+      const deltaLines = steps > 0 ? -(count * 3) : (count * 3);
       if (steps > 0) {
         store.inTmuxHistoryScroll = true;
         updateTerminalLivePill();
       }
-      // Send all steps for this frame in ONE single WebSocket packet (zero dropped pixels).
-      store.ws.send(`\x1b[<${btn};${col};${row}M`.repeat(count));
+      // Route scroll via explicit control frame so tmux copy-mode works even during interactive prompts.
+      store.ws.send(JSON.stringify({ type: "scroll", lines: deltaLines }));
       if (Math.abs(accumY) >= stepPx) {
         scrollRaf = requestAnimationFrame(flushTouchScroll);
       }
@@ -306,15 +330,25 @@ export function jumpTerminalToLive() {
 
 export function fitAndResize(claim = false) {
   try {
+    if (!claim && document.documentElement.classList.contains("kb-open")) return;
     store.fitAddon.fit();
     document.getElementById("term-dims").textContent = `${store.term.cols} × ${store.term.rows}`;
     if (store.ws && store.ws.readyState === WebSocket.OPEN) {
+      if (!claim && store.ws._lastCols === store.term.cols && store.ws._lastRows === store.term.rows) {
+        return;
+      }
+      store.ws._lastCols = store.term.cols;
+      store.ws._lastRows = store.term.rows;
       store.ws.send(JSON.stringify({ type: "resize", cols: store.term.cols, rows: store.term.rows, claim }));
     }
   } catch (_) {}
 }
 
-new ResizeObserver(() => fitAndResize()).observe(document.getElementById("xterm-container"));
+let termResizeDebounce = null;
+new ResizeObserver(() => {
+  clearTimeout(termResizeDebounce);
+  termResizeDebounce = setTimeout(() => fitAndResize(), 120);
+}).observe(document.getElementById("xterm-container"));
 
 document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
   const ctrlBtn = ev.target.closest("button[data-ctrl]");
@@ -760,7 +794,8 @@ export function connectWs(sessionId, force = false) {
   store.term.reset();
   store.fitAddon.fit();
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
-  const url = `${proto}${location.host}/api/v1/sessions/${sessionId}/ws?cols=${store.term.cols}&rows=${store.term.rows}`;
+  const claimParam = isMobileViewport() ? "&claim=true" : "";
+  const url = `${proto}${location.host}/api/v1/sessions/${sessionId}/ws?cols=${store.term.cols}&rows=${store.term.rows}${claimParam}`;
   const sock = new WebSocket(url);
   sock.binaryType = "arraybuffer";
   sock._sessionId = sessionId;
@@ -778,7 +813,9 @@ export function connectWs(sessionId, force = false) {
     if (store.wsConnectTimer) { clearTimeout(store.wsConnectTimer); store.wsConnectTimer = null; }
     store.reconnectDelay = 500;
     setStatus("ok", "Connected");
-    fitAndResize(isMobileViewport());
+    sock._lastCols = store.term.cols;
+    sock._lastRows = store.term.rows;
+    fitAndResize(false);
     if (!isMobileViewport()) store.term.focus();
   };
   sock.onmessage = (ev) => {

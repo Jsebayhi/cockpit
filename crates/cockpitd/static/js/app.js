@@ -140,16 +140,9 @@ export function initDesktopPanelResizers() {
   const paneFiles = document.getElementById("pane-files");
   const paneEditor = document.getElementById("pane-editor");
   const paneTerm = document.getElementById("pane-terminal");
-  let fitThrottle = null;
   const scheduleReflow = () => {
     if (store.monacoEditor) store.monacoEditor.layout();
     if (store.monacoEditor2) store.monacoEditor2.layout();
-    if (!fitThrottle) {
-      fitThrottle = setTimeout(() => {
-        fitThrottle = null;
-        fitAndResize(false);
-      }, 50);
-    }
   };
 
   if (rFiles) {
