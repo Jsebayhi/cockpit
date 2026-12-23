@@ -671,19 +671,21 @@ export function openRecoveryModal() {
       hdr.textContent = `📁 ${wsObj ? wsObj.name : "Workspace"}`;
       box.appendChild(hdr);
       for (const r of items) {
-        const row = document.createElement("label");
+        const row = document.createElement("div");
         row.className = "recovery-row";
         const badge = r.can_resume
           ? '<span class="recovery-badge-resume">Resume conversation</span>'
           : r.will_start_fresh
             ? '<span class="recovery-badge-fresh">Fresh start</span>'
             : '<span class="recovery-badge-resume">Reopen</span>';
-        const sub = `${r.command || "shell"}${r.working_dir ? ` • ${r.working_dir}` : ""}`;
+        const defaultCmd = r.restore_command !== undefined ? r.restore_command : (r.command || "");
+        const sub = `${r.working_dir || "Workspace root"}`;
         row.innerHTML = `
           <input type="checkbox" class="recovery-chk" value="${escapeHtml(r.id)}" checked />
           <div class="recovery-row-main">
             <strong style="font-size:12.5px">${escapeHtml(r.name)}${r.label ? ` · ${escapeHtml(r.label)}` : ""}</strong>
             <span class="recovery-row-sub">${escapeHtml(sub)}</span>
+            <input type="text" class="recovery-cmd-input" data-session-id="${escapeHtml(r.id)}" value="${escapeHtml(defaultCmd)}" data-default-cmd="${escapeHtml(defaultCmd)}" placeholder="shell" aria-label="Restore command" title="Inspect or edit the restore command before relaunching" />
           </div>
           ${badge}`;
         box.appendChild(row);
@@ -701,12 +703,23 @@ export async function submitRecoverySessions() {
     document.getElementById("recovery-modal").classList.remove("open");
     return;
   }
+  const commandOverrides = {};
+  for (const id of ids) {
+    const inp = document.querySelector(`#recovery-checklist .recovery-cmd-input[data-session-id="${CSS.escape(id)}"]`);
+    if (inp) {
+      const val = inp.value.trim();
+      const def = (inp.dataset.defaultCmd || "").trim();
+      if (val !== def) {
+        commandOverrides[id] = val;
+      }
+    }
+  }
   if (btn) btn.disabled = true;
   if (errEl) errEl.style.display = "none";
   try {
     const res = await api("/api/v1/recovery/restore", {
       method: "POST",
-      body: JSON.stringify({ session_ids: ids }),
+      body: JSON.stringify({ session_ids: ids, command_overrides: commandOverrides }),
     });
     if (res && res.restored && res.restored.length > 0) {
       setClientSession(res.restored[0]);

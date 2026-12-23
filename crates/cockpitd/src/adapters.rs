@@ -274,6 +274,85 @@ fn wrap_resume_with_fresh_fallback(resume_argv: &[String], fresh_argv: &[String]
     wrapped
 }
 
+fn preserve_extra_launch_flags(start_argv: &[String], resume_argv: &mut Vec<String>) {
+    let mut skip_next = false;
+    for arg in start_argv.iter().skip(1) {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if arg == "--session-id" || arg == "--resume" || arg == "-r" {
+            skip_next = true;
+            continue;
+        }
+        if arg.starts_with("--session-id=") || arg.starts_with("--resume=") {
+            continue;
+        }
+        resume_argv.push(arg.clone());
+    }
+}
+
+fn format_command_preview(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.chars().any(char::is_whitespace) {
+                format!("'{}'", arg.replace('\'', "'\\''"))
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parses a user-edited command string into argv tokens, respecting single and double quotes.
+#[must_use]
+pub fn parse_command_line(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            has_token = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            has_token = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            has_token = true;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if has_token {
+                args.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+            continue;
+        }
+        cur.push(ch);
+        has_token = true;
+    }
+    if has_token {
+        args.push(cur);
+    }
+    args
+}
+
 /// Builds the reopen `argv`, optional newly generated `resume_id`, and optional user-facing warning.
 #[must_use]
 pub fn build_restore_argv(
@@ -290,16 +369,23 @@ pub fn build_restore_argv(
 
     let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
     if !needs_id {
-        return (ad.resume_argv.clone(), None, None);
+        let mut resumed = ad.resume_argv.clone();
+        preserve_extra_launch_flags(&start_argv, &mut resumed);
+        return (resumed, None, None);
     }
 
     if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
-        let resumed: Vec<String> = ad
+        let mut resumed: Vec<String> = ad
             .resume_argv
             .iter()
             .map(|a| a.replace("{session_id}", id))
             .collect();
-        let (fresh, _) = prepare_launch_argv(&start_argv, Some(ad));
+        preserve_extra_launch_flags(&start_argv, &mut resumed);
+        let mut clean_start = start_argv.first().cloned().into_iter().collect::<Vec<_>>();
+        if !clean_start.is_empty() {
+            preserve_extra_launch_flags(&start_argv, &mut clean_start);
+        }
+        let (fresh, _) = prepare_launch_argv(&clean_start, Some(ad));
         let wrapped = wrap_resume_with_fresh_fallback(&resumed, &fresh);
         return (wrapped, None, None);
     }
@@ -310,6 +396,34 @@ pub fn build_restore_argv(
         new_id,
         Some("Restored as a fresh session — previous conversation ID wasn't captured.".to_owned()),
     )
+}
+
+/// Returns the human-readable command preview that will run when restoring `rec`.
+#[must_use]
+pub fn preview_restore_command(rec: &RecoverableSession, adapter: Option<&AgentAdapter>) -> String {
+    let start_argv = base_start_argv(rec);
+    let preview_argv = match adapter {
+        Some(ad) if !ad.resume_argv.is_empty() => {
+            let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
+            if !needs_id {
+                let mut resumed = ad.resume_argv.clone();
+                preserve_extra_launch_flags(&start_argv, &mut resumed);
+                resumed
+            } else if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
+                let mut resumed: Vec<String> = ad
+                    .resume_argv
+                    .iter()
+                    .map(|a| a.replace("{session_id}", id))
+                    .collect();
+                preserve_extra_launch_flags(&start_argv, &mut resumed);
+                resumed
+            } else {
+                start_argv
+            }
+        }
+        _ => start_argv,
+    };
+    format_command_preview(&preview_argv)
 }
 
 trait TupleExt {
@@ -634,6 +748,43 @@ mod tests {
                 Some("44444444-4444-4444-4444-444444444444")
             );
         }
+
+        // Verify extra launch flags are preserved on resume and stripped of stale session IDs
+        let builtins = builtin_adapters();
+        let gem = resolve_adapter(&["gemini".to_owned()], &builtins).ok_or("gemini")?;
+        let rec = RecoverableSession {
+            id: cockpit_core::SessionId::new(),
+            workspace_id: cockpit_core::WorkspaceId::new(),
+            navigation_context_id: cockpit_core::NavigationContextId::new(),
+            name: "gem-flags".to_owned(),
+            label: None,
+            command: "gemini --model gemini-2.5-pro --yolo --session-id old-id".to_owned(),
+            argv: vec![
+                "gemini".to_owned(),
+                "--model".to_owned(),
+                "gemini-2.5-pro".to_owned(),
+                "--yolo".to_owned(),
+                "--session-id".to_owned(),
+                "old-id".to_owned(),
+            ],
+            working_dir: None,
+            env: std::collections::HashMap::new(),
+            resume_id: Some("12345678-1234-1234-1234-1234567890ab".to_owned()),
+            mouse_mode: true,
+        };
+        let preview = preview_restore_command(&rec, Some(gem));
+        assert_eq!(
+            preview,
+            "gemini --resume 12345678-1234-1234-1234-1234567890ab --model gemini-2.5-pro --yolo"
+        );
+        let (wrapped, _, _) = build_restore_argv(&rec, Some(gem));
+        assert!(wrapped.contains(&"--model".to_owned()));
+        assert!(wrapped.contains(&"--yolo".to_owned()));
+        assert!(!wrapped.contains(&"old-id".to_owned()));
+        assert_eq!(
+            parse_command_line("gemini --model \"gemini 2.5\" --yolo"),
+            vec!["gemini", "--model", "gemini 2.5", "--yolo"]
+        );
         Ok(())
     }
 }

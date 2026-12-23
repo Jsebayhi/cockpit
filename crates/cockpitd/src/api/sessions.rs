@@ -258,6 +258,8 @@ pub async fn delete_session(
 #[derive(Deserialize)]
 pub struct RestoreRecoveryRequest {
     pub session_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub command_overrides: std::collections::HashMap<Uuid, String>,
 }
 
 #[derive(Serialize)]
@@ -350,9 +352,20 @@ pub async fn restore_recoverable_sessions(
         } else {
             rec.command.split_whitespace().map(str::to_owned).collect()
         };
-        let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
-        let (launch_argv, new_resume_id, mut restore_warning) =
-            crate::adapters::build_restore_argv(&rec, adapter);
+        let (launch_argv, new_resume_id, mut restore_warning, saved_command, saved_argv) =
+            if let Some(raw_override) = req.command_overrides.get(&raw_id) {
+                let trimmed = raw_override.trim();
+                if trimmed.is_empty() || trimmed == "shell" {
+                    (Vec::new(), None, None, "shell".to_owned(), Vec::new())
+                } else {
+                    let parsed = crate::adapters::parse_command_line(trimmed);
+                    (parsed.clone(), None, None, trimmed.to_owned(), parsed)
+                }
+            } else {
+                let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
+                let (argv, new_id, warn) = crate::adapters::build_restore_argv(&rec, adapter);
+                (argv, new_id, warn, rec.command.clone(), start_argv)
+            };
 
         if let Some(ref orig_dir) = rec.working_dir {
             let orig_path = std::path::Path::new(orig_dir);
@@ -395,12 +408,12 @@ pub async fn restore_recoverable_sessions(
                     rec.workspace_id,
                     target_nav_id,
                     rec.name,
-                    rec.command,
+                    saved_command,
                 )?;
                 staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
                 staged.set_session_launch_metadata(
                     sid,
-                    start_argv,
+                    saved_argv,
                     Some(dir_for_save),
                     rec.env,
                     final_resume_id,

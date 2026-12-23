@@ -33,6 +33,7 @@ pub struct RecoverableSessionView {
     pub session: RecoverableSession,
     pub can_resume: bool,
     pub will_start_fresh: bool,
+    pub restore_command: String,
 }
 
 #[derive(Serialize)]
@@ -100,10 +101,20 @@ pub async fn get_state(
                 .map(|rec| {
                     let (can_resume, will_start_fresh) =
                         crate::adapters::classify_recoverable(rec, &adapters);
+                    let start_argv: Vec<String> = if !rec.argv.is_empty() {
+                        rec.argv.clone()
+                    } else if rec.command.trim().is_empty() || rec.command.trim() == "shell" {
+                        Vec::new()
+                    } else {
+                        rec.command.split_whitespace().map(str::to_owned).collect()
+                    };
+                    let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
+                    let restore_command = crate::adapters::preview_restore_command(rec, adapter);
                     RecoverableSessionView {
                         session: rec.clone(),
                         can_resume,
                         will_start_fresh,
+                        restore_command,
                     }
                 })
                 .collect();
