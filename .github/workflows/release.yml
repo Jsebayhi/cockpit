@@ -107,7 +107,7 @@ jobs:
           cargo build --release --package cockpitd
           mkdir -p dist
           cp target/release/cockpitd dist/cockpitd
-          .venv/bin/pytest -v tests/ui/
+          .venv/bin/python -m pytest -v tests/ui/
 
   release:
     needs: [verify, ui-e2e]
