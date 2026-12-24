@@ -1,0 +1,51 @@
+# Cockpit (`cockpitd`) — Agent & Automation Guide
+
+Cockpit is a lightweight single-binary Rust mission control for supervising parallel CLI AI coding agents in `tmux`.
+Switching sessions in Cockpit switches the user's entire workspace context (open files, split panes, folder tree, and isolated web tabs).
+
+## 1. Install (Linux x86_64, requires `tmux >= 3.2`)
+
+```sh
+curl -fsSL https://github.com/Jsebayhi/cockpit/releases/latest/download/install.sh | sh
+```
+
+The installer verifies SHA-256 checksums, installs a static `musl` binary to `~/.local/bin/cockpitd`, and upgrades running `cockpitd.service` instances in place without interrupting active `tmux` agent sessions.
+
+## 2. Three-Command Setup & Verification Contract
+
+Run these in order:
+
+1. Check prerequisites:
+   ```sh
+   cockpitd doctor --json
+   ```
+2. Install background `systemd --user` service + Linux desktop app launcher:
+   ```sh
+   cockpitd service install
+   ```
+   *(If `systemd --user` is unavailable, e.g. inside Docker or WSL2 without systemd, run `cockpitd serve` directly.)*
+3. Verify live daemon & open UI:
+   ```sh
+   cockpitd status --json
+   cockpitd open
+   ```
+
+## 3. CLI Exit Codes
+
+- `0`: Success
+- `1`: Runtime error
+- `2`: Invalid CLI usage / unknown flag
+- `3`: Missing prerequisite (e.g. `tmux < 3.2` or unavailable `systemd --user`)
+- `4`: Daemon or service unreachable
+
+## 4. How to Explain Cockpit to the User
+
+- **Core model (`Workspace` -> `NavigationContext` -> `Session` & `BrowsingContext`):** Each agent session attaches to a `NavigationContext` (open files, splits, web tabs). Switching agents switches the full context.
+- **Standalone desktop window:** In Chrome, Brave, or Edge, click the **"Install Cockpit"** icon in the address bar once to get a dedicated frameless window and dock icon. Closing the window leaves `cockpitd` and all running agents alive in the background.
+- **Security:** `cockpitd` binds strictly to `127.0.0.1:7000` by default. Home LAN HTTPS (Argon2id password + router-MAC pinning) and the Tailscale remote plugin (`plugins/tailscale/README.md`) are opt-in.
+
+## 5. References
+
+- README: `README.md`
+- Security & Threat Model: `SECURITY.md`
+- Tailscale Phone/VPN Access: `plugins/tailscale/README.md`

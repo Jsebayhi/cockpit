@@ -2,12 +2,22 @@
 //!
 //! Binds strictly to `127.0.0.1:<port>` by default (fronted by `tailscale serve` for VPN/phone).
 
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
+use std::time::Duration;
 
 use cockpit_ingress::IngressMode;
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
+use cockpitd::cli::{
+    format_doctor_human, help_text, is_tmux_supported, parse_args, parse_http_json_body,
+    parse_tmux_version, render_desktop_entry, render_systemd_unit, version_text, CliCommand,
+    DoctorReport, ServiceStatusReport, COCKPIT_ICON_SVG, EXIT_ERR, EXIT_OK, EXIT_PREREQ,
+    EXIT_UNREACHABLE,
+};
 use cockpitd::lan::{
     ensure_lan_tls_acceptor, load_lan_auth, serve_lan_https, LanAuthCredentials, LanConfig,
 };
@@ -16,15 +26,509 @@ use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+fn print_line(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+}
 
-    let port = parse_port_arg()?;
+fn eprint_line(line: &str) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "{line}");
+}
+
+fn main() -> ExitCode {
+    let env_port = std::env::var("PORT").ok();
+    let cmd = match parse_args(std::env::args().skip(1), env_port.as_deref()) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            eprint_line(&err.message);
+            return ExitCode::from(err.exit_code);
+        }
+    };
+
+    let code = match cmd {
+        CliCommand::Help => {
+            print_line(help_text().trim_end());
+            EXIT_OK
+        }
+        CliCommand::Version => {
+            print_line(&version_text());
+            EXIT_OK
+        }
+        CliCommand::Doctor { port, json } => run_doctor(port, json),
+        CliCommand::Status { port, json } => run_status(port, json),
+        CliCommand::ServiceInstall { port } => run_service_install(port),
+        CliCommand::ServiceUninstall => run_service_uninstall(),
+        CliCommand::ServiceStatus { json } => run_service_status(json),
+        CliCommand::Open { port } => run_open(port),
+        CliCommand::Serve { port } => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+                )
+                .init();
+
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    eprint_line(&format!("error: failed to build Tokio runtime: {err}"));
+                    return ExitCode::from(EXIT_ERR);
+                }
+            };
+
+            match runtime.block_on(serve(port)) {
+                Ok(()) => EXIT_OK,
+                Err(err) => {
+                    eprint_line(&format!("error: {err}"));
+                    EXIT_ERR
+                }
+            }
+        }
+    };
+
+    ExitCode::from(code)
+}
+
+fn http_get_local_json(port: u16, path: &str) -> Result<serde_json::Value, String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|e| format!("failed to connect to {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("failed to write request: {e}"))?;
+
+    let mut buf = Vec::new();
+    stream
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed to read response: {e}"))?;
+
+    let body = parse_http_json_body(&buf).map_err(str::to_owned)?;
+    serde_json::from_slice(body).map_err(|e| format!("invalid JSON from {path}: {e}"))
+}
+
+fn probe_tmux() -> (bool, Option<String>, bool) {
+    let Ok(output) = Command::new("tmux").arg("-V").output() else {
+        return (false, None, false);
+    };
+    if !output.status.success() {
+        return (false, None, false);
+    }
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let supported = parse_tmux_version(&raw).is_some_and(is_tmux_supported);
+    (true, Some(raw), supported)
+}
+
+fn is_systemd_user_available() -> bool {
+    if !std::path::Path::new("/run/systemd/system").exists() {
+        return false;
+    }
+    Command::new("systemctl")
+        .args(["--user", "status"])
+        .output()
+        .is_ok()
+}
+
+fn check_linger_enabled() -> Option<bool> {
+    let user = std::env::var("USER").ok().filter(|s| !s.is_empty())?;
+    let out = Command::new("loginctl")
+        .args(["show-user", &user, "-p", "Linger", "--value"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    match val.as_str() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn run_doctor(port: u16, json: bool) -> u8 {
+    let (tmux_installed, tmux_version, tmux_supported) = probe_tmux();
+    let systemd_user_available = is_systemd_user_available();
+    let linger_enabled = check_linger_enabled();
+    let xdg_runtime_dir_set = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
+    let daemon_reachable = http_get_local_json(port, "/healthz").is_ok();
+
+    let mut warnings = Vec::new();
+    if !tmux_installed {
+        warnings.push("tmux is not installed (install tmux >= 3.2)".to_owned());
+    } else if !tmux_supported {
+        warnings.push("tmux >= 3.2 is required".to_owned());
+    }
+    if !systemd_user_available {
+        warnings.push("systemd --user unavailable; run 'cockpitd serve' directly".to_owned());
+    } else if linger_enabled == Some(false) {
+        let user = std::env::var("USER").unwrap_or_else(|_| "$USER".to_owned());
+        warnings.push(format!(
+            "loginctl linger is disabled; run 'loginctl enable-linger {user}' so sessions survive logout"
+        ));
+    }
+
+    let report = DoctorReport {
+        ok: tmux_installed && tmux_supported,
+        version: env!("COCKPIT_EFFECTIVE_VERSION").to_owned(),
+        git_sha: env!("COCKPIT_GIT_SHA").to_owned(),
+        tmux_installed,
+        tmux_version,
+        tmux_supported,
+        systemd_user_available,
+        linger_enabled,
+        xdg_runtime_dir_set,
+        daemon_reachable,
+        port,
+        warnings,
+    };
+
+    if json {
+        if let Ok(rendered) = serde_json::to_string_pretty(&report) {
+            print_line(&rendered);
+        }
+    } else {
+        print_line(format_doctor_human(&report).trim_end());
+    }
+
+    if report.ok {
+        EXIT_OK
+    } else {
+        EXIT_PREREQ
+    }
+}
+
+fn run_status(port: u16, json: bool) -> u8 {
+    let health = match http_get_local_json(port, "/healthz") {
+        Ok(val) => val,
+        Err(err) => {
+            if json {
+                let payload = serde_json::json!({
+                    "reachable": false,
+                    "port": port,
+                    "error": err,
+                });
+                if let Ok(rendered) = serde_json::to_string_pretty(&payload) {
+                    print_line(&rendered);
+                }
+            } else {
+                eprint_line(&format!(
+                    "cockpitd is not reachable on http://127.0.0.1:{port}: {err}"
+                ));
+            }
+            return EXIT_UNREACHABLE;
+        }
+    };
+
+    let state = http_get_local_json(port, "/api/v1/state").ok();
+    if json {
+        let sessions = state
+            .as_ref()
+            .and_then(|s| s.get("sessions"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let workspaces = state
+            .as_ref()
+            .and_then(|s| s.get("workspaces"))
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        let payload = serde_json::json!({
+            "reachable": true,
+            "url": format!("http://127.0.0.1:{port}"),
+            "health": health,
+            "workspace_count": workspaces,
+            "sessions": sessions,
+        });
+        if let Ok(rendered) = serde_json::to_string_pretty(&payload) {
+            print_line(&rendered);
+        }
+        return EXIT_OK;
+    }
+
+    let version = health
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let sha = health
+        .get("git_sha")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let sess_count = state
+        .as_ref()
+        .and_then(|s| s.get("sessions"))
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    let ws_count = state
+        .as_ref()
+        .and_then(|s| s.get("workspaces"))
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+
+    print_line(&format!(
+        "cockpitd v{version} ({sha}) — http://127.0.0.1:{port} — {ws_count} workspace(s), {sess_count} session(s)"
+    ));
+    EXIT_OK
+}
+
+fn xdg_config_dir() -> Result<PathBuf, String> {
+    if let Ok(val) = std::env::var("XDG_CONFIG_HOME") {
+        if val.starts_with('/') {
+            return Ok(PathBuf::from(val));
+        }
+    }
+    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
+    Ok(PathBuf::from(home).join(".config"))
+}
+
+fn xdg_data_dir() -> Result<PathBuf, String> {
+    if let Ok(val) = std::env::var("XDG_DATA_HOME") {
+        if val.starts_with('/') {
+            return Ok(PathBuf::from(val));
+        }
+    }
+    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
+    Ok(PathBuf::from(home).join(".local/share"))
+}
+
+fn systemd_unit_path() -> Result<PathBuf, String> {
+    Ok(xdg_config_dir()?.join("systemd/user/cockpitd.service"))
+}
+
+fn desktop_paths() -> Result<(PathBuf, PathBuf), String> {
+    let data = xdg_data_dir()?;
+    Ok((
+        data.join("applications/cockpit.desktop"),
+        data.join("icons/hicolor/scalable/apps/cockpit.svg"),
+    ))
+}
+
+fn run_service_install(port: u16) -> u8 {
+    if !is_systemd_user_available() {
+        eprint_line("error: systemd --user is not available in this environment.");
+        eprint_line(&format!(
+            "Fallback: run 'cockpitd serve --port {port}' directly."
+        ));
+        return EXIT_PREREQ;
+    }
+
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(err) => {
+            eprint_line(&format!(
+                "error: failed to resolve current executable: {err}"
+            ));
+            return EXIT_ERR;
+        }
+    };
+    let unit_path = match systemd_unit_path() {
+        Ok(p) => p,
+        Err(err) => {
+            eprint_line(&format!("error: {err}"));
+            return EXIT_ERR;
+        }
+    };
+    if let Some(parent) = unit_path.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprint_line(&format!(
+                "error: failed to create {}: {err}",
+                parent.display()
+            ));
+            return EXIT_ERR;
+        }
+    }
+
+    let home = std::env::var("HOME").unwrap_or_default();
+    let current_path =
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_owned());
+    let path_env = format!("{home}/.local/bin:{home}/.cargo/bin:{current_path}");
+    let unit = render_systemd_unit(&exe_path, port, &path_env);
+    if let Err(err) = std::fs::write(&unit_path, unit) {
+        eprint_line(&format!(
+            "error: failed to write {}: {err}",
+            unit_path.display()
+        ));
+        return EXIT_ERR;
+    }
+
+    for args in [
+        &["--user", "daemon-reload"][..],
+        &["--user", "enable", "--now", "cockpitd.service"][..],
+    ] {
+        let status = Command::new("systemctl").args(args).status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprint_line(&format!("error: systemctl {} failed", args.join(" ")));
+            return EXIT_ERR;
+        }
+    }
+
+    // Install browser-agnostic desktop launcher calling `cockpitd open`.
+    if let Ok((desktop_file, icon_file)) = desktop_paths() {
+        if let Some(p) = desktop_file.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        if let Some(p) = icon_file.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let _ = std::fs::write(&icon_file, COCKPIT_ICON_SVG);
+        let _ = std::fs::write(&desktop_file, render_desktop_entry(&exe_path, port));
+        if let Some(app_dir) = desktop_file.parent() {
+            let _ = Command::new("update-desktop-database")
+                .arg(app_dir)
+                .output();
+        }
+    }
+
+    let mut healthy = false;
+    for _ in 0..10 {
+        if http_get_local_json(port, "/healthz").is_ok() {
+            healthy = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    if !healthy {
+        eprint_line(&format!(
+            "error: cockpitd.service started but http://127.0.0.1:{port}/healthz did not respond in 5s"
+        ));
+        return EXIT_UNREACHABLE;
+    }
+
+    print_line(&format!(
+        "Cockpit service installed and running at http://127.0.0.1:{port}"
+    ));
+    if check_linger_enabled() == Some(false) {
+        let user = std::env::var("USER").unwrap_or_else(|_| "$USER".to_owned());
+        print_line(&format!(
+            "Tip: run 'loginctl enable-linger {user}' so agent sessions survive desktop logout."
+        ));
+    }
+    EXIT_OK
+}
+
+fn run_service_uninstall() -> u8 {
+    if is_systemd_user_available() {
+        let _ = Command::new("systemctl")
+            .args(["--user", "disable", "--now", "cockpitd.service"])
+            .status();
+    }
+    if let Ok(unit_path) = systemd_unit_path() {
+        let _ = std::fs::remove_file(unit_path);
+    }
+    if is_systemd_user_available() {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+    }
+    if let Ok((desktop_file, icon_file)) = desktop_paths() {
+        let _ = std::fs::remove_file(&desktop_file);
+        let _ = std::fs::remove_file(&icon_file);
+        if let Some(app_dir) = desktop_file.parent() {
+            let _ = Command::new("update-desktop-database")
+                .arg(app_dir)
+                .output();
+        }
+    }
+    print_line("Cockpit service and desktop launcher removed.");
+    EXIT_OK
+}
+
+fn run_service_status(json: bool) -> u8 {
+    let unit_exists = systemd_unit_path().is_ok_and(|p| p.exists());
+    let active_state = Command::new("systemctl")
+        .args(["--user", "is-active", "cockpitd.service"])
+        .output()
+        .map_or_else(
+            |_| "unknown".to_owned(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
+    let enabled_state = Command::new("systemctl")
+        .args(["--user", "is-enabled", "cockpitd.service"])
+        .output()
+        .map_or_else(
+            |_| "unknown".to_owned(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        );
+    let active = active_state == "active";
+    let report = ServiceStatusReport {
+        active,
+        active_state,
+        enabled_state,
+        unit_exists,
+    };
+
+    if json {
+        if let Ok(rendered) = serde_json::to_string_pretty(&report) {
+            print_line(&rendered);
+        }
+    } else {
+        print_line(&format!(
+            "cockpitd.service: {} (enabled: {}, unit: {})",
+            report.active_state,
+            report.enabled_state,
+            if report.unit_exists {
+                "present"
+            } else {
+                "absent"
+            }
+        ));
+    }
+
+    if active {
+        EXIT_OK
+    } else {
+        EXIT_UNREACHABLE
+    }
+}
+
+fn run_open(port: u16) -> u8 {
+    if http_get_local_json(port, "/healthz").is_err() {
+        let unit_exists = systemd_unit_path().is_ok_and(|p| p.exists());
+        if unit_exists && is_systemd_user_available() {
+            let _ = Command::new("systemctl")
+                .args(["--user", "start", "cockpitd.service"])
+                .status();
+            for _ in 0..10 {
+                if http_get_local_json(port, "/healthz").is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    if http_get_local_json(port, "/healthz").is_err() {
+        eprint_line(&format!(
+            "error: cockpitd is not running on http://127.0.0.1:{port}."
+        ));
+        eprint_line(&format!(
+            "Start it with 'cockpitd service install --port {port}' or 'cockpitd serve --port {port}'."
+        ));
+        return EXIT_UNREACHABLE;
+    }
+
+    let url = format!("http://127.0.0.1:{port}");
+    let has_display = std::env::var("DISPLAY").is_ok_and(|v| !v.is_empty())
+        || std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.is_empty());
+
+    if has_display && Command::new("xdg-open").arg(&url).spawn().is_ok() {
+        print_line(&format!("Opened {url}"));
+        return EXIT_OK;
+    }
+
+    print_line(&format!("Cockpit is ready at {url}"));
+    EXIT_OK
+}
+
+async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let preview_port = port
         .checked_add(1)
         .ok_or("port overflow computing preview port")?;
@@ -168,11 +672,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ = sig_rx.changed() => {
             // Bound HTTP/SSE/WS connection draining so hot-redeploys finish in ~1-2s instead of 90s.
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), &mut serve_fut).await;
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut serve_fut).await;
         }
     }
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
         if let Some(handle) = lan_handle {
             let _ = handle.await;
         }
@@ -187,23 +691,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");
     Ok(())
-}
-
-fn parse_port_arg() -> Result<u16, Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--port" {
-            let val = args.next().ok_or("missing value after --port")?;
-            return Ok(val.parse::<u16>()?);
-        }
-        if let Some(val) = arg.strip_prefix("--port=") {
-            return Ok(val.parse::<u16>()?);
-        }
-    }
-    if let Ok(env_port) = std::env::var("PORT") {
-        return Ok(env_port.parse::<u16>()?);
-    }
-    Ok(7000)
 }
 
 async fn shutdown_signal() {

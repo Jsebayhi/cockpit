@@ -5,6 +5,16 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/refs/heads/main");
+    println!("cargo:rerun-if-env-changed=COCKPIT_VERSION");
+
+    let effective_version = std::env::var("COCKPIT_VERSION")
+        .ok()
+        .map(|s| s.trim().trim_start_matches(['v', 'V']).to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned())
+        });
+    println!("cargo:rustc-env=COCKPIT_EFFECTIVE_VERSION={effective_version}");
 
     let sha = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])

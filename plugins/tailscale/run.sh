@@ -17,7 +17,8 @@ PLUGIN_ENV="${XDG_CONFIG_HOME:-${HOME}/.config}/cockpit/plugins/tailscale.env"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVE_CFG="${SCRIPT_DIR}/serve.json"
 
-mkdir -p -m 0700 "${STATUS_DIR}" "${STATE_DIR}"
+mkdir -p "${STATUS_DIR}" "${STATE_DIR}"
+chmod 0700 "${STATUS_DIR}" "${STATE_DIR}"
 
 write_status() {
   local tmp="${STATUS_FILE}.tmp.$$"
@@ -28,9 +29,11 @@ write_status() {
 
 CLEAN_STOP=0
 LOGS_PID=""
+# shellcheck disable=SC2317 # Invoked indirectly via trap
 on_signal() {
   CLEAN_STOP=1
 }
+# shellcheck disable=SC2317 # Invoked indirectly via trap
 cleanup() {
   if [ -n "${LOGS_PID}" ]; then
     kill "${LOGS_PID}" >/dev/null 2>&1 || true

@@ -10,9 +10,18 @@ Running three AI coding agents in parallel is easy. Keeping track of which files
 
 ## Quick Start (Linux)
 
-Requires Linux with `tmux` and `curl`.
+Requires Linux (`x86_64`) with `tmux >= 3.2` and `curl`.
 
-**Option A — Prebuilt binary:** Download the latest `x86_64` Linux binary from [GitHub Releases](https://github.com/Jsebayhi/cockpit/releases) and run `./cockpitd`.
+**Option A — One-line install (recommended):**
+
+```bash
+curl -fsSL https://github.com/Jsebayhi/cockpit/releases/latest/download/install.sh | sh
+cockpitd service install   # installs systemd --user service + app launcher
+cockpitd open              # opens Cockpit in your browser
+```
+
+- **Dedicated desktop window (Steam-like UX):** In Chrome, Brave, or Edge, click **"Install Cockpit"** in the address bar once. Closing the window leaves `cockpitd` and all running agents alive in the background.
+- **Installing with an AI coding agent:** Point your agent to [llms.txt](llms.txt) for the 3-command setup and verification contract (`cockpitd doctor --json`, `cockpitd service install`, `cockpitd status --json`).
 
 **Option B — Build from source (requires Rust):**
 
@@ -20,12 +29,12 @@ Requires Linux with `tmux` and `curl`.
 git clone https://github.com/Jsebayhi/cockpit.git
 cd cockpit
 cargo build --release --package cockpitd
-./target/release/cockpitd
+./target/release/cockpitd open
 ```
 
-Open **`http://127.0.0.1:7000`**, add a workspace folder, and click **`+ New Session`**.
+Add a workspace folder and click **`+ New Session`**.
 
-- **Background service:** Run `just deploy` to install `cockpitd` as a `systemd --user` service with in-place upgrades that never interrupt running agent sessions (see [CONTRIBUTING.md](CONTRIBUTING.md) for `just` commands).
+- **Upgrading:** Re-run the `install.sh` one-liner (or `just deploy` from a source checkout) — upgrades restart `cockpitd` in place without interrupting running agent sessions (see [CONTRIBUTING.md](CONTRIBUTING.md) for `just` commands).
 - **Phone / remote access:** See [plugins/tailscale/README.md](plugins/tailscale/README.md) for the optional isolated Tailscale plugin.
 
 ## What You Get
@@ -82,7 +91,7 @@ Installable phone interface with a bottom dock, terminal key bar (`Esc`, `Tab`, 
 
 ## Limitations & Trade-Offs
 
-- **Linux-first:** Requires Linux (`tmux`, `systemd --user` for services/plugins); GitHub Releases currently ship `x86_64` glibc binaries only.
+- **Linux-first:** Requires Linux (`tmux >= 3.2`, `systemd --user` for background service/plugins); GitHub Releases ship static `x86_64-unknown-linux-musl` binaries.
 - **CDN frontend assets:** Monaco, `xterm.js`, and `marked` load from `cdn.jsdelivr.net` to keep the binary ~5 MB (requires internet on first load; see [SECURITY.md](SECURITY.md) for the threat model).
 - **Single-user only:** Built for one developer on their own workstation, not multi-tenant teams.
 

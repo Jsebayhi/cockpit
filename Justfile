@@ -59,10 +59,12 @@ check: dev-up
 test *args: dev-up
     docker exec "{{container}}" cargo nextest run --workspace {{args}}
 
-# Strict Clippy linting enforcing zero warnings (-D warnings) and code formatting
+# Strict Clippy linting enforcing zero warnings (-D warnings), formatting, and shellcheck
 lint: dev-up
     docker exec "{{container}}" cargo clippy --workspace --all-targets -- -D warnings
     docker exec "{{container}}" cargo fmt --check
+    docker exec "{{container}}" shellcheck -s sh install.sh
+    docker exec "{{container}}" bash -c 'shellcheck scripts/*.sh plugins/*/*.sh'
 
 # Supply-chain, license, and duplicate-crate verification via cargo-deny
 deny: dev-up

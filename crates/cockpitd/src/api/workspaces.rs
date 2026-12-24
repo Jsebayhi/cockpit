@@ -133,7 +133,7 @@ pub async fn get_state(
     let auth = app.auth_snapshot();
     let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     Ok(Json(StateSnapshotResponse {
-        version: env!("CARGO_PKG_VERSION"),
+        version: env!("COCKPIT_EFFECTIVE_VERSION"),
         git_sha: env!("COCKPIT_GIT_SHA"),
         lan_enabled,
         lan_url: if lan_enabled { auth.lan_url } else { None },

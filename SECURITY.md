@@ -13,7 +13,7 @@ Cockpit exposes local workspaces and interactive `tmux` sessions through a singl
 
 ## Known Threat-Model Trade-Offs
 
-- **CDN-Loaded Frontend Libraries:** The embedded web UI currently loads `monaco-editor`, `@xterm/xterm` (and addons), and `marked` from `https://cdn.jsdelivr.net` (pinned to explicit versions, without local vendoring yet). Because this browser tab attaches to local `tmux` sessions, a compromise of `cdn.jsdelivr.net` or those upstream npm packages would have full interactive terminal access. Bundling/vendoring these assets offline (with Subresource Integrity) is a tracked hardening priority for future releases.
+- **CDN-Loaded Frontend Libraries:** The embedded web UI loads `monaco-editor`, `@xterm/xterm` (and addons), and `marked` from `https://cdn.jsdelivr.net` (pinned to explicit versions with SHA-384 Subresource Integrity on all top-level `<script>` and `<link>` tags; note that Monaco's AMD loader dynamically fetches editor sub-chunks without SRI). Because this browser tab attaches to local `tmux` sessions, a compromise of `cdn.jsdelivr.net` or those upstream npm packages would have full interactive terminal access. Full offline vendoring is a tracked hardening priority for future releases.
 - **Tailscale Plugin Container Tag:** `plugins/tailscale/run.sh` defaults to `tailscale/tailscale:stable` unless overridden; security-conscious operators can pin an immutable image digest in `plugins/tailscale/run.sh`.
 
 ## Supported Versions

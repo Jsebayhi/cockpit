@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod api;
 pub mod browser;
+pub mod cli;
 pub mod files;
 pub mod git;
 pub mod lan;

@@ -324,7 +324,7 @@ pub struct HealthResponse {
 pub async fn healthz() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
+        version: env!("COCKPIT_EFFECTIVE_VERSION"),
         git_sha: env!("COCKPIT_GIT_SHA"),
     })
 }

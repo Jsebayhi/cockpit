@@ -54,7 +54,7 @@ systemctl --user enable cockpitd.service >/dev/null 2>&1 || true
 systemctl --user restart cockpitd.service
 
 echo "==> Probing http://127.0.0.1:${PORT}/healthz..."
-for i in $(seq 1 10); do
+for _ in $(seq 1 10); do
     if curl -fsS "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
         echo "==> Deploy SUCCESS: cockpitd is healthy on http://127.0.0.1:${PORT}"
         ./scripts/status.sh "${PORT}" || true
