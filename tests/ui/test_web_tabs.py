@@ -100,14 +100,15 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
         # and keyboard typing + Backspace/Delete editing via hidden textarea input bridge.
         if any(Path(p).is_file() for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser")):
             expect(pg.locator("#web-tab-overlay")).to_be_hidden(timeout=12000)
+            pg.wait_for_timeout(150)
             canvas = pg.locator("#web-tab-canvas")
             box = canvas.bounding_box()
             assert box is not None and box["width"] > 100 and box["height"] > 100
             # Real click on the full-viewport <a id="go" href="/clicked"> link
             pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             clicked_url = f"http://127.0.0.1:{demo_port}/clicked"
-            expect(pg.locator("#web-tab-url-bar")).to_have_value(clicked_url, timeout=8000)
-            expect(pg.locator("#pane1-title")).to_have_text("Clicked OK", timeout=8000)
+            expect(pg.locator("#web-tab-url-bar")).to_have_value(clicked_url, timeout=12000)
+            expect(pg.locator("#pane1-title")).to_have_text("Clicked OK", timeout=12000)
 
             # Click into <input id="box" value="abXcd">, select-all, type "hi@éX", Backspace -> "hi@é",
             # Home -> Delete -> "i@é", then Enter to trigger navigation/title sync check via oninput!

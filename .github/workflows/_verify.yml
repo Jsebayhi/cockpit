@@ -33,7 +33,7 @@ jobs:
       - name: Install Rust verification tools
         uses: taiki-e/install-action@v2
         with:
-          tool: nextest, cargo-deny, cargo-llvm-cov, cargo-mutants
+          tool: cargo-nextest, cargo-deny, cargo-llvm-cov, cargo-mutants
 
       - name: Install system deps (mold, tmux, shellcheck)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux shellcheck
