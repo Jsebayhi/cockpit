@@ -302,7 +302,7 @@ async fn spawn_headless_browser(bctx_id: &BrowsingContextId) -> Result<ManagedBr
         .spawn()
         .map_err(|e| format!("failed to spawn headless Chrome: {e}"))?;
 
-    for _ in 0..40 {
+    for _ in 0..100 {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
                 "Chrome exited early ({status}); close any open local window using this Browsing Context profile first"
