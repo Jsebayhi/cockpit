@@ -99,7 +99,11 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
         # When host Chrome/Chromium is installed, verify live CDP frames, real click navigation,
         # and keyboard typing + Backspace/Delete editing via hidden textarea input bridge.
         if any(Path(p).is_file() for p in ("/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser")):
-            expect(pg.locator("#web-tab-overlay")).to_be_hidden(timeout=25000)
+            try:
+                expect(pg.locator("#web-tab-overlay")).to_be_hidden(timeout=25000)
+            except AssertionError as exc:
+                overlay_txt = pg.locator("#web-tab-overlay").inner_text()
+                raise AssertionError(f"web-tab-overlay still visible: {overlay_txt!r}") from exc
             pg.wait_for_timeout(300)
             canvas = pg.locator("#web-tab-canvas")
             box = canvas.bounding_box()

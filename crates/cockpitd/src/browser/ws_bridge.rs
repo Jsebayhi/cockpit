@@ -43,6 +43,8 @@ struct WebTabSession {
     pending_history_probe: Option<u64>,
     pending_title_req: Option<u64>,
     pending_copy_req: Option<(u64, bool)>,
+    received_screencast_frame: bool,
+    pending_screenshot_req: Option<u64>,
 }
 
 impl WebTabSession {
@@ -55,6 +57,7 @@ impl WebTabSession {
         self.pending_history_probe = None;
         self.pending_title_req = None;
         self.pending_copy_req = None;
+        self.pending_screenshot_req = None;
     }
 
     async fn send_cdp(&mut self, session_id: Option<&str>, method: &str, params: Value) -> bool {
@@ -142,6 +145,30 @@ impl WebTabSession {
                 self.complete_copy_request(val, do_cut).await?;
                 return Ok(true);
             }
+        }
+        if self.pending_screenshot_req == Some(resp_id) {
+            self.pending_screenshot_req = None;
+            if let Some(data) = val
+                .pointer("/result/data")
+                .and_then(Value::as_str)
+                .filter(|d| !d.is_empty())
+            {
+                self.received_screencast_frame = true;
+                if !send_ws_json(
+                    &mut self.client_ws,
+                    &WebTabServerMsg::Frame {
+                        data,
+                        width: self.cur_width,
+                        height: self.cur_height,
+                        session_id: 0,
+                    },
+                )
+                .await
+                {
+                    return Err(());
+                }
+            }
+            return Ok(true);
         }
         Ok(false)
     }
@@ -453,6 +480,7 @@ impl WebTabSession {
                 let Some(params) = val.get("params") else {
                     return Ok(());
                 };
+                self.received_screencast_frame = true;
                 let sid = params.get("sessionId").and_then(Value::as_i64).unwrap_or(0);
                 if !self.client_ack_mode
                     && sid > 0
@@ -535,6 +563,15 @@ impl WebTabSession {
                         json!({ "expression": "document.title", "returnByValue": true }),
                     )
                     .await;
+                if !self.received_screencast_frame && self.pending_screenshot_req.is_none() {
+                    self.pending_screenshot_req = self
+                        .send_cdp_tracked(
+                            active_sid.as_deref(),
+                            "Page.captureScreenshot",
+                            json!({ "format": "jpeg", "quality": 78 }),
+                        )
+                        .await;
+                }
                 self.probe_history().await;
             }
             "Page.frameNavigated" if val.pointer("/params/frame/parentId").is_none() => {
@@ -967,6 +1004,8 @@ pub async fn handle_web_tab_ws(
         pending_history_probe: None,
         pending_title_req: None,
         pending_copy_req: None,
+        received_screencast_frame: false,
+        pending_screenshot_req: None,
     };
 
     loop {
