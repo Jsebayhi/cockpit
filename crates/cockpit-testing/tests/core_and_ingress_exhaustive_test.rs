@@ -1120,3 +1120,125 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
 
     Ok(())
 }
+
+#[test]
+fn workspace_add_and_remove_root_enforces_invariants() -> Result<(), Box<dyn std::error::Error>> {
+    let mut ws = Workspace::new("multi", "/tmp/ws-a")?;
+    ws.add_root("/tmp/ws-b")?;
+    ws.add_root("/tmp/ws-c")?;
+    assert_eq!(
+        ws.extra_roots(),
+        &["/tmp/ws-b".to_owned(), "/tmp/ws-c".to_owned()]
+    );
+
+    ws.remove_root("/tmp/ws-b")?;
+    assert!(!ws.extra_roots().contains(&"/tmp/ws-b".to_owned()));
+    assert_eq!(ws.extra_roots(), &["/tmp/ws-c".to_owned()]);
+
+    ws.remove_root("/tmp/ws-a")?;
+    assert_eq!(ws.root_path(), "/tmp/ws-c");
+    assert!(ws.extra_roots().is_empty());
+
+    assert!(matches!(
+        ws.remove_root("/tmp/ws-c"),
+        Err(DomainError::InvalidWorkspacePath(_))
+    ));
+    assert!(matches!(
+        ws.remove_root("/tmp/nonexistent"),
+        Err(DomainError::InvalidWorkspacePath(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn cockpit_state_mutant_killers() -> Result<(), Box<dyn std::error::Error>> {
+    let mut state = CockpitState::default();
+    let ws1 = Workspace::new("ws1", "/tmp/mk-ws1")?;
+    let ws1_id = ws1.id();
+    let ws2 = Workspace::new("ws2", "/tmp/mk-ws2")?;
+    let ws2_id = ws2.id();
+    state.add_workspace(ws1)?;
+    state.add_workspace(ws2)?;
+    assert_eq!(
+        state
+            .navigation_contexts()
+            .iter()
+            .filter(|c| c.workspace_id() == ws2_id)
+            .count(),
+        1
+    );
+
+    let ctx1 = state
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws1_id)
+        .ok_or("missing ws1 ctx")?
+        .id();
+    let ctx2 = state
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws2_id)
+        .ok_or("missing ws2 ctx")?
+        .id();
+
+    let t1 = TabId::new();
+    let t2 = TabId::new();
+    {
+        let c = state.navigation_context_mut(ctx1)?;
+        c.open_tab(Tab {
+            id: t1,
+            title: "first.rs".to_owned(),
+            payload: TabKind::File {
+                path: "first.rs".to_owned(),
+            },
+        })?;
+        c.open_tab(Tab {
+            id: t2,
+            title: "second.rs".to_owned(),
+            payload: TabKind::File {
+                path: "second.rs".to_owned(),
+            },
+        })?;
+        c.focus_tab(t1)?;
+    }
+
+    let cloned_id = state.clone_navigation_context(ctx1, "cloned-ctx", ws1_id)?;
+    let cloned = state.navigation_context(cloned_id).ok_or("cloned")?;
+    let active_cloned = cloned.active_tab().ok_or("active cloned")?;
+    let active_tab = cloned
+        .tabs()
+        .iter()
+        .find(|t| t.id == active_cloned)
+        .ok_or("cloned tab")?;
+    assert_eq!(active_tab.title, "first.rs");
+
+    let s1 = SessionId::new();
+    let s2 = SessionId::new();
+    state.register_session_in_context(s1, ws1_id, ctx1, "s1", "bash")?;
+    state.register_session_in_context(s2, ws1_id, ctx1, "s2", "bash")?;
+    state.link_session_to_context(s2, cloned_id)?;
+    assert_eq!(state.session_context_id(s2), Some(cloned_id));
+    assert_eq!(state.session_context_id(s1), Some(ctx1));
+
+    state.registry_mut().set_active_session(Some(s2));
+    assert_eq!(state.registry().active_session(), Some(s2));
+
+    let s_ws2 = SessionId::new();
+    state.register_session_in_context(s_ws2, ws2_id, ctx2, "s_ws2", "bash")?;
+    assert!(state.archive_sessions_for_reboot("boot-1"));
+    assert!(state.archive_sessions_for_reboot("boot-2"));
+
+    let s1_new = SessionId::new();
+    let s2_new = SessionId::new();
+    state.register_session_in_context(s1_new, ws1_id, ctx1, "s1_new", "bash")?;
+    state.register_session_in_context(s2_new, ws2_id, ctx2, "s2_new", "bash")?;
+    state.registry_mut().set_active_session(Some(s2_new));
+    state.remove_workspace(ws1_id)?;
+    assert_eq!(state.registry().active_session(), Some(s2_new));
+    assert!(!state.recoverable_sessions().is_empty());
+    assert!(state
+        .recoverable_sessions()
+        .iter()
+        .all(|r| r.workspace_id == ws2_id));
+    Ok(())
+}

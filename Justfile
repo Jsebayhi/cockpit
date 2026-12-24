@@ -24,13 +24,13 @@ dev-up:
         docker run -d \
             --name "{{container}}" \
             --user "$(id -u):$(id -g)" \
-            --memory=2048m --memory-swap=2048m \
-            --cpus=2.0 \
+            --memory=4096m --memory-swap=4096m \
+            --cpus=4.0 \
             --pids-limit=2048 \
             -e HOME=/tmp \
             -e CARGO_HOME=/cargo \
             -e CARGO_TARGET_DIR=/target \
-            -e CARGO_BUILD_JOBS=2 \
+            -e CARGO_BUILD_JOBS=4 \
             -e XDG_CONFIG_HOME=/tmp/xdg/config \
             -e XDG_DATA_HOME=/tmp/xdg/data \
             -e XDG_STATE_HOME=/tmp/xdg/state \
@@ -89,7 +89,26 @@ coverage: dev-up
 
 # Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
 mutants: dev-up
-    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+
+# Fast diff-only mutation check for unpushed/working changes in cockpit-core & cockpit-ingress
+mutants-diff base="origin/main": dev-up
+    #!/usr/bin/env bash
+    set -euo pipefail
+    BASE_SHA="$(git merge-base {{base}} HEAD 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || echo "")"
+    if [ -z "$BASE_SHA" ]; then
+      just mutants
+      exit 0
+    fi
+    DIFF_FILE=".docker-cache/mutants.diff"
+    mkdir -p .docker-cache
+    git diff "$BASE_SHA" -- crates/cockpit-core crates/cockpit-ingress > "$DIFF_FILE"
+    if [ ! -s "$DIFF_FILE" ]; then
+      echo "==> No changes in cockpit-core or cockpit-ingress since ${BASE_SHA:0:7} — skipping mutants."
+      exit 0
+    fi
+    echo "==> Running diff-only cargo-mutants against ${BASE_SHA:0:7}..."
+    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants -j 4 --in-diff "/workspace/${DIFF_FILE}" --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
 
 # Build a stripped single-binary release executable (cockpitd) into ./dist/
 release: dev-up
@@ -116,8 +135,8 @@ stop-all:
     for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^cockpit-' || true); do tmux kill-session -t "$s" 2>/dev/null || true; done
     @if [ -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" ]; then tmux -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" kill-server 2>/dev/null || true; fi
 
-# Cut a versioned release (default: minor bump), tag, push to origin, and hot-redeploy
-ship bump="minor":
+# Trigger a remote GitHub Actions release (bump, tag, full verify, and binary upload)
+ship bump="patch":
     ./scripts/ship.sh {{bump}}
 
 # Independently enable/disable/inspect Home LAN HTTPS access (Gateway-MAC pinned + pairing cookie)

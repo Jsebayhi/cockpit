@@ -1,14 +1,12 @@
-# Cockpit — GitHub Actions CI/CD Pipeline
-# Strategy: Trunk-Based Development (push directly to `main`, release on `v*` tags).
+# Cockpit — GitHub Actions CI Pipeline
+# Strategy: Trunk-Based Development (fast CI on `main`; releases via `release.yml`).
 
-name: CI & Release
+name: CI
 
 on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   pull_request:
     branches:
       - main
@@ -24,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install system toolchain
         run: |
@@ -46,7 +46,7 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
-      - name: Verify workspace (check, clippy, fmt, deny, nextest, coverage, mutants)
+      - name: Verify workspace (check, clippy, fmt, deny, nextest, coverage)
         run: |
           cargo check --workspace
           cargo clippy --workspace --all-targets -- -D warnings
@@ -55,21 +55,50 @@ jobs:
           cargo nextest run --workspace
           cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
           cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
-          cargo mutants --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+
+      - name: Mutation test gate (full on release tags, diff-only on pushes/PRs)
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "==> Release tag ${GITHUB_REF}: running full parallel cargo-mutants sweep..."
+            cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+          else
+            if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+              git fetch origin "${GITHUB_BASE_REF}" --depth=1 || true
+              DIFF_RANGE="origin/${GITHUB_BASE_REF}...HEAD"
+            else
+              BEFORE="${{ github.event.before }}"
+              if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+                DIFF_RANGE="${BEFORE}..HEAD"
+              else
+                DIFF_RANGE="HEAD~1..HEAD"
+              fi
+            fi
+            echo "==> Running diff-only cargo-mutants over ${DIFF_RANGE}..."
+            git diff "${DIFF_RANGE}" -- crates/cockpit-core crates/cockpit-ingress > /tmp/changes.diff
+            if [ -s /tmp/changes.diff ]; then
+              cargo mutants -j 4 --in-diff /tmp/changes.diff --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+            else
+              echo "==> No changes in cockpit-core or cockpit-ingress — skipping mutants."
+            fi
+          fi
 
   ui-e2e:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Install Rust toolchain, mold, tmux, and Playwright Chromium
+      - name: Install Rust 1.90.0
+        uses: dtolnay/rust-toolchain@1.90.0
+
+      - name: Install system deps and Playwright Chromium
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux
-          rustup toolchain install 1.90.0 --profile minimal
-          rustup default 1.90.0
-          python3 -m pip install --upgrade pip pytest playwright
-          python3 -m playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip pytest playwright
+          .venv/bin/playwright install --with-deps chromium
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4
@@ -97,33 +126,4 @@ jobs:
           cargo build --release --package cockpitd
           mkdir -p dist
           cp target/release/cockpitd dist/cockpitd
-          python3 -m pytest -v tests/ui/
-
-  release:
-    needs: [verify, ui-e2e]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    container:
-      image: rust:1.90.0-slim-bookworm
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: |
-          apt-get update && apt-get install -y --no-install-recommends \
-            ca-certificates git mold
-
-      - name: Build stripped release binary
-        run: |
-          cargo build --release --package cockpitd
-          strip target/release/cockpitd
-          mkdir -p dist
-          cp target/release/cockpitd "dist/cockpitd-${GITHUB_REF_NAME}-linux-x86_64"
-
-      - name: Upload release binary
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/cockpitd-*-linux-x86_64
+          .venv/bin/pytest -v tests/ui/
