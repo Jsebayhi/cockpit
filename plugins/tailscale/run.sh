@@ -29,11 +29,11 @@ write_status() {
 
 CLEAN_STOP=0
 LOGS_PID=""
-# shellcheck disable=SC2317 # Invoked indirectly via trap
+# shellcheck disable=SC2317,SC2329 # Invoked indirectly via trap
 on_signal() {
   CLEAN_STOP=1
 }
-# shellcheck disable=SC2317 # Invoked indirectly via trap
+# shellcheck disable=SC2317,SC2329 # Invoked indirectly via trap
 cleanup() {
   if [ -n "${LOGS_PID}" ]; then
     kill "${LOGS_PID}" >/dev/null 2>&1 || true
