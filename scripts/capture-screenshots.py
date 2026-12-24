@@ -131,6 +131,25 @@ def main() -> None:
         )
         ws_id = ws_resp["id"]
 
+        demo_script = (
+            "printf '"
+            "\\033[1;36m◆ Antigravity CLI\\033[0m · \\033[2mcockpit-demo\\033[0m\\n"
+            "\\033[2m──────────────────────────────────────────\\033[0m\\n"
+            "\\033[1;34m>\\033[0m Add budget guard to ServerConfig and verify tests\\n\\n"
+            "\\033[33m● Reading\\033[0m src/main.rs (lines 1-42)\\n"
+            "\\033[33m● Editing\\033[0m src/main.rs (+14/-2)\\n"
+            "  \\033[32m+ pub fn validate_session_budget(active: usize, cfg: &ServerConfig) -> bool {\\033[0m\\n"
+            "  \\033[32m+     active < cfg.max_sessions\\033[0m\\n"
+            "  \\033[32m+ }\\033[0m\\n\\n"
+            "\\033[36m$ cargo nextest run --workspace\\033[0m\\n"
+            "  \\033[32mPASS\\033[0m [0.012s] cockpit_core::budget_check\\n"
+            "  \\033[32mPASS\\033[0m [0.018s] cockpit_ingress::default_deny\\n"
+            "  \\033[32mPASS\\033[0m [0.041s] cockpitd::monitor::working_cues\\n"
+            "\\033[1;32m✓ Summary: 46 tests run: 46 passed, 0 skipped\\033[0m\\n\\n"
+            "\\033[1;35m◇ Ready\\033[0m — waiting for next instruction.\\n"
+            "\\033[1;32m➜\\033[0m '; "
+            "exec bash --norc"
+        )
         api_post(
             base_url,
             "/api/v1/sessions",
@@ -138,11 +157,7 @@ def main() -> None:
                 "workspace_id": ws_id,
                 "name": "agent-refactor",
                 "command": "bash",
-                "args": [
-                    "--norc",
-                    "-c",
-                    "printf '\\033[1;36m[agent-refactor]\\033[0m Ready in %s\\n$ cargo test --workspace\\n\\033[32m   46 passed, 0 failed\\033[0m\\n$ ' \"$PWD\"; exec bash --norc",
-                ],
+                "args": ["--norc", "-c", demo_script],
                 "mouse_mode": True,
             },
         )
