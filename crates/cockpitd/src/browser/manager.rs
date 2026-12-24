@@ -281,6 +281,8 @@ async fn spawn_headless_browser(bctx_id: &BrowsingContextId) -> Result<ManagedBr
 
     let mut cmd = tokio::process::Command::new(browser_bin);
     cmd.arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--disable-dev-shm-usage")
         .arg(user_data_arg)
         .arg(format!("--remote-debugging-port={debug_port}"))
         .arg("--remote-debugging-address=127.0.0.1")
