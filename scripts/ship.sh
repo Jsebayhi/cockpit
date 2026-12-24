@@ -47,8 +47,9 @@ echo "==> Updating Cargo.lock and running full release gates (verify + coverage 
 just verify
 just coverage
 just test-ui
+just screenshots
 
-git add Cargo.toml Cargo.lock
+git add Cargo.toml Cargo.lock docs/assets/
 git commit -m "release: ${TAG}"
 git tag -a "${TAG}" -m "Cockpit ${TAG}"
 

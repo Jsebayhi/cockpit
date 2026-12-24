@@ -166,3 +166,26 @@ test-ui python="": release
     else
       nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
     fi
+
+# Regenerate up-to-date README screenshots in docs/assets/ using a hermetic demo daemon
+screenshots python="": release
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PY="{{python}}"
+    if [ -z "$PY" ]; then
+      if [ -x ".venv/bin/python" ]; then
+        PY=".venv/bin/python"
+      else
+        PY="python3"
+      fi
+    fi
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -- true 2>/dev/null; then
+      systemd-run --user --scope --quiet \
+        -p CPUQuota=150% \
+        -p MemoryHigh=2G \
+        -p MemoryMax=3G \
+        -p TasksMax=1024 \
+        -- nice -n 10 ionice -c 2 -n 7 "$PY" scripts/capture-screenshots.py
+    else
+      nice -n 10 ionice -c 2 -n 7 "$PY" scripts/capture-screenshots.py
+    fi
