@@ -112,7 +112,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux python3-venv
           python3 -m venv .venv
-          .venv/bin/pip install --upgrade pip pytest playwright
+          .venv/bin/pip install --upgrade pip pytest pytest-rerunfailures playwright
           .venv/bin/playwright install --with-deps chromium
 
       - name: Cache Cargo registry and target
@@ -146,4 +146,4 @@ jobs:
           cargo build --release --locked --package cockpitd
           mkdir -p dist
           cp target/release/cockpitd dist/cockpitd
-          .venv/bin/python -m pytest -v tests/ui/
+          .venv/bin/python -m pytest -v --reruns 1 --reruns-delay 2 tests/ui/

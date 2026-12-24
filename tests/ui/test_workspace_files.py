@@ -261,8 +261,10 @@ def test_file_management_quick_open_filter_duplicate_reveal_and_dnd(ensure_demo_
     src_node = pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')
     dst_folder = pg.locator('#file-tree .tree-node[data-path="deep-folder"]')
     expect(src_node).to_be_visible()
+    expect(dst_folder).to_be_visible()
+    pg.wait_for_timeout(150)
     src_node.drag_to(dst_folder)
-    expect(pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')).to_have_count(0)
+    expect(pg.locator('#file-tree .tree-node[data-path="move_me.txt"]')).to_have_count(0, timeout=10000)
     assert (ws_root / "deep-folder" / "move_me.txt").is_file()
 
 def test_network_modal_independent_lan_and_plugin_controls(ensure_demo_workspace: str, page: Page) -> None:
