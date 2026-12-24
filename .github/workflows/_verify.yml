@@ -1,0 +1,144 @@
+# Reusable verification workflow shared by CI and Release pipelines.
+
+name: Verify
+
+on:
+  workflow_call:
+    inputs:
+      mutants_mode:
+        description: "Mutation testing scope ('diff' or 'full')"
+        required: false
+        default: "diff"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rust-verify:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust 1.90.0 toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: clippy, rustfmt, llvm-tools-preview
+
+      - name: Install Rust verification tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest, cargo-deny, cargo-llvm-cov, cargo-mutants
+
+      - name: Install system deps (mold, tmux, shellcheck)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux shellcheck
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-verify-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Lint shell scripts
+        run: |
+          shellcheck -s sh install.sh
+          shellcheck scripts/*.sh plugins/*/*.sh
+
+      - name: Check, Clippy, fmt, cargo-deny, nextest, and coverage gates
+        run: |
+          cargo check --workspace --locked
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo fmt --check
+          cargo deny check
+          cargo nextest run --workspace
+          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
+
+      - name: Mutation test gate (${{ inputs.mutants_mode }})
+        run: |
+          if [ "${{ inputs.mutants_mode }}" = "full" ]; then
+            echo "==> Running full parallel cargo-mutants sweep..."
+            cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+          else
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              git fetch origin "${{ github.base_ref }}" --depth=1 || true
+              DIFF_RANGE="origin/${{ github.base_ref }}...HEAD"
+            else
+              BEFORE="${{ github.event.before }}"
+              if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+                DIFF_RANGE="${BEFORE}..HEAD"
+              else
+                DIFF_RANGE="HEAD~1..HEAD"
+              fi
+            fi
+            echo "==> Running diff-only cargo-mutants over ${DIFF_RANGE}..."
+            git diff "${DIFF_RANGE}" -- crates/cockpit-core crates/cockpit-ingress > /tmp/changes.diff
+            if [ -s /tmp/changes.diff ]; then
+              cargo mutants -j 4 --in-diff /tmp/changes.diff --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+            else
+              echo "==> No changes in cockpit-core or cockpit-ingress — skipping mutants."
+            fi
+          fi
+
+  ui-e2e:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust 1.90.0 toolchain
+        uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Install system deps and Playwright Chromium
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip pytest playwright
+          .venv/bin/playwright install --with-deps chromium
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-ui-e2e-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Static frontend hygiene and SRI check
+        run: |
+          python3 - <<'PYEOF'
+          import re
+          from pathlib import Path
+          for css in sorted(Path("crates/cockpitd/static/css").glob("*.css")):
+              txt = css.read_text(encoding="utf-8")
+              assert txt.count("{") == txt.count("}"), f"Unbalanced braces in {css}"
+          html = Path("crates/cockpitd/static/index.html").read_text(encoding="utf-8")
+          assert not re.search(r"\bon[a-z]+\s*=", html), "Inline on*= handler found in index.html"
+          cdn_tags = re.findall(r"<(?:script|link)\b[^>]*cdn\.jsdelivr\.net[^>]*>", html)
+          assert cdn_tags, "Expected jsDelivr CDN tags in index.html"
+          for tag in cdn_tags:
+              assert 'integrity="sha384-' in tag, f"Missing SRI sha384 on CDN tag: {tag}"
+              assert 'crossorigin="anonymous"' in tag, f"Missing crossorigin=anonymous on CDN tag: {tag}"
+          PYEOF
+
+      - name: Build cockpitd and run Playwright UI E2E suite
+        run: |
+          cargo build --release --locked --package cockpitd
+          mkdir -p dist
+          cp target/release/cockpitd dist/cockpitd
+          .venv/bin/python -m pytest -v tests/ui/

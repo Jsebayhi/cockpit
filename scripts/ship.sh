@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Trigger the remote GitHub Actions Release workflow (version bump, tag, build, and GitHub Release).
+# Cut and push a semver release tag (`vX.Y.Z`) to trigger the GitHub Actions Release pipeline.
 set -euo pipefail
 
 BUMP="${1:-patch}"
@@ -19,35 +19,41 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-git fetch origin main --quiet || true
-if [ -n "$(git rev-list origin/main..HEAD 2>/dev/null || true)" ]; then
-  echo "error: you have unpushed commits on main; run 'git push origin main' before 'just ship'" >&2
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [ "$BRANCH" != "main" ]; then
+  echo "error: 'just ship' must be run from 'main' (current branch: ${BRANCH})" >&2
   exit 1
 fi
 
-TOKEN="${GITHUB_TOKEN:-}"
-if [ -z "$TOKEN" ]; then
-  for env_file in "$REPO_ROOT/../../.env" "${XDG_CONFIG_HOME:-$HOME/.config}/cockpit/github.env"; do
-    if [ -f "$env_file" ]; then
-      TOKEN="$(grep -E '^GITHUB_TOKEN=' "$env_file" | head -n 1 | cut -d= -f2- | tr -d "\"'\r" || true)"
-      [ -n "$TOKEN" ] && break
-    fi
-  done
-fi
+git fetch origin main --tags --quiet
 
-if [ -z "$TOKEN" ]; then
-  echo "error: GITHUB_TOKEN not found; set GITHUB_TOKEN or trigger Release manually at:" >&2
-  echo "  https://github.com/Jsebayhi/cockpit/actions/workflows/release.yml" >&2
+LOCAL_SHA="$(git rev-parse HEAD)"
+REMOTE_SHA="$(git rev-parse origin/main)"
+if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
+  echo "error: local main (${LOCAL_SHA:0:7}) does not match origin/main (${REMOTE_SHA:0:7}); push or pull first" >&2
   exit 1
 fi
 
-echo "==> Triggering GitHub Actions Release workflow (bump=${BUMP})..."
-curl -fsS -X POST \
-  -H "Accept: application/vnd.github+json" \
-  -H "Authorization: Bearer ${TOKEN}" \
-  -H "X-GitHub-Api-Version: 2022-11-28" \
-  "https://api.github.com/repos/Jsebayhi/cockpit/actions/workflows/release.yml/dispatches" \
-  -d "{\"ref\":\"main\",\"inputs\":{\"bump\":\"${BUMP}\"}}"
+LATEST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+if [ -n "$LATEST_TAG" ] && ! git diff --quiet "$LATEST_TAG"..HEAD -- crates/cockpitd/static/; then
+  echo "note: frontend static assets changed since ${LATEST_TAG}; consider running 'just screenshots' if UI changed."
+fi
 
-echo "==> Release workflow dispatched! Watch progress at:"
+BASE_VER="${LATEST_TAG#v}"
+if [ -z "$BASE_VER" ]; then
+  BASE_VER="0.0.0"
+fi
+IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+case "$BUMP" in
+  major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+  minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+  patch) PATCH=$((PATCH + 1)) ;;
+esac
+NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+
+echo "==> Creating and pushing release tag ${NEXT_TAG} (from ${LATEST_TAG:-initial})..."
+git tag -a "$NEXT_TAG" -m "Cockpit ${NEXT_TAG}"
+git push origin "$NEXT_TAG"
+
+echo "==> Tag ${NEXT_TAG} pushed! Watch the Release pipeline at:"
 echo "    https://github.com/Jsebayhi/cockpit/actions/workflows/release.yml"

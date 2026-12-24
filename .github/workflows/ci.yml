@@ -1,5 +1,4 @@
-# Cockpit — GitHub Actions CI Pipeline
-# Strategy: Trunk-Based Development (fast CI on `main`; releases via `release.yml`).
+# Cockpit — Continuous Integration Pipeline (Trunk-Based Development on `main`)
 
 name: CI
 
@@ -11,122 +10,15 @@ on:
     branches:
       - main
 
-env:
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    container:
-      image: rust:1.90.0-slim-bookworm
-    steps:
-      - name: Install system toolchain
-        run: |
-          apt-get update && apt-get install -y --no-install-recommends \
-            ca-certificates curl git mold tmux
-          rustup component add clippy rustfmt llvm-tools-preview
-          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/bin
-          curl -LsSf "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
-            | tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
-          curl -LsSf "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar zxf - -C /usr/local/bin
-          cargo install --locked --version 27.1.0 cargo-mutants
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/cargo/registry
-            /usr/local/cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-
-      - name: Verify workspace (check, clippy, fmt, deny, nextest, coverage)
-        run: |
-          cargo check --workspace
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo fmt --check
-          cargo deny check
-          cargo nextest run --workspace
-          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
-          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
-
-      - name: Mutation test gate (full on release tags, diff-only on pushes/PRs)
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            echo "==> Release tag ${GITHUB_REF}: running full parallel cargo-mutants sweep..."
-            cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
-          else
-            git config --global --add safe.directory "$GITHUB_WORKSPACE"
-            if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-              git fetch origin "${GITHUB_BASE_REF}" --depth=1 || true
-              DIFF_RANGE="origin/${GITHUB_BASE_REF}...HEAD"
-            else
-              BEFORE="${{ github.event.before }}"
-              if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
-                DIFF_RANGE="${BEFORE}..HEAD"
-              else
-                DIFF_RANGE="HEAD~1..HEAD"
-              fi
-            fi
-            echo "==> Running diff-only cargo-mutants over ${DIFF_RANGE}..."
-            git diff "${DIFF_RANGE}" -- crates/cockpit-core crates/cockpit-ingress > /tmp/changes.diff
-            if [ -s /tmp/changes.diff ]; then
-              cargo mutants -j 4 --in-diff /tmp/changes.diff --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
-            else
-              echo "==> No changes in cockpit-core or cockpit-ingress — skipping mutants."
-            fi
-          fi
-
-  ui-e2e:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install Rust 1.90.0
-        uses: dtolnay/rust-toolchain@1.90.0
-        with:
-          components: clippy, rustfmt
-
-      - name: Install system deps and Playwright Chromium
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends mold tmux python3-venv
-          python3 -m venv .venv
-          .venv/bin/pip install --upgrade pip pytest playwright
-          .venv/bin/playwright install --with-deps chromium
-
-      - name: Cache Cargo registry and target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-ui-e2e-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-
-      - name: Static frontend hygiene check (CSS braces & zero inline handlers)
-        run: |
-          python3 - <<'PYEOF'
-          import re
-          from pathlib import Path
-          for css in sorted(Path("crates/cockpitd/static/css").glob("*.css")):
-              txt = css.read_text(encoding="utf-8")
-              assert txt.count("{") == txt.count("}"), f"Unbalanced braces in {css}"
-          html = Path("crates/cockpitd/static/index.html").read_text(encoding="utf-8")
-          assert not re.search(r"\bon[a-z]+\s*=", html), "Inline on*= handler found in index.html"
-          PYEOF
-
-      - name: Build cockpitd and run Playwright UI E2E suite
-        run: |
-          cargo build --release --package cockpitd
-          mkdir -p dist
-          cp target/release/cockpitd dist/cockpitd
-          .venv/bin/python -m pytest -v tests/ui/
+    uses: ./.github/workflows/_verify.yml
+    with:
+      mutants_mode: diff
