@@ -5,7 +5,7 @@ Cockpit exposes local workspaces and interactive `tmux` sessions through a singl
 ## Security Architecture Summary
 
 - **Default-Deny Networking:** `cockpitd` binds strictly to `127.0.0.1:7000` (loopback only) by default. Loopback requests enforce a `Host` allowlist (DNS-rebinding defense) and same-origin `Origin` checks.
-- **Opt-In Home LAN HTTPS:** Disabled by default. When enabled, binds a separate self-signed TLS listener pinned to the host's default-gateway MAC address (automatically shuts down if you leave your home network) and requires a 256-bit pairing token (`__Host-cockpit_lan` `SameSite=Strict` cookie).
+- **Opt-In Home LAN HTTPS:** Disabled by default. When enabled, binds a separate self-signed TLS listener pinned to the host's default-gateway MAC address (automatically shuts down if you leave your home network) and requires a user-defined LAN password (stored as an Argon2id hash, verified via `__Host-cockpit_lan` `SameSite=Strict` cookie).
 - **Opt-In Remote Access via Isolated Plugin:** Remote VPN access is decoupled into an optional `systemd --user` plugin (`plugins/tailscale/`) running `tailscaled` in userspace mode inside a dropped-capabilities container proxying over a `0600` Unix socket (`$XDG_RUNTIME_DIR/cockpit/ingress/remote-ingress.sock`), authenticated strictly via `Tailscale-User-Login` against an explicit user allowlist.
 - **Zero Unsafe Rust:** The entire workspace enforces `#![forbid(unsafe_code)]` and denies `unwrap_used`, `expect_used`, `panic`, and `indexing_slicing` in Clippy.
 - **Filesystem Containment:** Every file read, write, rename, duplicate, upload, and Git check canonicalizes paths strictly inside configured workspace roots, rejects `..` and escaping symlinks, and protects Cockpit's own config/state paths.
