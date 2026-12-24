@@ -63,3 +63,6 @@ inherits = "release"
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
+
+[profile.dev.package."*"]
+debug = false
