@@ -71,7 +71,7 @@ jobs:
         run: |
           if [ "${{ inputs.mutants_mode }}" = "full" ]; then
             echo "==> Running full parallel cargo-mutants sweep..."
-            cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+            cargo mutants -j 2 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
           else
             if [ "${{ github.event_name }}" = "pull_request" ]; then
               git fetch origin "${{ github.base_ref }}" --depth=1 || true
@@ -87,7 +87,7 @@ jobs:
             echo "==> Running diff-only cargo-mutants over ${DIFF_RANGE}..."
             git diff "${DIFF_RANGE}" -- crates/cockpit-core crates/cockpit-ingress > /tmp/changes.diff
             if [ -s /tmp/changes.diff ]; then
-              cargo mutants -j 4 --in-diff /tmp/changes.diff --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+              cargo mutants -j 2 --in-diff /tmp/changes.diff --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
             else
               echo "==> No changes in cockpit-core or cockpit-ingress — skipping mutants."
             fi
