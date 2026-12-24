@@ -92,6 +92,8 @@ jobs:
 
       - name: Install Rust 1.90.0
         uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: clippy, rustfmt
 
       - name: Install system deps and Playwright Chromium
         run: |
