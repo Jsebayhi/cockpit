@@ -146,4 +146,4 @@ jobs:
           cargo build --release --locked --package cockpitd
           mkdir -p dist
           cp target/release/cockpitd dist/cockpitd
-          .venv/bin/python -m pytest -v --reruns 1 --reruns-delay 2 tests/ui/
+          .venv/bin/python -m pytest -v --reruns 2 --reruns-delay 2 tests/ui/

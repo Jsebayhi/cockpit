@@ -22,11 +22,13 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
     expect(pg.locator("#web-tab-modal")).to_be_visible()
     expect(pg.locator("#web-tab-bctx-select")).to_contain_text("Personal")
 
-    # 2. Create a new "Work" Browsing Context (purple badge)
-    pg.fill("#web-bctx-new-name", "Work")
+    # 2. Create a new unique "Work*" Browsing Context (purple badge)
+    bctx_name = f"Work{int(time.time() * 1000) % 100000}"
+    bctx_id = bctx_name.lower()
+    pg.fill("#web-bctx-new-name", bctx_name)
     pg.select_option("#web-bctx-new-color", "#a371f7")
     pg.locator("#btn-create-bctx").click()
-    expect(pg.locator("#web-tab-bctx-select")).to_have_value("work")
+    expect(pg.locator("#web-tab-bctx-select")).to_have_value(bctx_id)
 
     # 3. Reject non-http(s) URLs (e.g. file://)
     pg.fill("#web-tab-url", "file:///etc/passwd")
@@ -83,13 +85,13 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
         pg.locator("#btn-submit-web-tab").click()
         expect(pg.locator("#web-tab-modal")).not_to_be_visible()
 
-        web_tab = pg.locator('#tab-bar .tab.active[data-bctx="work"]')
+        web_tab = pg.locator(f'#tab-bar .tab.active[data-bctx="{bctx_id}"]')
         expect(web_tab).to_be_visible()
         expect(web_tab).to_contain_text("Q4 Slides")
         expect(pg.locator("#web-tab-viewer")).to_be_visible()
         expect(pg.locator("#web-tab-canvas")).to_be_visible()
         expect(pg.locator("#web-tab-url-bar")).to_have_value(demo_url)
-        expect(pg.locator("#btn-web-bctx-pill")).to_contain_text("Work")
+        expect(pg.locator("#btn-web-bctx-pill")).to_contain_text(bctx_name)
 
         # Clickable Browsing Context pill reveals Native Chrome action on localhost
         pg.locator("#btn-web-bctx-pill").click()
@@ -133,7 +135,7 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
 
         # 5. Reload page -> Web Tab and BrowsingContext persist cleanly
         pg.reload(wait_until="networkidle")
-        expect(pg.locator('#tab-bar .tab.active[data-bctx="work"]')).to_be_visible()
+        expect(pg.locator(f'#tab-bar .tab.active[data-bctx="{bctx_id}"]')).to_be_visible()
         expect(pg.locator("#web-tab-viewer")).to_be_visible()
 
         # 6. Switch to a File tab and back to Web Tab, then close Web Tab and verify Escape closes modal
@@ -141,10 +143,10 @@ def test_browsing_contexts_and_web_tabs_lifecycle(ensure_demo_workspace: str, ma
         pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
         expect(pg.locator("#web-tab-viewer")).not_to_be_visible()
         expect(pg.locator("#monaco-host")).to_be_visible()
-        pg.locator('#tab-bar .tab[data-bctx="work"]').click()
+        pg.locator(f'#tab-bar .tab[data-bctx="{bctx_id}"]').click()
         expect(pg.locator("#web-tab-viewer")).to_be_visible()
-        pg.locator('#tab-bar .tab[data-bctx="work"] .tab-close').click()
-        expect(pg.locator('#tab-bar .tab[data-bctx="work"]')).to_have_count(0)
+        pg.locator(f'#tab-bar .tab[data-bctx="{bctx_id}"] .tab-close').click()
+        expect(pg.locator(f'#tab-bar .tab[data-bctx="{bctx_id}"]')).to_have_count(0)
         pg.locator("#btn-new-web-tab").click()
         expect(pg.locator("#web-tab-modal")).to_be_visible()
         pg.keyboard.press("Escape")
