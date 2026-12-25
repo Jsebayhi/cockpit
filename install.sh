@@ -51,40 +51,50 @@ fetch_file() {
   url="$1"
   dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 -o "$dest" "$url"
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$dest" "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" "$url"
+    wget -qO "$dest" --https-only "$url"
   else
     err "either 'curl' or 'wget' is required"
   fi
 }
 
+validate_semver_tag() {
+  raw="${1#v}"
+  raw="${raw#V}"
+  [ -n "$raw" ] || err "release version cannot be empty"
+  major="${raw%%.*}"
+  rest="${raw#*.}"
+  [ "$rest" != "$raw" ] || err "invalid semver version '$1' (expected vMAJOR.MINOR.PATCH)"
+  minor="${rest%%.*}"
+  patch="${rest#*.}"
+  [ "$patch" != "$rest" ] || err "invalid semver version '$1' (expected vMAJOR.MINOR.PATCH)"
+  for seg in "$major" "$minor" "$patch"; do
+    case "$seg" in
+      ""|*[!0-9]*)
+        err "invalid semver version '$1' (expected numeric vMAJOR.MINOR.PATCH)"
+        ;;
+    esac
+  done
+  printf 'v%s.%s.%s' "$major" "$minor" "$patch"
+}
+
 resolve_version() {
   if [ -n "${COCKPIT_VERSION:-}" ]; then
-    raw="${COCKPIT_VERSION#v}"
-    raw="${raw#V}"
-    [ -n "$raw" ] || err "COCKPIT_VERSION cannot be empty"
-    printf 'v%s' "$raw"
+    validate_semver_tag "${COCKPIT_VERSION}"
     return 0
   fi
 
   if command -v curl >/dev/null 2>&1; then
-    eff_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+    eff_url="$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
   elif command -v wget >/dev/null 2>&1; then
-    eff_url="$(wget --max-redirect=10 -S -O /dev/null "https://github.com/${REPO}/releases/latest" 2>&1 | sed -n 's/^[[:space:]]*Location: //p' | tail -n 1 | tr -d '\r')"
+    eff_url="$(wget --https-only --max-redirect=10 -S -O /dev/null "https://github.com/${REPO}/releases/latest" 2>&1 | sed -n 's/^[[:space:]]*Location: //p' | tail -n 1 | tr -d '\r')"
   else
     err "either 'curl' or 'wget' is required"
   fi
 
   tag="${eff_url##*/}"
-  case "$tag" in
-    v[0-9]*)
-      printf '%s' "$tag"
-      ;;
-    *)
-      err "failed to resolve latest Cockpit release tag from GitHub (got: '$tag')"
-      ;;
-  esac
+  validate_semver_tag "$tag"
 }
 
 verify_sha256() {
@@ -127,11 +137,13 @@ main() {
   say "==> Verifying SHA-256 checksum..."
   verify_sha256 "${TMPDIR}/SHA256SUMS.txt" "${ARCHIVE}" "${TMPDIR}/${ARCHIVE}"
 
-  tar -xzf "${TMPDIR}/${ARCHIVE}" -C "${TMPDIR}"
-  [ -f "${TMPDIR}/cockpitd" ] || err "archive did not contain 'cockpitd' binary"
+  tar --no-same-owner --no-same-permissions -xzf "${TMPDIR}/${ARCHIVE}" -C "${TMPDIR}" cockpitd
+  if [ ! -f "${TMPDIR}/cockpitd" ] || [ -L "${TMPDIR}/cockpitd" ]; then
+    err "archive did not contain regular 'cockpitd' binary"
+  fi
 
   mkdir -p "${INSTALL_DIR}"
-  STAGED="${INSTALL_DIR}/.cockpitd.new.$$"
+  STAGED="$(mktemp "${INSTALL_DIR}/.cockpitd.new.XXXXXX")"
   cp "${TMPDIR}/cockpitd" "${STAGED}"
   chmod 0755 "${STAGED}"
   mv -f "${STAGED}" "${INSTALL_DIR}/cockpitd"

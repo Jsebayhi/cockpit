@@ -7,25 +7,38 @@ import re
 from pathlib import Path
 
 
+def fail(msg: str) -> None:
+    raise SystemExit(f"Frontend hygiene check failed: {msg}")
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     static_dir = root / "crates" / "cockpitd" / "static"
 
     for css in sorted((static_dir / "css").glob("*.css")):
         txt = css.read_text(encoding="utf-8")
-        assert txt.count("{") == txt.count("}"), f"Unbalanced braces in {css}"
+        if txt.count("{") != txt.count("}"):
+            fail(f"Unbalanced braces in {css}")
 
     html_path = static_dir / "index.html"
     html = html_path.read_text(encoding="utf-8")
-    assert not re.search(r"\bon[a-z]+\s*=", html), f"Inline on*= handler found in {html_path}"
+    if re.search(r"\bon[a-z]+\s*=", html, re.IGNORECASE):
+        fail(f"Inline on*= handler found in {html_path}")
 
-    cdn_tags = re.findall(r"<(?:script|link)\b[^>]*cdn\.jsdelivr\.net[^>]*>", html)
-    assert cdn_tags, f"Expected jsDelivr CDN tags in {html_path}"
-    for tag in cdn_tags:
-        assert 'integrity="sha384-' in tag, f"Missing SRI sha384 on CDN tag: {tag}"
-        assert 'crossorigin="anonymous"' in tag, f"Missing crossorigin=anonymous on CDN tag: {tag}"
+    ext_tags = re.findall(
+        r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*[\"']https?://[^\"']+[\"'][^>]*>",
+        html,
+        re.IGNORECASE,
+    )
+    if not ext_tags:
+        fail(f"Expected external CDN tags in {html_path}")
+    for tag in ext_tags:
+        if not re.search(r'integrity\s*=\s*"sha384-[A-Za-z0-9+/=]{64}"', tag):
+            fail(f"Missing valid SRI sha384 on external tag: {tag}")
+        if not re.search(r'crossorigin\s*=\s*"anonymous"', tag):
+            fail(f"Missing crossorigin=anonymous on external tag: {tag}")
 
-    print(f"Frontend hygiene & SRI check passed ({len(cdn_tags)} CDN assets verified).")
+    print(f"Frontend hygiene & SRI check passed ({len(ext_tags)} CDN assets verified).")
 
 
 if __name__ == "__main__":

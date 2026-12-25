@@ -106,9 +106,10 @@ jobs:
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
-        continue-on-error: true
         with:
-          subject-path: dist/cockpitd-*-x86_64-unknown-linux-musl.tar.gz
+          subject-path: |
+            dist/cockpitd-*-x86_64-unknown-linux-musl.tar.gz
+            dist/install.sh
 
       - name: Create GitHub Release
         env:

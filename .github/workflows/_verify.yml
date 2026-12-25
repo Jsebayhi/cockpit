@@ -69,16 +69,21 @@ jobs:
           cargo llvm-cov report --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
       - name: Mutation test gate (${{ inputs.mutants_mode }})
+        env:
+          MUTANTS_MODE: ${{ inputs.mutants_mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
-          if [ "${{ inputs.mutants_mode }}" = "full" ]; then
+          if [ "${MUTANTS_MODE}" = "full" ]; then
             echo "==> Running full parallel cargo-mutants sweep..."
             env -u CARGO_TARGET_DIR cargo mutants -j 2 --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
           else
-            if [ "${{ github.event_name }}" = "pull_request" ]; then
-              git fetch origin "${{ github.base_ref }}" || true
-              DIFF_RANGE="origin/${{ github.base_ref }}...HEAD"
+            if [ "${EVENT_NAME}" = "pull_request" ]; then
+              git fetch origin "${BASE_REF}" || true
+              DIFF_RANGE="origin/${BASE_REF}...HEAD"
             else
-              BEFORE="${{ github.event.before }}"
+              BEFORE="${EVENT_BEFORE}"
               if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
                 DIFF_RANGE="${BEFORE}..HEAD"
               elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
