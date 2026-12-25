@@ -83,7 +83,7 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(ensure_demo_workspa
         data={
             "path": "xss-test.md",
             "etag": etag,
-            "content": '# Safe Heading\n\n![Embedded Pic](md-pic.png)\n\n<script>window.top.__xss_pwned=2</script><img src=x onerror="window.top.__xss_pwned=3">',
+            "content": '# Safe Heading\n\n[Open Local File](file_a.txt)\n\n![Embedded Pic](md-pic.png)\n\n<script>window.top.__xss_pwned=2</script><img src=x onerror="window.top.__xss_pwned=3">',
         },
     )
     pg.locator('#file-tree .tree-node[data-path="xss-test.md"]').click()
@@ -103,6 +103,12 @@ def test_version_badge_and_sandboxed_markdown_xss_protection(ensure_demo_workspa
     srcdoc = iframe.get_attribute("srcdoc") or ""
     assert "Content-Security-Policy" in srcdoc and "default-src 'none'" in srcdoc
     assert pg.evaluate("Boolean(window.__xss_pwned)") is False
+
+    # Clicking a local relative link inside Markdown preview opens the file in a new editor tab
+    pg.frame_locator("#md-preview").locator('a[href="file_a.txt"]').click()
+    expect(pg.locator('#tab-bar .tab[data-path="file_a.txt"]')).to_be_visible()
+    expect(pg.locator('#tab-bar .tab[data-path="xss-test.md"]')).to_be_visible()
+    pg.wait_for_function("() => window.__cockpitDebug.getOpenFileState()?.path === 'file_a.txt'")
 
 def test_live_cross_device_file_sync(ensure_demo_workspace: str, make_context, live_daemon: str) -> None:
     """Verify editing a file from a phone immediately syncs to an open laptop tab (clean auto-reload + dirty conflict banner)."""

@@ -1,11 +1,11 @@
 import { store } from "./state.js";
-import { api, getActiveWorkspace, getCurrentNav } from "./api.js";
-import { langFromPath } from "./editor.js";
-import { isImagePath, isPdfPath, isSvgPath } from "./files.js";
+import { api, getActiveWorkspace, getCurrentNav, setStatus } from "./api.js";
+import { langFromPath, openFileInSession } from "./editor.js";
+import { isImagePath, isMediaPath, isPdfPath, isSvgPath } from "./files.js";
 import { fetchMediaMetadata, renderMediaViewer } from "./media-viewer.js";
 import { updateMobileChrome } from "./mobile.js";
 import { escapeHtml } from "./modals.js";
-import { applyOpenFileToEditor, buildSandboxedMarkdownDoc } from "./sketchpad.js";
+import { applyOpenFileToEditor, buildSandboxedMarkdownDoc, resolveRelativeWorkspacePath } from "./sketchpad.js";
 
 // --- Split Editor View + Synchronized Markdown Raw <-> Preview Lock ---
 
@@ -97,7 +97,7 @@ export function renderMarkdownIntoIframe(iframeEl, srcText, paneNum) {
           syncSplitScrollFrom(paneNum);
         }
       }, { passive: true });
-      iframeEl.contentDocument.addEventListener("click", (ev) => {
+      iframeEl.contentDocument.addEventListener("click", async (ev) => {
         const link = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
         if (!link) return;
         const href = (link.getAttribute("href") || "").trim();
@@ -108,7 +108,26 @@ export function renderMarkdownIntoIframe(iframeEl, srcText, paneNum) {
           if (parsed.protocol === "http:" || parsed.protocol === "https:") {
             window.open(parsed.href, "_blank", "noopener,noreferrer");
           }
+          return;
         } catch (_) {}
+
+        const curState = paneNum === 1 ? store.openFileState : store.pane2FileState;
+        const relPath = resolveRelativeWorkspacePath(curState?.path, href);
+        if (!relPath || !curState?.wsId) return;
+        try {
+          const useRaw = isMediaPath(relPath);
+          const url = useRaw
+            ? `/api/v1/workspaces/${encodeURIComponent(curState.wsId)}/file/raw?path=${encodeURIComponent(relPath)}`
+            : `/api/v1/workspaces/${encodeURIComponent(curState.wsId)}/file?path=${encodeURIComponent(relPath)}`;
+          const res = await fetch(url, { method: useRaw ? "HEAD" : "GET", cache: "no-store" });
+          if (res.ok) {
+            await openFileInSession(curState.wsId, relPath, relPath.split("/").pop() || relPath);
+          } else {
+            setStatus("warn", `Linked file not found: ${relPath}`);
+          }
+        } catch (_) {
+          setStatus("warn", `Failed to open linked file: ${relPath}`);
+        }
       });
     } catch (_) {}
   };
