@@ -137,6 +137,7 @@ pub fn media_mime_from_path(path: &Path) -> Option<&'static str> {
 /// Zero-allocation metadata probe for `HEAD /api/v1/workspaces/{id}/file/raw`.
 pub fn head_raw_media(workspace_root: &Path, rel_path: &str) -> Result<RawMediaMeta, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
+    reject_protected_cockpit_read(&target, rel_path)?;
     let mime = media_mime_from_path(&target)
         .ok_or_else(|| FileApiError::UnsupportedMediaType(rel_path.to_owned()))?;
     let file = File::open(&target)?;
@@ -161,6 +162,7 @@ pub fn read_raw_media(
     rel_path: &str,
 ) -> Result<RawMediaResponse, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
+    reject_protected_cockpit_read(&target, rel_path)?;
     let mime = media_mime_from_path(&target)
         .ok_or_else(|| FileApiError::UnsupportedMediaType(rel_path.to_owned()))?;
     let file = File::open(&target)?;
@@ -358,6 +360,7 @@ pub fn read_file_view(
     rel_path: &str,
 ) -> Result<FileViewResponse, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
+    reject_protected_cockpit_read(&target, rel_path)?;
     let meta = fs::metadata(&target)?;
     if !meta.is_file() {
         return Err(FileApiError::NotFound(rel_path.to_owned()));
@@ -384,38 +387,76 @@ pub fn read_file_view(
     })
 }
 
-/// Checks whether `target` falls inside (or is an ancestor of) protected host config directories
-/// (`$XDG_CONFIG_HOME/systemd`, `$XDG_CONFIG_HOME/containers`, `$XDG_CONFIG_HOME/cockpit`)
-/// to prevent workspace file edits from mutating `systemd --user` plugin units.
-fn reject_protected_config_write(target: &Path, display_path: &str) -> Result<(), FileApiError> {
-    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+fn resolve_xdg_base(env_var: &str, home_sub: &[&str]) -> Option<PathBuf> {
+    std::env::var_os(env_var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        });
-    let Some(base) = config_root else {
-        return Ok(());
-    };
-    let canonical_base = fs::canonicalize(&base).unwrap_or(base);
-    for sub in ["systemd", "containers", "cockpit"] {
-        let raw_dir = canonical_base.join(sub);
-        if target.starts_with(&raw_dir) || raw_dir.starts_with(target) {
+            std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
+                let mut p = PathBuf::from(h);
+                for seg in home_sub {
+                    p.push(seg);
+                }
+                p
+            })
+        })
+}
+
+fn check_protected_dirs(
+    target: &Path,
+    display_path: &str,
+    action: &str,
+    protected_roots: &[PathBuf],
+) -> Result<(), FileApiError> {
+    for raw_dir in protected_roots {
+        if target.starts_with(raw_dir) || raw_dir.starts_with(target) {
             return Err(FileApiError::PathTraversal(format!(
-                "write to protected config path '{display_path}' is forbidden"
+                "{action} of protected path '{display_path}' is forbidden"
             )));
         }
-        if let Ok(canonical_dir) = fs::canonicalize(&raw_dir) {
+        if let Ok(canonical_dir) = fs::canonicalize(raw_dir) {
             if target.starts_with(&canonical_dir) || canonical_dir.starts_with(target) {
                 return Err(FileApiError::PathTraversal(format!(
-                    "write to protected config path '{display_path}' is forbidden"
+                    "{action} of protected path '{display_path}' is forbidden"
                 )));
             }
         }
     }
     Ok(())
+}
+
+/// Blocks reads of Cockpit's own config/state directories (`$XDG_CONFIG_HOME/cockpit`, `$XDG_STATE_HOME/cockpit`).
+fn reject_protected_cockpit_read(target: &Path, display_path: &str) -> Result<(), FileApiError> {
+    let mut roots = Vec::new();
+    if let Some(cfg) = resolve_xdg_base("XDG_CONFIG_HOME", &[".config"]) {
+        let base = fs::canonicalize(&cfg).unwrap_or(cfg);
+        roots.push(base.join("cockpit"));
+    }
+    if let Some(state) = resolve_xdg_base("XDG_STATE_HOME", &[".local", "state"]) {
+        let base = fs::canonicalize(&state).unwrap_or(state);
+        roots.push(base.join("cockpit"));
+    }
+    check_protected_dirs(target, display_path, "read", &roots)
+}
+
+/// Checks whether `target` falls inside (or is an ancestor of) protected host config/state/app directories.
+fn reject_protected_config_write(target: &Path, display_path: &str) -> Result<(), FileApiError> {
+    let mut roots = Vec::new();
+    if let Some(cfg) = resolve_xdg_base("XDG_CONFIG_HOME", &[".config"]) {
+        let base = fs::canonicalize(&cfg).unwrap_or(cfg);
+        for sub in ["systemd", "containers", "cockpit"] {
+            roots.push(base.join(sub));
+        }
+    }
+    if let Some(state) = resolve_xdg_base("XDG_STATE_HOME", &[".local", "state"]) {
+        let base = fs::canonicalize(&state).unwrap_or(state);
+        roots.push(base.join("cockpit"));
+    }
+    if let Some(data) = resolve_xdg_base("XDG_DATA_HOME", &[".local", "share"]) {
+        let base = fs::canonicalize(&data).unwrap_or(data);
+        roots.push(base.join("applications"));
+    }
+    check_protected_dirs(target, display_path, "write", &roots)
 }
 
 /// Atomically writes `content` to `workspace_root/rel_path` strictly if `expected_etag` matches.
@@ -920,6 +961,8 @@ pub fn list_workspace_file_index(roots: &[PathBuf]) -> Result<Vec<String>, FileA
 pub fn duplicate_file(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry, FileApiError> {
     let canonical_root = fs::canonicalize(workspace_root)?;
     let src = resolve_contained_path(&canonical_root, rel_path)?;
+    reject_protected_cockpit_read(&src, rel_path)?;
+    reject_protected_config_write(&src, rel_path)?;
     let src_file = File::open(&src)?;
     let src_meta = src_file.metadata()?;
     if !src_meta.is_file() {
@@ -980,8 +1023,17 @@ pub fn duplicate_file(workspace_root: &Path, rel_path: &str) -> Result<TreeEntry
             .unwrap_or_else(|| candidate_name.clone());
 
         let (_root, dest_path, normalized) =
-            resolve_new_contained_path(&canonical_root, &dest_rel)?;
-        reject_protected_config_write(&dest_path, &normalized)?;
+            match resolve_new_contained_path(&canonical_root, &dest_rel) {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err);
+                }
+            };
+        if let Err(err) = reject_protected_config_write(&dest_path, &normalized) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
         match fs::hard_link(&tmp_path, &dest_path) {
             Ok(()) => {
                 let _ = fs::remove_file(&tmp_path);
@@ -1239,4 +1291,48 @@ pub fn delete_path_multi(roots: &[PathBuf], rel_path: &str) -> Result<(), FileAp
         return Err(FileApiError::InvalidPath(rel_path.to_owned()));
     }
     delete_path(root_dir, &inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reject_protected_cockpit_read, reject_protected_config_write, FileApiError};
+    use std::path::PathBuf;
+
+    #[test]
+    fn blocks_cockpit_state_reads_and_state_and_app_writes() {
+        let state_home = std::env::var_os("XDG_STATE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local/state"))
+            });
+        if let Some(state_base) = state_home {
+            let secret = state_base.join("cockpit").join("lan-auth.json");
+            assert!(matches!(
+                reject_protected_cockpit_read(&secret, "lan-auth.json"),
+                Err(FileApiError::PathTraversal(_))
+            ));
+            assert!(matches!(
+                reject_protected_config_write(&secret, "lan-auth.json"),
+                Err(FileApiError::PathTraversal(_))
+            ));
+        }
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local/share"))
+            });
+        if let Some(data_base) = data_home {
+            let desktop = data_base.join("applications").join("cockpit.desktop");
+            assert!(matches!(
+                reject_protected_config_write(&desktop, "cockpit.desktop"),
+                Err(FileApiError::PathTraversal(_))
+            ));
+        }
+    }
 }

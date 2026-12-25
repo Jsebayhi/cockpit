@@ -167,13 +167,16 @@ impl SessionRuntime for TmuxSessionRuntime {
 
         for (k, v) in &config.env {
             let trimmed_k = k.trim();
-            if !trimmed_k.is_empty() && !trimmed_k.starts_with("COCKPIT_") {
+            if is_valid_env_key(trimmed_k) && !trimmed_k.starts_with("COCKPIT_") {
                 cmd.arg("-e").arg(format!("{trimmed_k}={v}"));
             }
         }
 
-        for arg in &config.command {
-            cmd.arg(arg);
+        if !config.command.is_empty() {
+            cmd.arg("--");
+            for arg in &config.command {
+                cmd.arg(arg);
+            }
         }
 
         let output = cmd.output().map_err(|err| {
@@ -287,7 +290,7 @@ impl SessionRuntime for TmuxSessionRuntime {
         let target = session_id.tmux_name();
         let output = self
             .base_cmd()
-            .args(["send-keys", "-t", &target, key])
+            .args(["send-keys", "-t", &target, "--", key])
             .output()
             .map_err(|err| {
                 SessionRuntimeError::Backend(format!("failed to execute tmux send-keys: {err}"))
@@ -549,4 +552,29 @@ fn is_session_missing(stderr: &str) -> bool {
     stderr.contains("can't find session")
         || stderr.contains("session not found")
         || stderr.contains("no server running")
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_env_key;
+
+    #[test]
+    fn validates_posix_env_key_names() {
+        assert!(is_valid_env_key("PATH"));
+        assert!(is_valid_env_key("_PRIVATE_1"));
+        assert!(!is_valid_env_key(""));
+        assert!(!is_valid_env_key("1ABC"));
+        assert!(!is_valid_env_key("FOO=BAR"));
+        assert!(!is_valid_env_key("-e"));
+        assert!(!is_valid_env_key("FOO\nBAR"));
+    }
 }

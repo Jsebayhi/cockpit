@@ -331,6 +331,11 @@ pub fn ensure_lan_tls_acceptor(
     hostname: &str,
 ) -> Result<TlsAcceptor, Box<dyn std::error::Error>> {
     fs::create_dir_all(tls_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tls_dir, fs::Permissions::from_mode(0o700))?;
+    }
     let cert_der_path = tls_dir.join("server.crt.der");
     let key_der_path = tls_dir.join("server.key.der");
     let meta_path = tls_dir.join("san.txt");

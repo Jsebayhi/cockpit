@@ -3,7 +3,7 @@
 //! Writes strictly via same-directory temp file -> `fsync` -> atomic `rename(2)` so
 //! `cockpitd` crashes or hot-redeploys never leave half-written or truncated state.
 
-use std::fs::{self, File};
+use std::fs::{self};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -93,6 +93,11 @@ impl AtomicStateStore {
             path: parent.clone(),
             source,
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&parent, fs::Permissions::from_mode(0o700));
+        }
 
         let serialized =
             serde_json::to_vec_pretty(state).map_err(|source| StateStoreError::Json {
@@ -102,7 +107,14 @@ impl AtomicStateStore {
 
         let tmp_path = parent.join(format!(".cockpit-state-{}.tmp", Uuid::new_v4().simple()));
         let write_result = (|| -> Result<(), std::io::Error> {
-            let mut file = File::create(&tmp_path)?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp_path)?;
             file.write_all(&serialized)?;
             file.sync_all()?;
             Ok(())
@@ -125,5 +137,31 @@ impl AtomicStateStore {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AtomicStateStore;
+    use cockpit_core::CockpitState;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[cfg(unix)]
+    #[test]
+    fn save_creates_state_file_with_0600_and_parent_with_0700() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("cockpit-store-{}", Uuid::new_v4()));
+        let state_path = dir.join("state.json");
+        let store = AtomicStateStore::new(state_path.clone());
+        assert!(store.save(&CockpitState::default()).is_ok());
+
+        let dir_mode = fs::metadata(&dir).map(|m| m.permissions().mode() & 0o777);
+        let file_mode = fs::metadata(&state_path).map(|m| m.permissions().mode() & 0o777);
+        assert_eq!(dir_mode.ok(), Some(0o700));
+        assert_eq!(file_mode.ok(), Some(0o600));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

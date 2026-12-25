@@ -158,6 +158,96 @@ pub fn parse_check_ignore_z(bytes: &[u8]) -> HashSet<String> {
         .collect()
 }
 
+fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
+    let dot_git = repo_dir.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if meta.is_dir() {
+        return Some(dot_git.join("config"));
+    }
+    if meta.is_file() {
+        let mut content = String::new();
+        std::fs::File::open(&dot_git)
+            .ok()?
+            .take(4096)
+            .read_to_string(&mut content)
+            .ok()?;
+        let raw_dir = content.trim().strip_prefix("gitdir:")?.trim();
+        let resolved = if Path::new(raw_dir).is_absolute() {
+            PathBuf::from(raw_dir)
+        } else {
+            repo_dir.join(raw_dir)
+        };
+        return Some(resolved.join("config"));
+    }
+    None
+}
+
+/// Validates `.git/config` so passive `git status` / `git check-ignore` calls never execute
+/// untrusted filter drivers, diff/merge commands, fsmonitor hooks, or external includes.
+pub fn is_safe_git_config(repo_dir: &Path) -> bool {
+    const MAX_GIT_CONFIG_BYTES: u64 = 64 * 1024;
+    let Some(cfg_path) = resolve_git_config_path(repo_dir) else {
+        return false;
+    };
+    let Ok(meta) = std::fs::symlink_metadata(&cfg_path) else {
+        // No config file present -> nothing dangerous to parse.
+        return true;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_GIT_CONFIG_BYTES {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(&cfg_path) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if file
+        .take(MAX_GIT_CONFIG_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .is_err()
+        || u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_GIT_CONFIG_BYTES
+    {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    for raw_line in text.lines() {
+        let line = raw_line.trim().to_ascii_lowercase();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with("[filter")
+            || line.starts_with("[diff")
+            || line.starts_with("[merge")
+            || line.starts_with("[credential")
+            || line.starts_with("[include")
+            || line.starts_with("[includeif")
+        {
+            return false;
+        }
+        if let Some((raw_key, _)) = line.split_once('=') {
+            let key = raw_key.trim();
+            let leaf = key.rsplit('.').next().unwrap_or(key);
+            if matches!(
+                leaf,
+                "fsmonitor"
+                    | "hookspath"
+                    | "sshcommand"
+                    | "askpass"
+                    | "pager"
+                    | "editor"
+                    | "clean"
+                    | "smudge"
+                    | "textconv"
+                    | "driver"
+                    | "external"
+                    | "command"
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn base_git_command(repo_dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.env("GIT_OPTIONAL_LOCKS", "0")
@@ -170,7 +260,11 @@ fn base_git_command(repo_dir: &Path) -> Command {
         .arg("-c")
         .arg("core.fsmonitor=false")
         .arg("-c")
-        .arg("core.untrackedCache=false");
+        .arg("core.untrackedCache=false")
+        .arg("-c")
+        .arg("core.hooksPath=/dev/null")
+        .arg("-c")
+        .arg("protocol.file.allow=never");
     cmd
 }
 
@@ -242,6 +336,9 @@ fn run_git_bounded(
 
 /// Inspects a dedicated `.git` repo's branch, ahead count, and dirty flag without acquiring index locks.
 pub fn inspect_repo_summary(repo_dir: &Path) -> Option<GitRepoSummary> {
+    if !is_safe_git_config(repo_dir) {
+        return None;
+    }
     let mut cmd = base_git_command(repo_dir);
     cmd.args([
         "status",
@@ -249,6 +346,7 @@ pub fn inspect_repo_summary(repo_dir: &Path) -> Option<GitRepoSummary> {
         "--branch",
         "-z",
         "--untracked-files=normal",
+        "--ignore-submodules=all",
     ]);
     let (code, stdout) = run_git_bounded(cmd, None, GIT_TIMEOUT)?;
     if code != 0 {
@@ -264,7 +362,7 @@ pub fn batch_check_ignored(
     target_dir: &Path,
     entry_names: &[String],
 ) -> HashSet<String> {
-    if entry_names.is_empty() {
+    if entry_names.is_empty() || !is_safe_git_config(repo_root) {
         return HashSet::new();
     }
     let rel_prefix = target_dir.strip_prefix(repo_root).ok().and_then(|p| {
@@ -308,4 +406,37 @@ pub fn batch_check_ignored(
         }
     }
     ignored_names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_git_config;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn is_safe_git_config_blocks_dangerous_directives_and_allows_benign() {
+        let root = std::env::temp_dir().join(format!("cockpit-git-cfg-{}", Uuid::new_v4()));
+        let git_dir = root.join(".git");
+        assert!(fs::create_dir_all(&git_dir).is_ok());
+        let cfg = git_dir.join("config");
+
+        assert!(fs::write(
+            &cfg,
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+        )
+        .is_ok());
+        assert!(is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[filter \"evil\"]\n\tclean = id > /tmp/pwn\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core]\n\tfsmonitor = /tmp/evil.sh\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[include]\n\tpath = /tmp/other\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

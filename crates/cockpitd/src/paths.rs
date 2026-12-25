@@ -61,6 +61,11 @@ pub fn ensure_cockpit_config_dir() -> Result<PathBuf, io::Error> {
         )
     })?;
     fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
     Ok(dir)
 }
 
@@ -73,5 +78,10 @@ pub fn ensure_cockpit_state_dir() -> Result<PathBuf, io::Error> {
         )
     })?;
     fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
     Ok(dir)
 }
