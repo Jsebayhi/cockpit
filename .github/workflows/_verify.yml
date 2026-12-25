@@ -28,6 +28,8 @@ jobs:
       - name: Install Rust 1.90.0 toolchain
         uses: dtolnay/rust-toolchain@1.90.0
         with:
+          components: clippy, rustfmt
+        with:
           components: clippy, rustfmt, llvm-tools-preview
 
       - name: Install Rust verification tools
@@ -106,6 +108,8 @@ jobs:
 
       - name: Install Rust 1.90.0 toolchain
         uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: clippy, rustfmt
 
       - name: Install system deps and Playwright Chromium
         run: |
