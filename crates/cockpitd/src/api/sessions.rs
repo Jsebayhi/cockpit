@@ -584,11 +584,21 @@ pub async fn session_ws(
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
     let geometry = ViewportGeometry::new(cols, rows)?;
     let claim = query.claim;
-    let lan_revoke_rx = matches!(
+    let lan_revoke_rx = if matches!(
         channel,
         Some(Extension(crate::state::IngressChannel::HomeLan))
-    )
-    .then(|| app.lan_session_epoch.subscribe());
+    ) {
+        let rx = app.lan_session_epoch.subscribe();
+        if app.auth_snapshot().lan_auth.is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "LAN session revoked",
+            ));
+        }
+        Some(rx)
+    } else {
+        None
+    };
     Ok(ws.max_message_size(256 * 1024).on_upgrade(move |socket| {
         handle_session_ws(socket, app, session_id, geometry, claim, lan_revoke_rx)
     }))
@@ -741,6 +751,13 @@ async fn handle_session_ws(
     heartbeat.tick().await; // consume immediate first tick
     let mut coalesce_tick = tokio::time::interval(std::time::Duration::from_millis(33));
     coalesce_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    if lan_revoke_rx
+        .as_ref()
+        .is_some_and(|r| r.has_changed().unwrap_or(true))
+    {
+        return;
+    }
 
     loop {
         tokio::select! {

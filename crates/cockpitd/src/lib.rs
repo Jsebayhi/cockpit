@@ -192,10 +192,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             get(api::get_session_scrollback),
         )
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
-        .layer(axum::middleware::from_fn(apply_security_headers))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&app_state),
             api::enforce_channel_auth,
         ))
+        .layer(axum::middleware::from_fn(apply_security_headers))
         .with_state(app_state)
 }

@@ -220,11 +220,21 @@ pub async fn web_tab_ws(
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     let manager = Arc::clone(&app.browser);
     let base_blocked = vec![app.loopback_port, app.loopback_port.saturating_add(1)];
-    let lan_revoke_rx = matches!(
+    let lan_revoke_rx = if matches!(
         channel,
         Some(axum::Extension(crate::state::IngressChannel::HomeLan))
-    )
-    .then(|| app.lan_session_epoch.subscribe());
+    ) {
+        let rx = app.lan_session_epoch.subscribe();
+        if app.auth_snapshot().lan_auth.is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "LAN session revoked",
+            ));
+        }
+        Some(rx)
+    } else {
+        None
+    };
     Ok(ws
         .max_message_size(64 * 1024)
         .on_upgrade(move |socket| async move {

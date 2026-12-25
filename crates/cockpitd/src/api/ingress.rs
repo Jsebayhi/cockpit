@@ -125,7 +125,6 @@ pub async fn toggle_lan_ingress(
             let _ = prev_tx.send(true);
         }
     }
-    app.revoke_lan_sessions();
 
     if !req.enabled {
         crate::lan::remove_lan_env();
@@ -135,8 +134,10 @@ pub async fn toggle_lan_ingress(
             auth.lan_url = None;
             auth.gateway_mac = None;
         }
+        app.revoke_lan_sessions();
         return Ok(Json(build_ingress_status(&app, ch)));
     }
+    app.revoke_lan_sessions();
 
     let lan_port = req.port.unwrap_or(7443);
     if !(1024..=65534).contains(&lan_port) {

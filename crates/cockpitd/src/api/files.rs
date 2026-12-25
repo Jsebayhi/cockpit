@@ -67,13 +67,24 @@ fn emit_file_changed(app: &AppState, ws_id: Uuid, kind: &str, path: &str, etag: 
 pub async fn get_events_sse(
     channel: Option<axum::Extension<crate::state::IngressChannel>>,
     State(app): State<Arc<AppState>>,
-) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
+) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError>
+{
     let rx = app.events_tx.subscribe();
-    let lan_revoke_rx = matches!(
+    let lan_revoke_rx = if matches!(
         channel,
         Some(axum::Extension(crate::state::IngressChannel::HomeLan))
-    )
-    .then(|| app.lan_session_epoch.subscribe());
+    ) {
+        let revoke = app.lan_session_epoch.subscribe();
+        if app.auth_snapshot().lan_auth.is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "LAN session revoked",
+            ));
+        }
+        Some(revoke)
+    } else {
+        None
+    };
     let stream =
         futures_util::stream::unfold((rx, lan_revoke_rx), |(mut rx, mut revoke)| async move {
             loop {
@@ -96,11 +107,11 @@ pub async fn get_events_sse(
                 }
             }
         });
-    Sse::new(stream).keep_alive(
+    Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(std::time::Duration::from_secs(20))
             .text("keepalive"),
-    )
+    ))
 }
 
 pub async fn get_workspace_file(

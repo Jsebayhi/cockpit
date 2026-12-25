@@ -388,6 +388,44 @@ pub fn ensure_lan_tls_acceptor(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LanPeerIp(pub IpAddr);
 
+struct PerIpConnGuard {
+    ip: IpAddr,
+    counts: Arc<std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>>,
+}
+
+impl PerIpConnGuard {
+    fn try_acquire(
+        ip: IpAddr,
+        counts: Arc<std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>>,
+        max_per_ip: usize,
+    ) -> Option<Self> {
+        let mut guard = counts.lock().ok()?;
+        let count = guard.entry(ip).or_insert(0);
+        if *count >= max_per_ip {
+            return None;
+        }
+        *count = count.saturating_add(1);
+        Some(Self {
+            ip,
+            counts: Arc::clone(&counts),
+        })
+    }
+}
+
+impl Drop for PerIpConnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.counts.lock() {
+            if let Some(count) = guard.get_mut(&self.ip) {
+                if *count <= 1 {
+                    guard.remove(&self.ip);
+                } else {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
+    }
+}
+
 /// Runs the Home LAN HTTPS server until either `shutdown_rx` fires or the Gateway-MAC watchdog
 /// detects the host has left the pinned home router. Actively tears down existing connections
 /// and increments `lan_session_epoch` so upgraded WebSockets/SSE streams close immediately.
@@ -430,6 +468,8 @@ pub async fn serve_lan_https(
 
     let (conn_cancel_tx, conn_cancel_rx) = watch::channel(false);
     let conn_sem = Arc::new(tokio::sync::Semaphore::new(128));
+    let per_ip_counts: Arc<std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut mac_check = tokio::time::interval(Duration::from_secs(30));
     mac_check.tick().await; // consume immediate first tick
     let mut consecutive_misses: u8 = 0;
@@ -471,11 +511,17 @@ pub async fn serve_lan_https(
                     drop(stream);
                     continue;
                 };
+                let Some(ip_guard) = PerIpConnGuard::try_acquire(peer.ip(), Arc::clone(&per_ip_counts), 16) else {
+                    drop(permit);
+                    drop(stream);
+                    continue;
+                };
                 let acceptor = acceptor.clone();
                 let svc = router.clone().layer(axum::Extension(LanPeerIp(peer.ip())));
                 let mut cancel = conn_cancel_rx.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let _ip_guard = ip_guard;
                     let tls_stream = tokio::select! {
                         res = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)) => {
                             match res {

@@ -516,3 +516,69 @@ async fn batch3_security_headers_and_hardened_csp_apply_across_routes(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn loop2_batch_a_strict_host_scheme_sec_fetch_site_and_early_error_headers(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tower::ServiceExt;
+
+    let dir = TempDir::new("cockpit-loop2-a")?;
+    let state_dir = dir.0.join("state");
+    let creds = cockpitd::lan::save_lan_password(&state_dir, "correct-horse-battery")?;
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            remote_allowed_user: Some("owner@example.com".to_owned()),
+            lan_auth: Some(creds),
+            ..AuthConfig::default()
+        },
+    );
+
+    let loopback = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    for bad_host in ["[::1]evil.com", "localhost:evil", "[::1]:8080:9090"] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/state")
+            .header(header::HOST, bad_host)
+            .body(Body::empty())?;
+        let resp = loopback.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "rejected {bad_host}");
+        assert_eq!(
+            resp.headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
+    let req_cross_site = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/workspaces")
+        .header(header::HOST, "127.0.0.1:7000")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))?;
+    let resp_cross = loopback.oneshot(req_cross_site).await?;
+    assert_eq!(resp_cross.status(), StatusCode::FORBIDDEN);
+
+    let lan = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
+    let req_http_origin = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/pair")
+        .header(header::HOST, "192.168.1.10:7443")
+        .header(header::ORIGIN, "http://192.168.1.10:7443")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({ "token": "correct-horse-battery" }).to_string(),
+        ))?;
+    let resp_http_origin = lan.oneshot(req_http_origin).await?;
+    assert_eq!(resp_http_origin.status(), StatusCode::FORBIDDEN);
+
+    Ok(())
+}

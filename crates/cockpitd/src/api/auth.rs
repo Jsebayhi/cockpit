@@ -12,10 +12,11 @@ use serde::Deserialize;
 use super::ApiError;
 use crate::state::{AppState, IngressChannel};
 
-fn extract_origin_authority(origin: &str) -> Option<&str> {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))?;
+fn extract_origin_authority(origin: &str, channel: IngressChannel) -> Option<&str> {
+    let rest = match channel {
+        IngressChannel::Loopback => origin.strip_prefix("http://")?,
+        IngressChannel::HomeLan | IngressChannel::RemoteProxy => origin.strip_prefix("https://")?,
+    };
     let authority = rest.split('/').next()?;
     if authority.is_empty() {
         None
@@ -29,27 +30,52 @@ pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
     check_same_origin_for_channel(headers, IngressChannel::Loopback)
 }
 
+fn is_valid_optional_port(suffix: &str) -> bool {
+    suffix.is_empty()
+        || suffix
+            .strip_prefix(':')
+            .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok())
+}
+
 fn is_loopback_host(host: &str) -> bool {
-    let bare = if let Some(rest) = host.strip_prefix('[') {
-        rest.split(']').next().map(|v| format!("[{v}]"))
-    } else {
-        host.split(':').next().map(str::to_owned)
+    if let Some(rest) = host.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        return addr == "::1" && is_valid_optional_port(after);
+    }
+    let (bare, valid_port) = match host.split_once(':') {
+        Some((b, p)) => (b, !p.is_empty() && p.parse::<u16>().is_ok()),
+        None => (host, true),
     };
-    matches!(
-        bare.as_deref().map(str::to_ascii_lowercase).as_deref(),
-        Some("127.0.0.1" | "localhost" | "[::1]")
-    )
+    valid_port
+        && matches!(
+            bare.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost"
+        )
 }
 
 fn check_same_origin_for_channel(
     headers: &HeaderMap,
     channel: IngressChannel,
 ) -> Result<(), ApiError> {
+    if let Some(sfs) = headers
+        .get("Sec-Fetch-Site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        if sfs.eq_ignore_ascii_case("cross-site") {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Cross-site request rejected",
+            ));
+        }
+    }
     let Some(origin_val) = headers.get(axum::http::header::ORIGIN) else {
         return Ok(());
     };
     let origin = origin_val.to_str().unwrap_or_default();
-    let Some(origin_authority) = extract_origin_authority(origin) else {
+    let Some(origin_authority) = extract_origin_authority(origin, channel) else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Invalid Origin header",
@@ -186,11 +212,14 @@ pub fn check_channel_auth(
         }
         IngressChannel::Loopback => {
             // Defend against DNS rebinding: if Host header is present on loopback,
-            // it MUST target localhost / 127.0.0.1 / [::1].
-            if let Some(host) = headers
-                .get(axum::http::header::HOST)
-                .and_then(|v| v.to_str().ok())
-            {
+            // it MUST be valid UTF-8 targeting localhost / 127.0.0.1 / [::1].
+            if let Some(host_val) = headers.get(axum::http::header::HOST) {
+                let Ok(host) = host_val.to_str() else {
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "Invalid Host header on loopback channel",
+                    ));
+                };
                 if !is_loopback_host(host) {
                     return Err(ApiError::new(
                         StatusCode::FORBIDDEN,
@@ -236,11 +265,14 @@ pub async fn enforce_channel_auth(
         IngressChannel::Loopback => {
             let is_public = is_static_shell || path == "/healthz" || path == "/api/v1/auth/pair";
             if is_public {
-                if let Some(host) = req
-                    .headers()
-                    .get(axum::http::header::HOST)
-                    .and_then(|v| v.to_str().ok())
-                {
+                if let Some(host_val) = req.headers().get(axum::http::header::HOST) {
+                    let Ok(host) = host_val.to_str() else {
+                        return ApiError::new(
+                            StatusCode::FORBIDDEN,
+                            "Invalid Host header on loopback channel",
+                        )
+                        .into_response();
+                    };
                     if !is_loopback_host(host) {
                         return ApiError::new(
                             StatusCode::FORBIDDEN,
@@ -305,12 +337,6 @@ pub async fn pair_lan_client(
             }
         }
     }
-    let Ok(_permit) = app.lan_pair_semaphore.try_acquire() else {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many concurrent LAN login attempts; try again shortly",
-        ));
-    };
     let auth = app.auth_snapshot();
     let Some(creds) = auth.lan_auth else {
         return Err(ApiError::new(
@@ -320,12 +346,20 @@ pub async fn pair_lan_client(
     };
     let candidate = req.token.trim().to_owned();
     let verified = if crate::lan::is_valid_lan_password(&candidate) {
+        let Ok(permit) = app.lan_pair_semaphore.try_acquire() else {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent LAN login attempts; try again shortly",
+            ));
+        };
         let hash_for_verify = creds.password_hash.clone();
-        tokio::task::spawn_blocking(move || {
+        let ok = tokio::task::spawn_blocking(move || {
             crate::lan::verify_lan_password(&candidate, &hash_for_verify)
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(false);
+        drop(permit);
+        ok
     } else {
         false
     };
@@ -338,7 +372,14 @@ pub async fn pair_lan_client(
                     .peers
                     .retain(|_, v| v.locked_until.is_some_and(|u| now_prune < u));
                 if throttle.peers.len() >= MAX_THROTTLE_PEERS {
-                    if let Some(evict_ip) = throttle.peers.keys().next().copied() {
+                    if let Some(evict_ip) = throttle
+                        .peers
+                        .iter()
+                        .min_by_key(|(_, v)| {
+                            (v.locked_until.is_some(), v.lockout_level, v.failed_attempts)
+                        })
+                        .map(|(k, _)| *k)
+                    {
                         throttle.peers.remove(&evict_ip);
                     }
                 }

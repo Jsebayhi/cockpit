@@ -936,6 +936,13 @@ pub async fn handle_web_tab_ws(
             return;
         }
     };
+    if lan_revoke_rx
+        .as_ref()
+        .is_some_and(|r| r.has_changed().unwrap_or(true))
+    {
+        let _ = manager.release_tab_viewer(&bctx_id, tab_id).await;
+        return;
+    }
 
     let Ok(Ok((cdp_stream, _))) = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1008,6 +1015,17 @@ pub async fn handle_web_tab_ws(
         received_screencast_frame: false,
         pending_screenshot_req: None,
     };
+
+    if lan_revoke_rx
+        .as_ref()
+        .is_some_and(|r| r.has_changed().unwrap_or(true))
+    {
+        let _ = session
+            .manager
+            .release_tab_viewer(&session.bctx_id, session.tab_id)
+            .await;
+        return;
+    }
 
     loop {
         tokio::select! {

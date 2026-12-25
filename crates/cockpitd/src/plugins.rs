@@ -482,6 +482,7 @@ pub async fn serve_remote_ingress_unix_socket_at(
     );
 
     let (conn_cancel_tx, conn_cancel_rx) = watch::channel(false);
+    let conn_sem = Arc::new(tokio::sync::Semaphore::new(128));
     loop {
         tokio::select! {
             _ = shutdown_rx.changed() => {
@@ -493,9 +494,14 @@ pub async fn serve_remote_ingress_unix_socket_at(
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
+                let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let svc = router.clone();
                 let mut cancel = conn_cancel_rx.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let io = TokioIo::new(stream);
                     let hyper_svc = TowerToHyperService::new(svc);
                     let mut builder = hyper::server::conn::http1::Builder::new();
