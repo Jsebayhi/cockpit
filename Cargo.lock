@@ -222,6 +222,7 @@ name = "cockpit-core"
 version = "0.30.11"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -231,6 +232,7 @@ name = "cockpit-ingress"
 version = "0.30.11"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

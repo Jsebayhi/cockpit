@@ -91,7 +91,7 @@ coverage: dev-up
 
 # Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
 mutants: dev-up
-    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants -j 4 --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+    docker exec -e CARGO_BUILD_JOBS=1 "{{container}}" env -u CARGO_TARGET_DIR cargo mutants -j 4 --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
 
 # Fast diff-only mutation check for unpushed/working changes in cockpit-core & cockpit-ingress
 mutants-diff base="origin/main": dev-up
@@ -110,7 +110,7 @@ mutants-diff base="origin/main": dev-up
       exit 0
     fi
     echo "==> Running diff-only cargo-mutants against ${BASE_SHA:0:7}..."
-    docker exec -e CARGO_TARGET_DIR=/tmp/mutants-target "{{container}}" cargo mutants -j 4 --in-diff "/workspace/${DIFF_FILE}" --workspace --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle -- --package cockpit-testing --test core_and_ingress_exhaustive_test --test viewport_lease_test
+    docker exec -e CARGO_BUILD_JOBS=1 "{{container}}" env -u CARGO_TARGET_DIR cargo mutants -j 4 --in-diff "/workspace/${DIFF_FILE}" --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
 
 # Build a stripped single-binary release executable (cockpitd) into ./dist/
 release: dev-up

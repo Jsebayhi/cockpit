@@ -1,16 +1,59 @@
-//! Exhaustive coverage & mutant-killing test suite for `cockpit-core` and `cockpit-ingress`.
+//! Exhaustive coverage & mutant-killing test suite for `cockpit-core`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::str::FromStr;
 
 use cockpit_core::{
     BrowsingContext, BrowsingContextId, ClientId, CockpitState, DomainError, NavigationContext,
     NavigationContextId, PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile,
-    ProfileId, SessionId, SessionProfile, SessionRegistry, Tab, TabId, TabKind, Workspace,
-    WorkspaceId, STATE_SCHEMA_VERSION,
+    ProfileId, SessionId, SessionProfile, SessionRegistry, Tab, TabId, TabKind, ViewportGeometry,
+    ViewportLease, Workspace, WorkspaceId, STATE_SCHEMA_VERSION,
 };
-use cockpit_ingress::{IngressError, IngressMode, MacAddress, PrivateLanIp, UnprivilegedPort};
+
+#[test]
+fn viewport_geometry_and_lease_invariants() -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        ViewportGeometry::new(0, 40),
+        Err(DomainError::InvalidGeometry { cols: 0, rows: 40 })
+    );
+    assert_eq!(
+        ViewportGeometry::new(80, 0),
+        Err(DomainError::InvalidGeometry { cols: 80, rows: 0 })
+    );
+
+    let valid = ViewportGeometry::new(160, 48)?;
+    assert_eq!(valid.cols(), 160);
+    assert_eq!(valid.rows(), 48);
+
+    let bad_json = r#"{"cols":0,"rows":24}"#;
+    assert!(serde_json::from_str::<ViewportGeometry>(bad_json).is_err());
+
+    let bad_lease_json = r#"{"holder":null,"geometry":{"cols":80,"rows":0}}"#;
+    assert!(serde_json::from_str::<ViewportLease>(bad_lease_json).is_err());
+
+    let desktop = ClientId::new();
+    let mobile = ClientId::new();
+    let mobile_geom = ViewportGeometry::new(42, 28)?;
+    let mut lease = ViewportLease::new(valid);
+
+    assert_eq!(
+        lease.authorize_resize(desktop, valid),
+        Err(DomainError::ViewportLeaseDenied { client: desktop })
+    );
+    lease.claim(desktop);
+    assert_eq!(lease.holder(), Some(desktop));
+    assert_eq!(
+        lease.authorize_resize(mobile, mobile_geom),
+        Err(DomainError::ViewportLeaseDenied { client: mobile })
+    );
+    lease.release(mobile);
+    assert_eq!(lease.holder(), Some(desktop));
+
+    lease.claim(mobile);
+    assert_eq!(lease.authorize_resize(mobile, mobile_geom), Ok(mobile_geom));
+    lease.release(mobile);
+    assert_eq!(lease.holder(), None);
+    Ok(())
+}
 
 #[test]
 fn newtype_defaults_and_workspace_accessors_work() -> Result<(), Box<dyn std::error::Error>> {
@@ -71,12 +114,10 @@ fn navigation_context_edge_cases_and_serde_invariants() -> Result<(), Box<dyn st
         },
     })?;
     assert_eq!(nav.active_tab(), Some(t2));
-    // Focusing a missing tab on a NON-empty NavigationContext must still fail.
     assert_eq!(
         nav.focus_tab(missing),
         Err(DomainError::TabNotFound { tab: missing })
     );
-    // Valid NavigationContext with 2 distinct tabs must roundtrip cleanly.
     let valid_nav_json = serde_json::to_string(&nav)?;
     assert_eq!(
         serde_json::from_str::<NavigationContext>(&valid_nav_json)?,
@@ -86,26 +127,21 @@ fn navigation_context_edge_cases_and_serde_invariants() -> Result<(), Box<dyn st
     nav.set_expanded_dirs(vec!["src".to_owned(), "docs".to_owned()]);
     assert_eq!(nav.expanded_dirs(), &["src".to_owned(), "docs".to_owned()]);
 
-    // Closing a non-active tab must preserve active_tab.
     nav.close_tab(t1)?;
     assert_eq!(nav.active_tab(), Some(t2));
-    // Focusing a missing tab on a NON-empty NavigationContext must still fail.
     assert_eq!(
         nav.focus_tab(missing),
         Err(DomainError::TabNotFound { tab: missing })
     );
-    // Valid NavigationContext with 2 distinct tabs must roundtrip cleanly.
     let valid_nav_json = serde_json::to_string(&nav)?;
     assert_eq!(
         serde_json::from_str::<NavigationContext>(&valid_nav_json)?,
         nav
     );
 
-    // Closing the last tab clears active_tab to None.
     nav.close_tab(t2)?;
     assert_eq!(nav.active_tab(), None);
 
-    // Duplicate tab IDs in JSON must be rejected by TryFrom<RawNavigationContext>.
     let dup_tab = Tab {
         id: t1,
         title: "a.rs".to_owned(),
@@ -136,14 +172,12 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert_eq!(reg.active_session(), None);
     let missing = SessionId::new();
 
-    // CockpitState lifecycle & validation.
     let mut state = CockpitState::default();
 
     let workspace = Workspace::new("demo", "/tmp/demo")?;
     let ws_id = workspace.id();
     state.add_workspace(workspace.clone())?;
     assert_eq!(state.workspaces().len(), 1);
-    // Adding a workspace auto-seeds a "Default" NavigationContext
     assert_eq!(state.navigation_contexts().len(), 1);
     assert_eq!(
         state.add_workspace(workspace),
@@ -170,7 +204,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert_eq!(state.registry().active_session(), Some(s2));
     assert_eq!(state.switch_session(s1)?.id(), nav1);
 
-    // Mutate NavigationContext via navigation_context_mut and verify roundtrip deserialization.
     let tab_id = TabId::new();
     state.navigation_context_mut(nav1)?.open_tab(Tab {
         id: tab_id,
@@ -198,7 +231,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
 
     state.remove_session(s2)?;
 
-    // Rename & remove session.
     assert_eq!(
         state.rename_session(s1, "  "),
         Err(DomainError::EmptySessionName)
@@ -235,7 +267,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     state.remove_session(s1)?;
     assert!(state.sessions().is_empty());
 
-    // Profiles add/update/remove.
     let profile = SessionProfile {
         id: ProfileId::new(),
         name: "Agy".to_owned(),
@@ -269,7 +300,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert!(state.remove_profile(pid));
     assert!(!state.remove_profile(pid));
 
-    // Legacy SessionProfile JSON omitting optional fields must apply serde defaults.
     let legacy_profile_json = serde_json::json!({
         "id": ProfileId::new(),
         "name": "Legacy",
@@ -282,7 +312,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert!(legacy_profile.args.is_empty());
     assert!(legacy_profile.default_dir.is_none());
 
-    // Default profile seeding runs exactly once and never resurrects deleted defaults.
     let mut fresh = CockpitState::new();
     assert!(fresh.seed_default_profiles_if_needed());
     assert_eq!(fresh.profiles().len(), 3);
@@ -295,13 +324,11 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert!(!fresh.seed_default_profiles_if_needed());
     assert!(fresh.profiles().is_empty());
 
-    // If custom profiles already exist before first seed, seeding preserves them without overwriting.
     let mut preloaded = CockpitState::new();
     preloaded.add_profile(legacy_profile);
     assert!(preloaded.seed_default_profiles_if_needed());
     assert_eq!(preloaded.profiles().len(), 1);
 
-    // Workspace removal cleans up its sessions and rejects missing workspace IDs.
     state.register_session(s1, ws_id, "temp", "bash")?;
     assert_eq!(
         state.remove_workspace(bad_ws),
@@ -311,7 +338,6 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     assert!(state.workspaces().is_empty());
     assert!(state.sessions().is_empty());
 
-    // Reject duplicate workspace IDs and unknown session workspaces on Deserialize.
     let ws_dup = Workspace::new("dup", "/tmp/dup")?;
     let dup_ws_json = serde_json::json!({
         "version": STATE_SCHEMA_VERSION,
@@ -342,57 +368,11 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
 }
 
 #[test]
-fn ingress_exhaustive_ip_mac_port_and_serde_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
-    let p = UnprivilegedPort::new(1024)?;
-    assert_eq!(p.get(), 1024);
-
-    // IPv4-mapped IPv6 private accepted; mapped public & mapped unspecified rejected; global IPv6 rejected.
-    let mapped_priv = PrivateLanIp::from_str("::ffff:192.168.1.42")?;
-    assert!(matches!(mapped_priv.get(), IpAddr::V6(_)));
-    assert!(PrivateLanIp::from_str("::ffff:8.8.8.8").is_err());
-    assert!(PrivateLanIp::from_str("2001:db8::1").is_err());
-    assert_eq!(
-        PrivateLanIp::new(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        Err(IngressError::NonPrivateLanIp(IpAddr::V4(
-            Ipv4Addr::LOCALHOST
-        )))
-    );
-    assert_eq!(
-        PrivateLanIp::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-        Err(IngressError::WildcardBindForbidden(IpAddr::V6(
-            Ipv6Addr::UNSPECIFIED
-        )))
-    );
-
-    // MAC address accessors, Display, and extra-octet / wrong-len rejections.
-    let mac = MacAddress::from_str("aa:bb:cc:dd:ee:01")?;
-    assert_eq!(mac.octets(), [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01]);
-    assert_eq!(mac.to_string(), "aa:bb:cc:dd:ee:01");
-    assert!(MacAddress::from_str("aa:bb:cc:dd:ee:01:02").is_err());
-    assert!(MacAddress::from_str("a:bb:cc:dd:ee:01").is_err());
-
-    // Serde roundtrips for both IngressMode variants.
-    let loopback = IngressMode::loopback(7000, 7001)?;
-    let loopback_json = serde_json::to_string(&loopback)?;
-    assert_eq!(
-        serde_json::from_str::<IngressMode>(&loopback_json)?,
-        loopback
-    );
-
-    let lan = IngressMode::home_lan_tls("10.0.0.5", 7443, 7444, "aa:bb:cc:dd:ee:01")?;
-    let lan_json = serde_json::to_string(&lan)?;
-    assert_eq!(serde_json::from_str::<IngressMode>(&lan_json)?, lan);
-
-    Ok(())
-}
-
-#[test]
 fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let ws = Workspace::new("cockpit", "/tmp/cockpit")?;
     let ws_id = ws.id();
     let unknown_ws = WorkspaceId::new();
 
-    // NavigationContext::named & rename validation
     assert_eq!(
         NavigationContext::named("   ", ws_id),
         Err(DomainError::EmptyNavigationContextName)
@@ -409,7 +389,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     let mut state = CockpitState::new();
     state.add_workspace(ws)?;
 
-    // Adding a workspace auto-seeds a "Default" NavigationContext (cannot delete last context)
     assert_eq!(state.navigation_contexts().len(), 1);
     let default_ctx = state
         .navigation_contexts()
@@ -422,7 +401,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         Err(DomainError::CannotDeleteLastNavigationContext { workspace: ws_id })
     );
 
-    // Create, inspect, rename persisted NavigationContexts
     assert_eq!(
         state.create_navigation_context("Orphan", unknown_ws),
         Err(DomainError::WorkspaceNotFound {
@@ -454,7 +432,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         })
     );
 
-    // Link two sessions to the same NavigationContext (shared context)
     let s1 = SessionId::new();
     let s2 = SessionId::new();
     let unknown_sess = SessionId::new();
@@ -476,7 +453,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         })
     );
 
-    // Opening a tab in ctx_id is immediately visible to both s1 and s2
     let shared_tab = Tab {
         id: TabId::new(),
         title: "lib.rs".to_owned(),
@@ -492,7 +468,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         .set_expanded_dirs(vec!["src".to_owned()]);
     assert_eq!(state.session_context(s2).map(|c| c.tabs().len()), Some(1));
 
-    // Cloning a NavigationContext preserves tabs (with fresh TabIds) and expanded_dirs
     let cloned_id = state.clone_navigation_context(ctx_id, "Security Clone", ws_id)?;
     let cloned_ctx = state
         .navigation_context(cloned_id)
@@ -503,7 +478,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     assert_eq!(cloned_ctx.active_tab(), Some(cloned_tab.id));
     assert_eq!(cloned_ctx.expanded_dirs(), &["src".to_owned()]);
 
-    // Cannot delete a NavigationContext while sessions are attached
     assert_eq!(
         state.delete_navigation_context(ctx_id),
         Err(DomainError::NavigationContextInUse {
@@ -512,7 +486,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         })
     );
 
-    // Removing sessions frees the context; deleting it succeeds when another exists
     state.remove_session(s1)?;
     state.remove_session(s2)?;
     assert_eq!(state.session_context_id(s1), None);
@@ -521,7 +494,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     state.delete_navigation_context(cloned_id)?;
     assert_eq!(state.navigation_contexts().len(), 1);
 
-    // Workspace default BrowsingContext + CannotDeleteLastBrowsingContext + auto-clear on delete
     let personal_bc = BrowsingContext::new(BrowsingContextId::new("personal")?, "Personal", None)?;
     let work_bc = BrowsingContext::new(BrowsingContextId::new("work")?, "Work", None)?;
     state.add_browsing_context(personal_bc)?;
@@ -545,12 +517,10 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
         Err(DomainError::CannotDeleteLastBrowsingContext)
     );
 
-    // Full serde roundtrip at schema v2
     let serialized = serde_json::to_string(&state)?;
     let restored: CockpitState = serde_json::from_str(&serialized)?;
     assert_eq!(restored, state);
 
-    // Multi-root workspace support
     let mut multi_ws = Workspace::new("multi", "/tmp/root-a")?;
     assert_eq!(multi_ws.roots(), vec!["/tmp/root-a"]);
     assert!(multi_ws.add_root("relative/bad").is_err());
@@ -560,7 +530,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     state.add_workspace(multi_ws)?;
     assert!(state.find_workspace_mut(multi_id).is_some());
 
-    // Cross-workspace NavigationContext link is rejected, and remove_workspace prunes only that workspace's contexts
     let ws2_ctx = state.create_navigation_context("WS2 Ctx", multi_id)?;
     let s3 = SessionId::new();
     state.register_session_in_context(s3, ws_id, default_ctx_id, "agent-3", "bash")?;
@@ -576,7 +545,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     state.remove_workspace(ws_id)?;
     assert!(state.navigation_contexts().is_empty());
 
-    // Schema v1 JSON is rejected cleanly at v2; orphan navigation_contexts are rejected
     let v1_json = serde_json::json!({
         "version": 1,
         "workspaces": [],
@@ -596,9 +564,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     .to_string();
     assert!(serde_json::from_str::<CockpitState>(&orphan_ctx_json).is_err());
 
-    // Cover remaining v2 domain error branches: duplicate nav ctx, bad default_browsing_context_id,
-    // session referencing missing/cross-workspace nav ctx, dangling active_session, auto-seed on deserialize,
-    // clone_navigation_context errors, set_workspace_default_browsing_context errors, register_session_in_context errors.
     let w_a = Workspace::new("a", "/tmp/a")?;
     let w_a_id = w_a.id();
     let w_b = Workspace::new("b", "/tmp/b")?;
@@ -606,7 +571,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     let nav_a = NavigationContext::named("NavA", w_a_id)?;
     let nav_a_id = nav_a.id();
 
-    // Auto-seeds "Default" on deserialize when a workspace has zero contexts
     let no_ctx_json = serde_json::json!({
         "version": 2,
         "workspaces": [w_a],
@@ -618,7 +582,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     let seeded: CockpitState = serde_json::from_str(&no_ctx_json)?;
     assert_eq!(seeded.navigation_contexts().len(), 1);
 
-    // Duplicate NavigationContextId rejected on deserialize
     let dup_ctx_json = serde_json::json!({
         "version": 2,
         "workspaces": [w_a],
@@ -629,7 +592,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     .to_string();
     assert!(serde_json::from_str::<CockpitState>(&dup_ctx_json).is_err());
 
-    // Unknown default_browsing_context_id on workspace rejected on deserialize and add_workspace
     let mut bad_bc_ws = Workspace::new("badbc", "/tmp/badbc")?;
     bad_bc_ws.set_default_browsing_context_id(Some(BrowsingContextId::new("missing-bc")?));
     let bad_bc_json = serde_json::json!({
@@ -641,7 +603,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
     .to_string();
     assert!(serde_json::from_str::<CockpitState>(&bad_bc_json).is_err());
 
-    // Dangling active_session, missing nav_ctx on session, and cross-workspace nav_ctx on session
     let sess_x = SessionId::new();
     let bad_sess_json = serde_json::json!({
         "version": 2,
@@ -710,7 +671,6 @@ fn unified_navigation_contexts_and_workspace_defaults() -> Result<(), Box<dyn st
 
 #[test]
 fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::error::Error>> {
-    // Valid PluginId values
     let ts = PluginId::new("tailscale")?;
     assert_eq!(ts.as_str(), "tailscale");
     assert_eq!(String::from(ts.clone()), "tailscale");
@@ -720,7 +680,6 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
     assert_eq!(PluginId::new(&max_len)?.as_str(), max_len);
     assert_eq!(PluginId::new("my-plugin-1")?.as_str(), "my-plugin-1");
 
-    // Invalid PluginId values are strictly rejected
     for bad in [
         "",
         "-leading",
@@ -739,13 +698,11 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
         );
     }
 
-    // PluginId serde roundtrip and deserialization validation
     let json = serde_json::to_string(&ts)?;
     assert_eq!(json, "\"tailscale\"");
     assert_eq!(serde_json::from_str::<PluginId>(&json)?, ts);
     assert!(serde_json::from_str::<PluginId>("\"../evil\"").is_err());
 
-    // PluginSlot & PluginState serde
     assert_eq!(PluginSlot::default(), PluginSlot::Ingress);
     assert_eq!(PluginState::default(), PluginState::Stopped);
     for slot in [PluginSlot::Ingress, PluginSlot::Tool] {
@@ -763,7 +720,6 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
         assert_eq!(serde_json::from_str::<PluginState>(&s)?, st);
     }
 
-    // PluginStatusFile::sanitized strips dangerous schemes and caps string lengths
     let raw_xss = PluginStatusFile {
         state: PluginState::NeedsAction,
         summary: Some("x".repeat(200)),
@@ -811,7 +767,6 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
         assert_eq!(bad_sf.sanitized().url, None);
     }
 
-    // PluginSnapshot serde roundtrip
     let snap = PluginSnapshot {
         id: ts,
         label: "Tailscale".to_owned(),
@@ -832,7 +787,6 @@ fn plugin_types_validation_and_sanitization_work() -> Result<(), Box<dyn std::er
 fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::error::Error>> {
     use cockpit_core::{BrowsingContext, BrowsingContextId, WebTabUrl};
 
-    // Valid BrowsingContextId slugs (boundaries: 1 char, 32 chars, digits + hyphens)
     let id1 = BrowsingContextId::new("a")?;
     assert_eq!(id1.as_str(), "a");
     let id32 = BrowsingContextId::new("0".repeat(32))?;
@@ -860,7 +814,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
         assert!(serde_json::from_str::<BrowsingContextId>(&format!("\"{bad}\"")).is_err());
     }
 
-    // Valid WebTabUrl (http & https, trimming, max length boundary 2048)
     let u1 = WebTabUrl::new("  https://docs.google.com/presentation/d/123?usp=sharing#slide=1  ")?;
     assert_eq!(
         u1.as_str(),
@@ -868,7 +821,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
     );
     let u2 = WebTabUrl::new("http://localhost:3000/app")?;
     assert_eq!(String::from(u2.clone()), "http://localhost:3000/app");
-    // '@' in query or fragment is valid (not authority)
     assert!(WebTabUrl::new("https://example.com?email=a@b.com").is_ok());
     assert!(WebTabUrl::new("https://example.com#a@b").is_ok());
     let max_url = format!("https://a.co/{}", "x".repeat(2048 - 13));
@@ -902,7 +854,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
         ));
     }
 
-    // BrowsingContext deserialization enforces BrowsingContext::new invariants
     assert!(
         serde_json::from_str::<BrowsingContext>(r#"{"id":"work","name":"   ","color":null}"#)
             .is_err()
@@ -911,7 +862,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
         serde_json::from_str(r#"{"id":"work","name":"Work","color":"red;background:url(x)"}"#)?;
     assert_eq!(sanitized_bc.color, None);
 
-    // BrowsingContext construction, name trimming/cap, color validation
     assert!(matches!(
         BrowsingContext::new(work.clone(), "   ", None),
         Err(DomainError::EmptyBrowsingContextName)
@@ -925,7 +875,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
         assert_eq!(c.color, None);
     }
 
-    // CockpitState CRUD + seed + duplicate rejection + serde roundtrip
     let mut state = CockpitState::new();
     assert!(state.seed_default_browsing_contexts_if_needed());
     assert!(!state.seed_default_browsing_contexts_if_needed());
@@ -957,7 +906,6 @@ fn browsing_context_validation_and_state_crud_work() -> Result<(), Box<dyn std::
         Err(DomainError::BrowsingContextNotFound { .. })
     ));
 
-    // Serde roundtrip + duplicate browsing_context rejection on deserialize
     let state_json = serde_json::to_string(&state)?;
     let restored: CockpitState = serde_json::from_str(&state_json)?;
     assert_eq!(restored.browsing_contexts().len(), 2);
@@ -988,7 +936,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use cockpit_core::{AttentionState, SessionMetadata};
 
-    // Legacy SessionMetadata JSON without new fields deserializes with defaults.
     let legacy_json = r#"{
         "id": "11111111-1111-1111-1111-111111111111",
         "workspace_id": "22222222-2222-2222-2222-222222222222",
@@ -1004,7 +951,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     assert_eq!(legacy.resume_id, None);
     assert!(legacy.env.is_empty());
 
-    // Legacy `agent_session_id` alias maps cleanly into `resume_id`.
     let aliased_json = r#"{
         "id": "11111111-1111-1111-1111-111111111111",
         "workspace_id": "22222222-2222-2222-2222-222222222222",
@@ -1040,7 +986,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     assert_eq!(meta.resume_id, None);
     assert_eq!(meta.env.get("FOO").map(String::as_str), Some("bar"));
 
-    // Runtime tracking returns true only when something changes.
     assert!(!state.update_session_runtime_tracking(sid, Some("/tmp/ws/sub".to_owned()), None)?);
     assert!(state.update_session_runtime_tracking(
         sid,
@@ -1052,6 +997,14 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         Some("/tmp/ws/other".to_owned()),
         Some("conv-123".to_owned())
     )?);
+    assert!(!state.update_session_runtime_tracking(sid, Some("   ".to_owned()), None)?);
+    assert_eq!(
+        state
+            .sessions()
+            .first()
+            .and_then(|s| s.working_dir.as_deref()),
+        Some("/tmp/ws/other")
+    );
     assert_eq!(
         state
             .sessions()
@@ -1060,7 +1013,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
         Some("conv-123")
     );
 
-    // Boot ID reboot archival & double-reboot preservation + take/discard.
     assert!(state.archive_sessions_for_reboot("boot-1"));
     assert_eq!(state.boot_id(), Some("boot-1"));
     assert_eq!(state.sessions().len(), 1);
@@ -1073,7 +1025,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     assert_eq!(state.registry().active_session(), None);
     assert_eq!(state.recoverable_sessions().len(), 1);
 
-    // Double reboot preserves existing recoverable sessions.
     let s2 = SessionId::new();
     state.register_session(s2, ws_id, "s2", "bash")?;
     assert!(state.archive_sessions_for_reboot("boot-3"));
@@ -1085,7 +1036,6 @@ fn session_launch_metadata_runtime_tracking_and_attention_transitions(
     assert_eq!(state.discard_recoverable_sessions(Some(&[s2])), 1);
     assert!(state.recoverable_sessions().is_empty());
 
-    // Attention transitions return Some(previous) only on change.
     let s3 = SessionId::new();
     state.register_session(s3, ws_id, "s3", "agy")?;
     assert_eq!(state.set_session_attention(s3, AttentionState::Idle)?, None);
@@ -1126,6 +1076,7 @@ fn workspace_add_and_remove_root_enforces_invariants() -> Result<(), Box<dyn std
     let mut ws = Workspace::new("multi", "/tmp/ws-a")?;
     ws.add_root("/tmp/ws-b")?;
     ws.add_root("/tmp/ws-c")?;
+    ws.add_root("/tmp/ws-a")?;
     assert_eq!(
         ws.extra_roots(),
         &["/tmp/ws-b".to_owned(), "/tmp/ws-c".to_owned()]
@@ -1220,8 +1171,8 @@ fn cockpit_state_mutant_killers() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(state.session_context_id(s2), Some(cloned_id));
     assert_eq!(state.session_context_id(s1), Some(ctx1));
 
-    state.registry_mut().set_active_session(Some(s2));
-    assert_eq!(state.registry().active_session(), Some(s2));
+    state.registry_mut().set_active_session(Some(s1));
+    assert_eq!(state.registry().active_session(), Some(s1));
 
     let s_ws2 = SessionId::new();
     state.register_session_in_context(s_ws2, ws2_id, ctx2, "s_ws2", "bash")?;
@@ -1230,15 +1181,32 @@ fn cockpit_state_mutant_killers() -> Result<(), Box<dyn std::error::Error>> {
 
     let s1_new = SessionId::new();
     let s2_new = SessionId::new();
+    let s2_other = SessionId::new();
     state.register_session_in_context(s1_new, ws1_id, ctx1, "s1_new", "bash")?;
     state.register_session_in_context(s2_new, ws2_id, ctx2, "s2_new", "bash")?;
-    state.registry_mut().set_active_session(Some(s2_new));
+    state.register_session_in_context(s2_other, ws2_id, ctx2, "s2_other", "bash")?;
+    state.registry_mut().set_active_session(Some(s2_other));
     state.remove_workspace(ws1_id)?;
-    assert_eq!(state.registry().active_session(), Some(s2_new));
+    assert_eq!(state.registry().active_session(), Some(s2_other));
     assert!(!state.recoverable_sessions().is_empty());
     assert!(state
         .recoverable_sessions()
         .iter()
         .all(|r| r.workspace_id == ws2_id));
+
+    let ws3 = Workspace::new("ws3", "/tmp/mk-ws3")?;
+    let ws3_id = ws3.id();
+    state.add_workspace(ws3)?;
+    let ctx3 = state
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws3_id)
+        .ok_or("missing ws3 ctx")?
+        .id();
+    let s3 = SessionId::new();
+    state.register_session_in_context(s3, ws3_id, ctx3, "s3", "bash")?;
+    assert_eq!(state.registry().active_session(), Some(s3));
+    state.remove_workspace(ws3_id)?;
+    assert_eq!(state.registry().active_session(), Some(s2_new));
     Ok(())
 }
