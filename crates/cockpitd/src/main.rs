@@ -275,6 +275,27 @@ fn run_status(port: u16, json: bool) -> u8 {
     print_line(&format!(
         "cockpitd v{version} ({sha}) — http://127.0.0.1:{port} — {ws_count} workspace(s), {sess_count} session(s)"
     ));
+    if let Some(sessions) = state
+        .as_ref()
+        .and_then(|s| s.get("sessions"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for sess in sessions {
+            let name = sess
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?");
+            let cmd = sess
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?");
+            let att = sess
+                .get("attention")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?");
+            print_line(&format!("  - {name} ({cmd}): {att}"));
+        }
+    }
     EXIT_OK
 }
 
@@ -360,7 +381,8 @@ fn run_service_install(port: u16) -> u8 {
 
     for args in [
         &["--user", "daemon-reload"][..],
-        &["--user", "enable", "--now", "cockpitd.service"][..],
+        &["--user", "enable", "cockpitd.service"][..],
+        &["--user", "restart", "cockpitd.service"][..],
     ] {
         let status = Command::new("systemctl").args(args).status();
         if !status.is_ok_and(|s| s.success()) {

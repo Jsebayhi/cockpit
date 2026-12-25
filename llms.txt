@@ -10,6 +10,7 @@ curl -fsSL https://github.com/Jsebayhi/cockpit/releases/latest/download/install.
 ```
 
 The installer verifies SHA-256 checksums, installs a static `musl` binary to `~/.local/bin/cockpitd`, and upgrades running `cockpitd.service` instances in place without interrupting active `tmux` agent sessions.
+If `~/.local/bin` is not in `$PATH`, invoke `~/.local/bin/cockpitd` directly (or export `PATH="$HOME/.local/bin:$PATH"`).
 
 ## 2. Three-Command Setup & Verification Contract
 

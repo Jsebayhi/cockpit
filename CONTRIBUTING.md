@@ -4,31 +4,46 @@ Cockpit is built with a **Pure Docker Dev Factory** so contributors do not need 
 
 ## Prerequisites
 
-- Linux with `docker`, `just`, and `tmux`
-- Python 3 + Playwright (only needed if running the browser UI E2E suite locally)
+- Linux with `docker`, `just`, and `tmux >= 3.2`
+- Python 3 + Playwright (only needed if running the browser UI E2E suite locally):
+  ```bash
+  python3 -m venv .venv
+  .venv/bin/pip install pytest playwright
+  .venv/bin/playwright install chromium
+  ```
+
+## Workspace Layout
+
+- `crates/cockpit-core`: Pure zero-I/O domain model (`CockpitState`, `Workspace`, `NavigationContext`, `BrowsingContext`, `ViewportLease`)
+- `crates/cockpit-ingress`: Network boundary & bind-mode policy (`LoopbackOnly`, `HomeLanTls`, `PrivateLanIp`, `MacAddress`)
+- `crates/cockpit-session`: `tmux` runtime adapter & atomic state persistence
+- `crates/cockpitd`: HTTP/WebSocket daemon, CLI (`src/cli.rs`), CDP browser bridge, and embedded frontend (`static/`)
+- `crates/cockpit-testing`: Cross-crate/daemon integration tests, `architecture_boundary_test`, and `docker_hygiene_test`
 
 ## Development Workflow
 
 ```bash
-# 1. Build the standardized dev container (Rust, Clippy, rustfmt, mold, cargo-nextest, cargo-deny)
+# 1. Build the dev container (Rust 1.90, Clippy, rustfmt, mold, nextest, deny, llvm-cov, mutants, shellcheck)
 just dev-build
 
-# 2. Run fast compile, strict lint, supply-chain audit, and Rust tests
+# 2. Run fast compile, Clippy (-D warnings), fmt, shellcheck, frontend SRI check, cargo-deny, and Rust tests
 just verify
 
-# 3. Run coverage gates (>= 95% on cockpit-core & cockpit-ingress, >= 80% workspace)
+# 3. Run dual coverage gates (>= 95% on cockpit-core & cockpit-ingress, >= 80% workspace)
 just coverage
 
-# 4. Build the release binary and run the full Playwright UI E2E suite
+# 4. Run diff-only mutation check on cockpit-core & cockpit-ingress (or `just mutants` for full sweep)
+just mutants-diff
+
+# 5. Build the release binary and run the full Playwright UI E2E suite
 just test-ui
 ```
 
-## Pull Requests & CI
+## Continuous Integration & Releases
 
-Every pull request runs GitHub Actions (`.github/workflows/ci.yml`), which blocks merge on:
-- `just verify` (compile, Clippy `-D warnings`, `rustfmt --check`, `cargo-deny`, Rust unit & integration tests)
-- `just coverage` (`>= 95%` on `cockpit-core` & `cockpit-ingress`, `>= 80%` across all production crates)
-- `just test-ui` (Playwright browser E2E suite against the compiled release binary)
+- **CI (`.github/workflows/ci.yml` -> `_verify.yml`):** Every push/PR to `main` runs `shellcheck`, `check-frontend-hygiene.py`, `cargo check/clippy/fmt/deny`, `cargo-llvm-cov` (95%/80% gates), diff-only `cargo-mutants`, and Playwright `ui-e2e`.
+- **Releases (`just ship [patch|minor|major]` -> `release.yml`):** Pushes a temporary `vX.Y.Z-release` trigger tag. CI runs full verification (including the full 267-mutant sweep) and builds a static `x86_64-unknown-linux-musl` binary stamped with `vX.Y.Z`. Only on full success does CI create the stable `vX.Y.Z` tag, generate `git-cliff` notes, attest provenance, and publish the GitHub Release; `vX.Y.Z-release` is always deleted afterward.
+- **Local dogfooding:** Run `just deploy` to atomically upgrade `~/.local/bin/cockpitd` via `cockpitd service install` without interrupting running `tmux` sessions.
 
 ## Engineering Standards
 

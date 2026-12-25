@@ -99,10 +99,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${RELEASE_TAG}" -m "Cockpit ${RELEASE_TAG}"
-          git-cliff --latest --strip header -o RELEASE_NOTES.md || true
-          if [ ! -s RELEASE_NOTES.md ]; then
-            printf 'Cockpit %s\n' "${RELEASE_TAG}" > RELEASE_NOTES.md
-          fi
+          git-cliff --tag "${RELEASE_TAG}" --latest --strip header -o RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
           cat RELEASE_NOTES.md
           git push origin "refs/tags/${RELEASE_TAG}"
 

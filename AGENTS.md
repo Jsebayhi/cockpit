@@ -7,25 +7,25 @@ Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed
 ## 0. Operating Discipline (Non-Negotiable)
 
 * **Corrections as Code (Zero Chat-Only Promises):** NEVER respond to a user correction or operational rule with a conversational promise alone. ALWAYS encode it into a mechanical check (test, Clippy/deny gate, script assertion) and/or `AGENTS.md`.
-* **Mandatory UI E2E Verification:** NEVER declare a UI change done without running the automated Playwright UI E2E suite (`just test-ui`). Every UI bug fix or UX feature MUST add a regression test in `tests/ui/test_cockpit_ui.py`.
+* **Mandatory UI E2E Verification:** NEVER declare a UI change done without running the automated Playwright UI E2E suite (`just test-ui`). Every UI bug fix or UX feature MUST add a regression test under `tests/ui/`.
 * **Mandatory Pre-Ship Adversarial Review:** Before running `just ship` on any non-trivial feature or multi-file change, dispatch a two-agent adversarial review team (Security/Systems + Frontend/UX Reliability) against the diff and loop fixes until **zero CRITICAL and zero HIGH** findings remain.
-* **Versioned Releases (`just ship`):** When explicitly releasing, use `just ship [minor|patch|major]` (defaults to `minor`), which bumps `Cargo.toml`/`Cargo.lock`, runs `just verify` + `just coverage` + `just test-ui`, tags `vX.Y.Z`, pushes `main` + tag, and hot-redeploys via `just deploy` with `/healthz` verification.
+* **Transactional Releases (`just ship`):** When explicitly releasing, use `just ship [patch|minor|major]` (defaults to `patch`), which pushes a temporary `vX.Y.Z-release` trigger tag to GitHub Actions (`.github/workflows/release.yml`). CI runs full verification + static `x86_64-unknown-linux-musl` build, creates `vX.Y.Z` and the GitHub Release only on full success, and always cleans up the trigger tag.
 
 ---
 
 ## 1. Core Operating Commands
 
 All containerized dev/verification tasks execute via `just` (configured in `Justfile`):
-* `just check` — Fast compile check across all crates.
+* `just check` — Fast compile check across all crates (`--locked`).
 * `just test` — Fast process-isolated unit & integration test runner via `cargo nextest`.
-* `just lint` — Strict Clippy verification (`-D warnings`) + `cargo fmt --check`.
+* `just lint` — Strict Clippy (`-D warnings`), `cargo fmt --check`, `shellcheck` across all scripts, and `scripts/check-frontend-hygiene.py`.
 * `just fix` — Autonomous self-healing (`cargo clippy --fix` + `cargo fmt`).
 * `just deny` — Supply-chain license, advisory, and duplicate-crate check (`cargo-deny`).
 * `just coverage` — Dual line coverage gates (`cargo-llvm-cov`): enforces `>= 95%` on pure `cockpit-core` & `cockpit-ingress` AND `>= 80%` across ALL production crates (`cockpit-core`, `cockpit-ingress`, `cockpit-session`, `cockpitd`).
-* `just mutants` — Mutation test quality gate (`cargo-mutants`, enforces zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
+* `just mutants` / `just mutants-diff` — Mutation test quality gate (`cargo-mutants`, enforces zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
 * `just test-ui` — Hermetic Playwright E2E UI test suite against compiled `cockpitd` + private `tmux` (also enforced as a blocking `ui-e2e` job in `.github/workflows/ci.yml`).
 * `just verify` — Fast-gate verification pipeline: `check`, `lint`, `deny`, `test` (including `cockpit-core` boundary, in-process Axum router integration tests, & Docker hygiene assertions).
-* `just ship [minor|patch|major]` — Full release pipeline (`verify` + `coverage` + `test-ui` + tag + push + deploy).
+* `just ship [patch|minor|major]` — Transactional remote release trigger (`vX.Y.Z-release` -> `release.yml`).
 
 ---
 

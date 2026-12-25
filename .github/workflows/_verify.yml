@@ -32,7 +32,7 @@ jobs:
 
       - name: Install Rust verification tools
         run: |
-          curl -fsSL https://get.nexte.st/latest/linux | sudo tar zxf - -C /usr/local/bin
+          curl -fsSL https://get.nexte.st/0.9/linux | sudo tar zxf - -C /usr/local/bin
           curl -fsSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz" \
             | sudo tar zxf - --strip-components=1 -C /usr/local/bin "cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny"
           curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" \
@@ -52,10 +52,11 @@ jobs:
             target
           key: ${{ runner.os }}-verify-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
-      - name: Lint shell scripts
+      - name: Lint shell scripts and frontend SRI/hygiene
         run: |
           shellcheck -s sh install.sh
           shellcheck scripts/*.sh plugins/*/*.sh
+          python3 scripts/check-frontend-hygiene.py
 
       - name: Check, Clippy, fmt, cargo-deny, nextest, and coverage gates
         run: |
@@ -63,9 +64,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo fmt --check
           cargo deny check
-          cargo nextest run --workspace
-          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
-          cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
+          cargo llvm-cov nextest --workspace --no-report
+          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+          cargo llvm-cov report --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
       - name: Mutation test gate (${{ inputs.mutants_mode }})
         run: |
@@ -74,14 +75,16 @@ jobs:
             env -u CARGO_TARGET_DIR cargo mutants -j 2 --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
           else
             if [ "${{ github.event_name }}" = "pull_request" ]; then
-              git fetch origin "${{ github.base_ref }}" --depth=1 || true
+              git fetch origin "${{ github.base_ref }}" || true
               DIFF_RANGE="origin/${{ github.base_ref }}...HEAD"
             else
               BEFORE="${{ github.event.before }}"
               if [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
                 DIFF_RANGE="${BEFORE}..HEAD"
-              else
+              elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
                 DIFF_RANGE="HEAD~1..HEAD"
+              else
+                DIFF_RANGE="$(git hash-object -t tree /dev/null)..HEAD"
               fi
             fi
             echo "==> Running diff-only cargo-mutants over ${DIFF_RANGE}..."
@@ -100,13 +103,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Install Rust 1.90.0 toolchain
         uses: dtolnay/rust-toolchain@1.90.0
-        with:
-          components: clippy, rustfmt
 
       - name: Install system deps and Playwright Chromium
         run: |
@@ -125,21 +124,7 @@ jobs:
           key: ${{ runner.os }}-ui-e2e-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Static frontend hygiene and SRI check
-        run: |
-          python3 - <<'PYEOF'
-          import re
-          from pathlib import Path
-          for css in sorted(Path("crates/cockpitd/static/css").glob("*.css")):
-              txt = css.read_text(encoding="utf-8")
-              assert txt.count("{") == txt.count("}"), f"Unbalanced braces in {css}"
-          html = Path("crates/cockpitd/static/index.html").read_text(encoding="utf-8")
-          assert not re.search(r"\bon[a-z]+\s*=", html), "Inline on*= handler found in index.html"
-          cdn_tags = re.findall(r"<(?:script|link)\b[^>]*cdn\.jsdelivr\.net[^>]*>", html)
-          assert cdn_tags, "Expected jsDelivr CDN tags in index.html"
-          for tag in cdn_tags:
-              assert 'integrity="sha384-' in tag, f"Missing SRI sha384 on CDN tag: {tag}"
-              assert 'crossorigin="anonymous"' in tag, f"Missing crossorigin=anonymous on CDN tag: {tag}"
-          PYEOF
+        run: python3 scripts/check-frontend-hygiene.py
 
       - name: Build cockpitd and run Playwright UI E2E suite
         run: |

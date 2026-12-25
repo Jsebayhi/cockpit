@@ -1,5 +1,8 @@
 # Cockpit
 
+[![CI](https://github.com/Jsebayhi/cockpit/actions/workflows/ci.yml/badge.svg)](https://github.com/Jsebayhi/cockpit/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Jsebayhi/cockpit)](https://github.com/Jsebayhi/cockpit/releases/latest)
+
 **Mission control for parallel CLI AI agents — from your desk, LAN, or phone.**
 
 ![Cockpit Desktop Studio](docs/assets/desktop-studio.png)
@@ -20,17 +23,22 @@ cockpitd service install   # installs systemd --user service + app launcher
 cockpitd open              # opens Cockpit in your browser
 ```
 
+*(Ensure `~/.local/bin` is in your `PATH` if `cockpitd` is not found immediately.)*
+
 - **Dedicated desktop window (Steam-like UX):** In Chrome, Brave, or Edge, click **"Install Cockpit"** in the address bar once. Closing the window leaves `cockpitd` and all running agents alive in the background.
 - **Installing with an AI coding agent:** Point your agent to [llms.txt](llms.txt) for the 3-command setup and verification contract (`cockpitd doctor --json`, `cockpitd service install`, `cockpitd status --json`).
 
-**Option B — Build from source (requires Rust):**
+**Option B — Build from source (requires Rust 1.90+):**
 
 ```bash
 git clone https://github.com/Jsebayhi/cockpit.git
 cd cockpit
 cargo build --release --package cockpitd
+./target/release/cockpitd service install
 ./target/release/cockpitd open
 ```
+
+*(Or run `./target/release/cockpitd serve` directly in the foreground if `systemd --user` is unavailable.)*
 
 Add a workspace folder and click **`+ New Session`**.
 

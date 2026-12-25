@@ -1,15 +1,16 @@
-# Cockpit - Pure Docker Dev Factory Command Runner
-# Governed by docs/standards/agent_native_engineering_standard.md
+# Cockpit Task Runner
+# Containerized dev & verification (`dev` / `verify`) + host/release ops (`ops`).
 
 image := "cockpit-dev:latest"
 ws_hash := `pwd | sha256sum | cut -c1-8`
 container := "cockpit-dev-" + ws_hash
 
-# Default recipe: display all available recipes
 default:
     @just --list
 
-# Build the standardized Docker dev/CI/release image and prune replaced untagged cockpit images
+# --- Dev Container Lifecycle ---
+
+# Build the standardized Docker dev image and prune replaced untagged cockpit images
 dev-build:
     docker build -t {{image}} -f docker/Dockerfile.dev .
     docker image prune -f --filter "label=cockpit.role=dev-factory" >/dev/null 2>&1 || true
@@ -51,49 +52,52 @@ dev-down:
 dev-shell: dev-up
     docker exec -it "{{container}}" bash
 
-# Fast compilation check across all crates (< 400ms incremental target)
-check: dev-up
-    docker exec "{{container}}" cargo check --workspace
+# Stop container, prune dangling cockpit images, and remove local target/ and dist/ artifacts
+dev-clean: dev-down
+    docker image prune -f --filter "label=cockpit.role=dev-factory" >/dev/null 2>&1 || true
+    rm -rf target dist
 
-# Fast process-isolated unit test runner via cargo nextest (< 1.5s target)
+# --- Verification & Quality Gates ---
+
+# Fast compilation check across all crates
+check: dev-up
+    docker exec "{{container}}" cargo check --workspace --locked
+
+# Run unit & integration tests via cargo nextest
 test *args: dev-up
     docker exec "{{container}}" cargo nextest run --workspace {{args}}
 
-# Strict Clippy linting enforcing zero warnings (-D warnings), formatting, and shellcheck
+# Strict Clippy (-D warnings), rustfmt, shellcheck across all scripts, and frontend SRI/hygiene
 lint: dev-up
     docker exec "{{container}}" cargo clippy --workspace --all-targets -- -D warnings
     docker exec "{{container}}" cargo fmt --check
     docker exec "{{container}}" shellcheck -s sh install.sh
     docker exec "{{container}}" bash -c 'shellcheck scripts/*.sh plugins/*/*.sh'
+    python3 scripts/check-frontend-hygiene.py
 
 # Supply-chain, license, and duplicate-crate verification via cargo-deny
 deny: dev-up
     docker exec "{{container}}" cargo deny check
 
-# Autonomous self-healing (automatic clippy fixes and code formatting)
+# Autonomous self-healing (clippy --fix and rustfmt)
 fix: dev-up
     docker exec "{{container}}" cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
     docker exec "{{container}}" cargo fmt
 
-# Pure core architecture boundary verification
-verify-boundary: dev-up
-    docker exec "{{container}}" cargo nextest run --package cockpit-testing --test architecture_boundary_test
-
-# Complete fast-gate verification pipeline (compile check, linter, cargo-deny, unit & boundary tests)
+# Fast-gate verification pipeline (check, lint, cargo-deny, nextest)
 verify: check lint deny test
 
-# Line coverage gates via cargo-llvm-cov:
-# 1. >= 95% on pure domain & ingress crates (cockpit-core, cockpit-ingress)
-# 2. >= 80% across ALL production crates (zero excluded production crates; only test helpers & main.rs excluded)
+# Line coverage gates: >= 95% on cockpit-core/cockpit-ingress, >= 80% across all production crates
 coverage: dev-up
-    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
-    docker exec "{{container}}" cargo llvm-cov nextest --workspace --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
+    docker exec "{{container}}" cargo llvm-cov nextest --workspace --no-report
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
-# Mutation test quality gate via cargo-mutants (proves zero surviving mutants in pure domain & ingress crates)
+# Full mutation sweep on cockpit-core & cockpit-ingress (isolated per-worker target dirs)
 mutants: dev-up
     docker exec -e CARGO_BUILD_JOBS=1 "{{container}}" env -u CARGO_TARGET_DIR cargo mutants -j 4 --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
 
-# Fast diff-only mutation check for unpushed/working changes in cockpit-core & cockpit-ingress
+# Fast diff-only mutation check for changes in cockpit-core & cockpit-ingress
 mutants-diff base="origin/main": dev-up
     #!/usr/bin/env bash
     set -euo pipefail
@@ -112,44 +116,29 @@ mutants-diff base="origin/main": dev-up
     echo "==> Running diff-only cargo-mutants against ${BASE_SHA:0:7}..."
     docker exec -e CARGO_BUILD_JOBS=1 "{{container}}" env -u CARGO_TARGET_DIR cargo mutants -j 4 --in-diff "/workspace/${DIFF_FILE}" --package cockpit-core --package cockpit-ingress --test-tool=nextest --no-shuffle
 
-# Build a stripped single-binary release executable (cockpitd) into ./dist/
+# Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
+test-ui python="": release
+    just _run-throttled "{{python}}" -m pytest -v tests/ui/
+
+# --- Build, Deploy & Release Ops ---
+
+# Build release executable (cockpitd) into ./dist/
 release: dev-up
-    docker exec "{{container}}" cargo build --release --package cockpitd
+    docker exec "{{container}}" cargo build --release --locked --package cockpitd
     mkdir -p dist
     cp target/release/cockpitd dist/cockpitd
 
-# Stop container, prune dangling cockpit images, and remove local target/ build artifacts
-dev-clean: dev-down
-    docker image prune -f --filter "label=cockpit.role=dev-factory" >/dev/null 2>&1 || true
-    rm -rf target dist
-
-# Atomic hot-redeploy via systemd --user with KillMode=process and automatic healthz rollback
+# Atomic hot-redeploy via `cockpitd service install` with automatic rollback on healthz failure
 deploy:
     ./scripts/deploy.sh
 
-# Check live cockpitd health, version, and session attention states
-status port="7000":
-    ./scripts/status.sh {{port}}
-
-# Full shutdown: stop cockpitd (and headless Chrome) plus all cockpit-* tmux sessions
-stop-all:
-    systemctl --user stop cockpitd.service || true
-    for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep '^cockpit-' || true); do tmux kill-session -t "$s" 2>/dev/null || true; done
-    @if [ -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" ]; then tmux -S "${XDG_RUNTIME_DIR:-/tmp}/cockpit/tmux.sock" kill-server 2>/dev/null || true; fi
-
-# Trigger a remote GitHub Actions release (bump, tag, full verify, and binary upload)
+# Trigger transactional GitHub Actions Release pipeline via temporary `vX.Y.Z-release` tag
 ship bump="patch":
     ./scripts/ship.sh {{bump}}
 
-# Independently enable/disable/inspect Home LAN HTTPS access (Gateway-MAC pinned + pairing cookie)
-lan-enable port="7443":
-    ./scripts/lan-toggle.sh enable {{port}}
-
-lan-disable:
-    ./scripts/lan-toggle.sh disable
-
-lan-info:
-    ./scripts/lan-toggle.sh info
+# Regenerate up-to-date README screenshots in docs/assets/ using a hermetic demo daemon
+screenshots python="": release
+    just _run-throttled "{{python}}" scripts/capture-screenshots.py
 
 # Install or uninstall a first-party Cockpit plugin from ./plugins/<name>/
 plugin-install name:
@@ -158,15 +147,8 @@ plugin-install name:
 plugin-uninstall name:
     ./plugins/{{name}}/uninstall.sh
 
-# Install or uninstall a dedicated Linux desktop app launcher (cockpit.desktop)
-desktop-install:
-    ./scripts/install-desktop-app.sh install
-
-desktop-uninstall:
-    ./scripts/install-desktop-app.sh uninstall
-
-# Hermetic Playwright E2E UI test suite against compiled cockpitd + private tmux
-test-ui python="": release
+[private]
+_run-throttled python *args:
     #!/usr/bin/env bash
     set -euo pipefail
     PY="{{python}}"
@@ -183,30 +165,7 @@ test-ui python="": release
         -p MemoryHigh=2G \
         -p MemoryMax=3G \
         -p TasksMax=1024 \
-        -- nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
+        -- nice -n 10 ionice -c 2 -n 7 "$PY" {{args}}
     else
-      nice -n 10 ionice -c 2 -n 7 "$PY" -m pytest -v tests/ui/
-    fi
-
-# Regenerate up-to-date README screenshots in docs/assets/ using a hermetic demo daemon
-screenshots python="": release
-    #!/usr/bin/env bash
-    set -euo pipefail
-    PY="{{python}}"
-    if [ -z "$PY" ]; then
-      if [ -x ".venv/bin/python" ]; then
-        PY=".venv/bin/python"
-      else
-        PY="python3"
-      fi
-    fi
-    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet -- true 2>/dev/null; then
-      systemd-run --user --scope --quiet \
-        -p CPUQuota=150% \
-        -p MemoryHigh=2G \
-        -p MemoryMax=3G \
-        -p TasksMax=1024 \
-        -- nice -n 10 ionice -c 2 -n 7 "$PY" scripts/capture-screenshots.py
-    else
-      nice -n 10 ionice -c 2 -n 7 "$PY" scripts/capture-screenshots.py
+      nice -n 10 ionice -c 2 -n 7 "$PY" {{args}}
     fi
