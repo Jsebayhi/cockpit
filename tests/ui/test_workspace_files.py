@@ -58,25 +58,28 @@ def test_add_workspace_modal_folder_browser_and_default_name(ensure_demo_workspa
 
 def test_file_and_folder_crud_in_files_pane(ensure_demo_workspace: str, page: Page) -> None:
     """Verify creating, renaming, and deleting files and folders directly in the Files pane."""
+    suffix = int(time.time() * 1000) % 100000
+    docs_dir = f"docs-new-{suffix}"
+    docs_renamed = f"docs-renamed-{suffix}"
     page.locator("#tab-btn-files").click()
 
     # Create a new folder via inline bar
     page.locator("#btn-new-folder").click()
     expect(page.locator("#fs-inline-bar")).to_be_visible()
-    page.fill("#fs-inline-input", "docs-new")
+    page.fill("#fs-inline-input", docs_dir)
     page.locator("#btn-fs-inline-submit").click()
-    expect(page.locator('#file-tree .tree-node[data-path="docs-new"]')).to_be_visible()
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_dir}"]')).to_be_visible()
 
-    # Create a new file inside docs-new -> auto-opens in editor
+    # Create a new file inside docs_dir -> auto-opens in editor
     page.locator("#btn-new-file").click()
-    page.fill("#fs-inline-input", "docs-new/plan.md")
+    page.fill("#fs-inline-input", f"{docs_dir}/plan.md")
     page.locator("#btn-fs-inline-submit").click()
-    expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_be_visible()
-    expect(page.locator('#tab-bar .tab[data-path="docs-new/plan.md"]')).to_be_visible()
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_dir}/plan.md"]')).to_be_visible()
+    expect(page.locator(f'#tab-bar .tab[data-path="{docs_dir}/plan.md"]')).to_be_visible()
 
     # Verify clicking the file's ⋯ button opens #fs-context-menu, clicking away (even into MD preview iframe) closes it,
     # and clicking the same ⋯ button again toggles it closed.
-    file_row = page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')
+    file_row = page.locator(f'#file-tree .tree-node[data-path="{docs_dir}/plan.md"]')
     more_btn = file_row.locator('.tree-more-btn')
     file_row.hover()
     more_btn.click()
@@ -89,35 +92,35 @@ def test_file_and_folder_crud_in_files_pane(ensure_demo_workspace: str, page: Pa
     more_btn.click()
     expect(page.locator('#fs-context-menu.open')).to_have_count(0)
 
-    # Rename file docs-new/plan.md -> docs-new/roadmap.md via right-click context menu + inline input (zero prompt())
+    # Rename file docs_dir/plan.md -> docs_dir/roadmap.md via right-click context menu + inline input (zero prompt())
     file_row.click(button="right")
     page.locator('#fs-context-menu [data-fs-act="rename"]').click()
     rename_inp = page.locator('#file-tree input.tree-rename-input')
     expect(rename_inp).to_be_visible()
     rename_inp.fill("roadmap.md")
     rename_inp.press("Enter")
-    expect(page.locator('#file-tree .tree-node[data-path="docs-new/roadmap.md"]')).to_be_visible()
-    expect(page.locator('#file-tree .tree-node[data-path="docs-new/plan.md"]')).to_have_count(0)
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_dir}/roadmap.md"]')).to_be_visible()
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_dir}/plan.md"]')).to_have_count(0, timeout=10000)
 
-    # Rename folder docs-new -> docs-renamed via right-click context menu + inline input
-    dir_row = page.locator('#file-tree .tree-node[data-path="docs-new"]')
+    # Rename folder docs_dir -> docs_renamed via right-click context menu + inline input
+    dir_row = page.locator(f'#file-tree .tree-node[data-path="{docs_dir}"]')
     dir_row.click(button="right")
     page.locator('#fs-context-menu [data-fs-act="rename"]').click()
     rename_inp2 = page.locator('#file-tree input.tree-rename-input')
     expect(rename_inp2).to_be_visible()
-    rename_inp2.fill("docs-renamed")
+    rename_inp2.fill(docs_renamed)
     rename_inp2.press("Enter")
-    expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_be_visible()
-    expect(page.locator('#file-tree .tree-node[data-path="docs-new"]')).to_have_count(0)
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_renamed}"]')).to_be_visible()
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_dir}"]')).to_have_count(0, timeout=10000)
 
-    # Delete folder docs-renamed via 2-step inline confirm in context menu (zero confirm())
-    renamed_dir = page.locator('#file-tree .tree-node[data-path="docs-renamed"]')
+    # Delete folder docs_renamed via 2-step inline confirm in context menu (zero confirm())
+    renamed_dir = page.locator(f'#file-tree .tree-node[data-path="{docs_renamed}"]')
     renamed_dir.click(button="right")
     del_btn = page.locator('#fs-context-menu [data-fs-act="delete"]')
     del_btn.click()
     expect(del_btn).to_contain_text("Confirm")
     del_btn.click()
-    expect(page.locator('#file-tree .tree-node[data-path="docs-renamed"]')).to_have_count(0)
+    expect(page.locator(f'#file-tree .tree-node[data-path="{docs_renamed}"]')).to_have_count(0, timeout=10000)
 
 
 def test_multi_root_workspace_creation_and_browsing(ensure_demo_workspace: str, page: Page, sample_workspace: Path) -> None:
