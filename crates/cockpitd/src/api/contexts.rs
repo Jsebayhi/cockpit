@@ -181,6 +181,7 @@ fn tab_exists_for_browsing_context(
 
 /// Live CDP WebSocket stream for a `TabKind::Web` tab (`Page.startScreencast` + `Input.dispatch*`).
 pub async fn web_tab_ws(
+    channel: Option<axum::Extension<crate::state::IngressChannel>>,
     State(app): State<Arc<AppState>>,
     AxumPath((raw_id, raw_tab_id)): AxumPath<(String, Uuid)>,
     Query(query): Query<WebTabWsQuery>,
@@ -219,6 +220,11 @@ pub async fn web_tab_ws(
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     let manager = Arc::clone(&app.browser);
     let base_blocked = vec![app.loopback_port, app.loopback_port.saturating_add(1)];
+    let lan_revoke_rx = matches!(
+        channel,
+        Some(axum::Extension(crate::state::IngressChannel::HomeLan))
+    )
+    .then(|| app.lan_session_epoch.subscribe());
     Ok(ws
         .max_message_size(64 * 1024)
         .on_upgrade(move |socket| async move {
@@ -229,6 +235,7 @@ pub async fn web_tab_ws(
                 tab_id,
                 initial_url,
                 base_blocked,
+                lan_revoke_rx,
             )
             .await;
         }))

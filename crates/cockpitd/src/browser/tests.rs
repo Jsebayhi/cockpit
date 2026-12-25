@@ -214,7 +214,7 @@ async fn cdp_http_and_mock_websocket_bridge_exercise_all_commands() {
             let u = init_url.clone();
             async move {
                 ws.on_upgrade(move |socket| async move {
-                    handle_web_tab_ws(socket, mgr, bctx, tab_id, u, vec![7000, 7001]).await;
+                    handle_web_tab_ws(socket, mgr, bctx, tab_id, u, vec![7000, 7001], None).await;
                 })
             }
         }),

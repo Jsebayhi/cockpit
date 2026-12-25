@@ -65,20 +65,37 @@ fn emit_file_changed(app: &AppState, ws_id: Uuid, kind: &str, path: &str, etag: 
 
 /// Real-time Server-Sent Events stream for cross-device file sync and workspace tree updates.
 pub async fn get_events_sse(
+    channel: Option<axum::Extension<crate::state::IngressChannel>>,
     State(app): State<Arc<AppState>>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>> {
     let rx = app.events_tx.subscribe();
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(payload) => {
-                    return Some((Ok(Event::default().data(payload)), rx));
+    let lan_revoke_rx = matches!(
+        channel,
+        Some(axum::Extension(crate::state::IngressChannel::HomeLan))
+    )
+    .then(|| app.lan_session_epoch.subscribe());
+    let stream =
+        futures_util::stream::unfold((rx, lan_revoke_rx), |(mut rx, mut revoke)| async move {
+            loop {
+                tokio::select! {
+                    _ = async {
+                        match &mut revoke {
+                            Some(r) => {
+                                let _ = r.changed().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => return None,
+                    msg = rx.recv() => match msg {
+                        Ok(payload) => {
+                            return Some((Ok(Event::default().data(payload)), (rx, revoke)));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
             }
-        }
-    });
+        });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(std::time::Duration::from_secs(20))

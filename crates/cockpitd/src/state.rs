@@ -57,11 +57,18 @@ pub enum RuntimeTaskError<E> {
     Action(E),
 }
 
-/// Global brute-force throttle for `POST /api/v1/auth/pair`.
+/// Per-peer brute-force throttle entry for `POST /api/v1/auth/pair`.
+#[derive(Debug, Default)]
+pub struct PeerThrottleState {
+    pub failed_attempts: u32,
+    pub lockout_level: u32,
+    pub locked_until: Option<tokio::time::Instant>,
+}
+
+/// Bounded per-IP brute-force throttle for `POST /api/v1/auth/pair`.
 #[derive(Debug, Default)]
 pub struct LanPairThrottle {
-    pub failed_attempts: u32,
-    pub locked_until: Option<tokio::time::Instant>,
+    pub peers: HashMap<std::net::IpAddr, PeerThrottleState>,
 }
 
 /// Shared daemon state injected into Axum handlers.
@@ -75,6 +82,8 @@ pub struct AppState {
     pub lan_active: Arc<AtomicBool>,
     /// Cancellation sender for the currently running Home LAN HTTPS listener (if any).
     pub lan_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
+    /// Monotonic epoch incremented on LAN teardown or password rotation to close active LAN WS/SSE streams.
+    pub lan_session_epoch: watch::Sender<u64>,
     /// Per-plugin single-flight lock registry.
     pub plugin_locks: PluginLocks,
     /// Broadcast channel for real-time cross-client SSE events (e.g. `file_changed`).
@@ -108,6 +117,7 @@ impl AppState {
         auth: AuthConfig,
     ) -> Self {
         let (events_tx, _) = broadcast::channel(128);
+        let (lan_session_epoch, _) = watch::channel(0_u64);
         Self {
             state: Arc::new(Mutex::new(initial_state)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -116,6 +126,7 @@ impl AppState {
             auth: RwLock::new(auth),
             lan_active: Arc::new(AtomicBool::new(false)),
             lan_shutdown_tx: Mutex::new(None),
+            lan_session_epoch,
             plugin_locks: PluginLocks::default(),
             events_tx,
             browser: Arc::new(BrowserManager::new()),
@@ -130,6 +141,12 @@ impl AppState {
     /// Broadcasts a JSON-encoded event to all connected SSE clients (best-effort, non-blocking).
     pub fn emit_event(&self, payload: String) {
         let _ = self.events_tx.send(payload);
+    }
+
+    /// Bumps `lan_session_epoch` so active `HomeLan` WebSocket and SSE streams disconnect immediately.
+    pub fn revoke_lan_sessions(&self) {
+        self.lan_session_epoch
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
     /// Updates `session_id`'s `AttentionState` on Tokio's blocking pool and emits a `session_attention` SSE event if changed.

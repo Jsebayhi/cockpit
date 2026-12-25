@@ -288,12 +288,19 @@ async fn remote_ingress_unix_socket_enforces_remote_proxy_auth_and_shuts_down(
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
-    let health = unix_http(
+    let health_unauth = unix_http(
         &sock_path,
         "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
     .await?;
-    assert!(health.starts_with("HTTP/1.1 200 OK"));
+    assert!(health_unauth.starts_with("HTTP/1.1 403 Forbidden"));
+
+    let health_auth = unix_http(
+        &sock_path,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: owner@example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await?;
+    assert!(health_auth.starts_with("HTTP/1.1 200 OK"));
 
     let unauth = unix_http(
         &sock_path,
@@ -311,5 +318,134 @@ async fn remote_ingress_unix_socket_enforces_remote_proxy_auth_and_shuts_down(
 
     let _ = tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn batch1_channel_auth_host_check_and_per_ip_throttle_hold(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    let dir = TempDir::new("cockpit-batch1")?;
+    let state_dir = dir.0.join("state");
+    let creds = cockpitd::lan::save_lan_password(&state_dir, "correct-horse-battery")?;
+    let cookie_val = cockpitd::lan::sign_lan_session_cookie(&creds.session_secret, u64::MAX);
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            remote_allowed_user: Some("owner@example.com".to_owned()),
+            lan_auth: Some(creds),
+            ..AuthConfig::default()
+        },
+    );
+
+    // 1. RemoteProxy rejects unauthenticated /, /healthz, and /api/v1/auth/pair.
+    let remote = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::RemoteProxy));
+    for path in ["/", "/healthz"] {
+        let (st, _) = json_req(&remote, Method::GET, path, None).await?;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "RemoteProxy should reject {path}"
+        );
+    }
+    let (st, _) = json_req(
+        &remote,
+        Method::POST,
+        "/api/v1/auth/pair",
+        Some(json!({ "token": "correct-horse-battery" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Loopback rejects bad Host on / and /healthz, and rejects /api/v1/auth/pair.
+    let loopback = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+    for path in ["/", "/healthz"] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(path)
+            .header(header::HOST, "evil.com:7000")
+            .body(Body::empty())?;
+        let (st, _, _) = send_req(&loopback, req).await?;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "Loopback should reject bad Host on {path}"
+        );
+    }
+    let (st, _) = json_req(
+        &loopback,
+        Method::POST,
+        "/api/v1/auth/pair",
+        Some(json!({ "token": "correct-horse-battery" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 3. Unprefixed `cockpit_lan` cookie is rejected on HomeLan; `__Host-cockpit_lan` succeeds.
+    let lan = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
+    let req_unprefixed = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/state")
+        .header(header::COOKIE, format!("cockpit_lan={cookie_val}"))
+        .body(Body::empty())?;
+    let (st, _, _) = send_req(&lan, req_unprefixed).await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let req_prefixed = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/state")
+        .header(header::COOKIE, format!("__Host-cockpit_lan={cookie_val}"))
+        .body(Body::empty())?;
+    let (st, _, _) = send_req(&lan, req_prefixed).await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. Per-IP throttle locks out peer A after 5 failures without blocking peer B.
+    let lan_peer_a = build_router(Arc::clone(&app))
+        .layer(Extension(cockpitd::lan::LanPeerIp(IpAddr::V4(
+            Ipv4Addr::new(192, 168, 1, 10),
+        ))))
+        .layer(Extension(IngressChannel::HomeLan));
+    let lan_peer_b = build_router(Arc::clone(&app))
+        .layer(Extension(cockpitd::lan::LanPeerIp(IpAddr::V4(
+            Ipv4Addr::new(192, 168, 1, 20),
+        ))))
+        .layer(Extension(IngressChannel::HomeLan));
+
+    for _ in 0..5 {
+        let (st, _) = json_req(
+            &lan_peer_a,
+            Method::POST,
+            "/api/v1/auth/pair",
+            Some(json!({ "token": "wrong-password" })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let (st_locked, _) = json_req(
+        &lan_peer_a,
+        Method::POST,
+        "/api/v1/auth/pair",
+        Some(json!({ "token": "correct-horse-battery" })),
+    )
+    .await?;
+    assert_eq!(st_locked, StatusCode::TOO_MANY_REQUESTS);
+
+    let (st_peer_b, _) = json_req(
+        &lan_peer_b,
+        Method::POST,
+        "/api/v1/auth/pair",
+        Some(json!({ "token": "correct-horse-battery" })),
+    )
+    .await?;
+    assert_eq!(st_peer_b, StatusCode::NO_CONTENT);
+
+    // 5. `lan_session_epoch` increments on revocation.
+    let mut epoch_rx = app.lan_session_epoch.subscribe();
+    assert_eq!(*epoch_rx.borrow_and_update(), 0);
+    app.revoke_lan_sessions();
+    assert!(epoch_rx.has_changed()?);
+    assert_eq!(*epoch_rx.borrow_and_update(), 1);
+
     Ok(())
 }

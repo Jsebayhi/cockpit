@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Deserialize;
 
 use super::ApiError;
@@ -109,7 +109,7 @@ fn extract_lan_token(headers: &HeaderMap) -> Option<&str> {
     let cookie_hdr = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
     for part in cookie_hdr.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
-            if k.trim() == "__Host-cockpit_lan" || k.trim() == "cockpit_lan" {
+            if k.trim() == "__Host-cockpit_lan" {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed);
@@ -208,31 +208,58 @@ pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(),
     check_channel_auth(headers, IngressChannel::RemoteProxy, state)
 }
 
-/// Router-level middleware enforcing unspoofable listener-tagged `IngressChannel` auth on all
-/// protected routes (`/api/v1/*` except `/api/v1/auth/pair`).
+/// Router-level middleware enforcing unspoofable listener-tagged `IngressChannel` auth.
 pub async fn enforce_channel_auth(
     State(app): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
+    let Some(channel) = req.extensions().get::<IngressChannel>().copied() else {
+        return ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Missing ingress channel classification",
+        )
+        .into_response();
+    };
     let path = req.uri().path();
-    let is_public = path == "/"
+    let is_static_shell = path == "/"
         || path == "/manifest.webmanifest"
         || path == "/icon.svg"
         || path == "/sw.js"
-        || path == "/healthz"
-        || path == "/api/v1/auth/pair"
         || path.starts_with("/static/");
-    if !is_public {
-        let Some(channel) = req.extensions().get::<IngressChannel>().copied() else {
-            return ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Missing ingress channel classification",
-            )
-            .into_response();
-        };
-        if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
-            return err.into_response();
+    match channel {
+        IngressChannel::RemoteProxy => {
+            if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
+                return err.into_response();
+            }
+        }
+        IngressChannel::Loopback => {
+            let is_public = is_static_shell || path == "/healthz" || path == "/api/v1/auth/pair";
+            if is_public {
+                if let Some(host) = req
+                    .headers()
+                    .get(axum::http::header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                {
+                    if !is_loopback_host(host) {
+                        return ApiError::new(
+                            StatusCode::FORBIDDEN,
+                            "Host header not allowed on loopback channel",
+                        )
+                        .into_response();
+                    }
+                }
+            } else if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
+                return err.into_response();
+            }
+        }
+        IngressChannel::HomeLan => {
+            let is_lan_public = is_static_shell || path == "/api/v1/auth/pair";
+            if !is_lan_public {
+                if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
+                    return err.into_response();
+                }
+            }
         }
     }
     next.run(req).await
@@ -243,24 +270,39 @@ pub struct PairLanRequest {
     pub token: String,
 }
 
+const MAX_THROTTLE_PEERS: usize = 1024;
+
 /// Exchanges a Home LAN pairing token for an `__Host-cockpit_lan` `HttpOnly; Secure; SameSite=Strict` cookie.
 pub async fn pair_lan_client(
+    channel: Option<Extension<IngressChannel>>,
+    peer_ip: Option<Extension<crate::lan::LanPeerIp>>,
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     Json(req): Json<PairLanRequest>,
 ) -> Result<Response, ApiError> {
-    check_same_origin(&headers)?;
+    if !matches!(channel, Some(Extension(IngressChannel::HomeLan))) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "LAN pairing is only available on the Home LAN listener",
+        ));
+    }
+    check_same_origin_for_channel(&headers, IngressChannel::HomeLan)?;
+    let ip = peer_ip
+        .map(|Extension(p)| p.0)
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
     let now = tokio::time::Instant::now();
     if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
-        if let Some(until) = throttle.locked_until {
-            if now < until {
-                return Err(ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many failed LAN password attempts; try again in 15 seconds",
-                ));
+        if let Some(entry) = throttle.peers.get_mut(&ip) {
+            if let Some(until) = entry.locked_until {
+                if now < until {
+                    return Err(ApiError::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Too many failed LAN password attempts; try again later",
+                    ));
+                }
+                entry.locked_until = None;
+                entry.failed_attempts = 0;
             }
-            throttle.locked_until = None;
-            throttle.failed_attempts = 0;
         }
     }
     let Ok(_permit) = app.lan_pair_semaphore.try_acquire() else {
@@ -290,10 +332,26 @@ pub async fn pair_lan_client(
     if !verified {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
-            throttle.failed_attempts = throttle.failed_attempts.saturating_add(1);
-            if throttle.failed_attempts >= 5 {
-                throttle.locked_until =
-                    tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(15));
+            if throttle.peers.len() >= MAX_THROTTLE_PEERS && !throttle.peers.contains_key(&ip) {
+                let now_prune = tokio::time::Instant::now();
+                throttle
+                    .peers
+                    .retain(|_, v| v.locked_until.is_some_and(|u| now_prune < u));
+                if throttle.peers.len() >= MAX_THROTTLE_PEERS {
+                    if let Some(evict_ip) = throttle.peers.keys().next().copied() {
+                        throttle.peers.remove(&evict_ip);
+                    }
+                }
+            }
+            let entry = throttle.peers.entry(ip).or_default();
+            entry.failed_attempts = entry.failed_attempts.saturating_add(1);
+            if entry.failed_attempts >= 5 {
+                let shift = entry.lockout_level.min(6);
+                let secs = 15_u64.saturating_mul(1_u64 << shift).min(900);
+                entry.locked_until =
+                    tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(secs));
+                entry.failed_attempts = 0;
+                entry.lockout_level = entry.lockout_level.saturating_add(1);
             }
         }
         return Err(ApiError::new(
@@ -302,8 +360,7 @@ pub async fn pair_lan_client(
         ));
     }
     if let Ok(mut throttle) = app.lan_pair_throttle.lock() {
-        throttle.failed_attempts = 0;
-        throttle.locked_until = None;
+        throttle.peers.remove(&ip);
     }
     let expires_unix = current_unix_secs().saturating_add(2_592_000);
     let signed_cookie = crate::lan::sign_lan_session_cookie(&creds.session_secret, expires_unix);

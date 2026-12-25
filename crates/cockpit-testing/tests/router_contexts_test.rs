@@ -334,7 +334,7 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Pair LAN with wrong token -> 401; disable LAN when inactive -> 200
+    // Pair LAN on Loopback -> 403 (restricted to HomeLan listener); disable LAN when inactive -> 200
     let (st, _) = json_req(
         &router,
         Method::POST,
@@ -342,7 +342,7 @@ async fn router_error_branches_context_tabs_ambient_and_plugin_routes(
         Some(json!({ "token": "wrong" })),
     )
     .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = json_req(
         &router,
         Method::POST,

@@ -7,7 +7,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::Json;
+use axum::{Extension, Json};
 use cockpit_core::{
     AttentionState, ClientId, DomainError, NavigationContext, NavigationContextId, SessionId,
     ViewportGeometry, ViewportLease, WorkspaceId,
@@ -573,6 +573,7 @@ enum WsControlFrame {
 }
 
 pub async fn session_ws(
+    channel: Option<Extension<crate::state::IngressChannel>>,
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
     Query(query): Query<WsQuery>,
@@ -583,7 +584,14 @@ pub async fn session_ws(
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
     let geometry = ViewportGeometry::new(cols, rows)?;
     let claim = query.claim;
-    Ok(ws.on_upgrade(move |socket| handle_session_ws(socket, app, session_id, geometry, claim)))
+    let lan_revoke_rx = matches!(
+        channel,
+        Some(Extension(crate::state::IngressChannel::HomeLan))
+    )
+    .then(|| app.lan_session_epoch.subscribe());
+    Ok(ws.max_message_size(256 * 1024).on_upgrade(move |socket| {
+        handle_session_ws(socket, app, session_id, geometry, claim, lan_revoke_rx)
+    }))
 }
 
 fn maybe_mark_ws_working(
@@ -650,6 +658,7 @@ async fn handle_session_ws(
     session_id: SessionId,
     initial_geometry: ViewportGeometry,
     claim: bool,
+    mut lan_revoke_rx: Option<tokio::sync::watch::Receiver<u64>>,
 ) {
     let client_id = ClientId::new();
     // Respect an existing ViewportLease holder BEFORE attaching unless ?claim=1 is requested.
@@ -735,6 +744,16 @@ async fn handle_session_ws(
 
     loop {
         tokio::select! {
+            _ = async {
+                match &mut lan_revoke_rx {
+                    Some(rx) => {
+                        let _ = rx.changed().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                break;
+            }
             _ = heartbeat.tick() => {
                 if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;

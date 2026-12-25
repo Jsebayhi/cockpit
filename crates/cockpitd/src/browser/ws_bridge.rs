@@ -920,6 +920,7 @@ pub async fn handle_web_tab_ws(
     tab_id: TabId,
     initial_url: WebTabUrl,
     base_blocked_ports: Vec<u16>,
+    mut lan_revoke_rx: Option<tokio::sync::watch::Receiver<u64>>,
 ) {
     let _ = send_ws_status(
         &mut client_ws,
@@ -1010,6 +1011,16 @@ pub async fn handle_web_tab_ws(
 
     loop {
         tokio::select! {
+            _ = async {
+                match &mut lan_revoke_rx {
+                    Some(rx) => {
+                        let _ = rx.changed().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                break;
+            }
             cdp_item = cdp_rx.next() => {
                 let Some(Ok(msg)) = cdp_item else { break; };
                 let TungMsg::Text(txt) = msg else { continue; };

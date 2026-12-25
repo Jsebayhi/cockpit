@@ -145,7 +145,7 @@ pub fn parse_default_gateway_mac(route_contents: &str, arp_contents: &str) -> Op
             continue;
         };
         let metric = metric_str.parse::<u32>().unwrap_or(u32::MAX);
-        let gw_ip = Ipv4Addr::from(raw_gw.to_le_bytes()).to_string();
+        let gw_ip = Ipv4Addr::from(raw_gw.to_ne_bytes()).to_string();
         if best_route
             .as_ref()
             .is_none_or(|(best_m, _, _)| metric < *best_m)
@@ -379,14 +379,20 @@ pub fn ensure_lan_tls_acceptor(
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
+/// Peer IP address injected per accepted Home LAN TLS connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanPeerIp(pub IpAddr);
+
 /// Runs the Home LAN HTTPS server until either `shutdown_rx` fires or the Gateway-MAC watchdog
-/// detects the host has left the pinned home router. Actively tears down existing connections.
+/// detects the host has left the pinned home router. Actively tears down existing connections
+/// and increments `lan_session_epoch` so upgraded WebSockets/SSE streams close immediately.
 pub async fn serve_lan_https(
     cfg: LanConfig,
     acceptor: TlsAcceptor,
     router: Router,
     lan_active: Arc<AtomicBool>,
     mut shutdown_rx: watch::Receiver<bool>,
+    lan_session_epoch: watch::Sender<u64>,
 ) {
     // Initial Gateway-MAC verification before binding.
     match detect_default_gateway_mac() {
@@ -418,6 +424,7 @@ pub async fn serve_lan_https(
     );
 
     let (conn_cancel_tx, conn_cancel_rx) = watch::channel(false);
+    let conn_sem = Arc::new(tokio::sync::Semaphore::new(128));
     let mut mac_check = tokio::time::interval(Duration::from_secs(30));
     mac_check.tick().await; // consume immediate first tick
     let mut consecutive_misses: u8 = 0;
@@ -452,19 +459,34 @@ pub async fn serve_lan_https(
                 }
             }
             accepted = listener.accept() => {
-                let Ok((stream, _peer)) = accepted else {
+                let Ok((stream, peer)) = accepted else {
+                    continue;
+                };
+                let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                    drop(stream);
                     continue;
                 };
                 let acceptor = acceptor.clone();
-                let svc = router.clone();
+                let svc = router.clone().layer(axum::Extension(LanPeerIp(peer.ip())));
                 let mut cancel = conn_cancel_rx.clone();
                 tokio::spawn(async move {
-                    let Ok(tls_stream) = acceptor.accept(stream).await else {
-                        return;
+                    let _permit = permit;
+                    let tls_stream = tokio::select! {
+                        res = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)) => {
+                            match res {
+                                Ok(Ok(s)) => s,
+                                _ => return,
+                            }
+                        }
+                        _ = cancel.changed() => return,
                     };
                     let io = TokioIo::new(tls_stream);
                     let hyper_svc = TowerToHyperService::new(svc);
-                    let conn = hyper::server::conn::http1::Builder::new()
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(15));
+                    let conn = builder
                         .serve_connection(io, hyper_svc)
                         .with_upgrades();
                     tokio::pin!(conn);
@@ -482,4 +504,5 @@ pub async fn serve_lan_https(
 
     lan_active.store(false, Ordering::SeqCst);
     let _ = conn_cancel_tx.send(true);
+    lan_session_epoch.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
 }

@@ -657,8 +657,9 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             let lan_router = build_router(Arc::clone(&app_state))
                 .layer(axum::Extension(IngressChannel::HomeLan));
             let lan_active = Arc::clone(&app_state.lan_active);
+            let lan_epoch = app_state.lan_session_epoch.clone();
             Some(tokio::spawn(async move {
-                serve_lan_https(cfg, acceptor, lan_router, lan_active, lan_rx).await;
+                serve_lan_https(cfg, acceptor, lan_router, lan_active, lan_rx, lan_epoch).await;
             }))
         }
         _ => None,

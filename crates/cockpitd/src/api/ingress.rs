@@ -88,6 +88,7 @@ pub async fn update_lan_password(
         if let Ok(mut auth) = app.auth.write() {
             auth.lan_auth = Some(creds);
         }
+        app.revoke_lan_sessions();
     }
     Ok(Json(build_ingress_status(&app, ch)))
 }
@@ -124,6 +125,7 @@ pub async fn toggle_lan_ingress(
             let _ = prev_tx.send(true);
         }
     }
+    app.revoke_lan_sessions();
 
     if !req.enabled {
         crate::lan::remove_lan_env();
@@ -199,8 +201,9 @@ pub async fn toggle_lan_ingress(
     let lan_router =
         crate::build_router(Arc::clone(&app)).layer(Extension(IngressChannel::HomeLan));
     let lan_active = Arc::clone(&app.lan_active);
+    let lan_epoch = app.lan_session_epoch.clone();
     tokio::spawn(async move {
-        crate::lan::serve_lan_https(cfg, acceptor, lan_router, lan_active, rx).await;
+        crate::lan::serve_lan_https(cfg, acceptor, lan_router, lan_active, rx, lan_epoch).await;
     });
 
     // Wait briefly for TcpListener::bind to mark `lan_active = true`.

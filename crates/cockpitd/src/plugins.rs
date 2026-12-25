@@ -498,7 +498,11 @@ pub async fn serve_remote_ingress_unix_socket_at(
                 tokio::spawn(async move {
                     let io = TokioIo::new(stream);
                     let hyper_svc = TowerToHyperService::new(svc);
-                    let conn = hyper::server::conn::http1::Builder::new()
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(15));
+                    let conn = builder
                         .serve_connection(io, hyper_svc)
                         .with_upgrades();
                     tokio::pin!(conn);

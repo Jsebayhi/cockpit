@@ -352,9 +352,17 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
         let lan_srv_router =
             build_router(Arc::clone(&app_lan)).layer(Extension(IngressChannel::HomeLan));
         let lan_active_c = Arc::clone(&lan_active);
+        let lan_epoch_c = app_lan.lan_session_epoch.clone();
         let lan_handle = tokio::spawn(async move {
-            cockpitd::lan::serve_lan_https(lan_cfg, acceptor, lan_srv_router, lan_active_c, lan_rx)
-                .await;
+            cockpitd::lan::serve_lan_https(
+                lan_cfg,
+                acceptor,
+                lan_srv_router,
+                lan_active_c,
+                lan_rx,
+                lan_epoch_c,
+            )
+            .await;
         });
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline
