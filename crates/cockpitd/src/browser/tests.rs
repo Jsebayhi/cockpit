@@ -111,9 +111,15 @@ async fn cdp_http_and_mock_websocket_bridge_exercise_all_commands() {
     assert!(validate_web_tab_target_url("http://0xa9fea9fe/", &[7000]).is_err());
     assert!(validate_web_tab_target_url("http://0251.0376.0251.0376/", &[7000]).is_err());
     assert!(validate_web_tab_target_url("http://metadata.google.internal/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://169.254.169.254:/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://metadata.google.internal:/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://metadata%2egoogle%2einternal/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://[fd00:ec2::254]/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://100.100.100.200/", &[7000]).is_err());
     let patterns_str = super::protocol::loopback_fetch_patterns(&[7000]).to_string();
     assert!(patterns_str.contains("*://*:7000/*"));
     assert!(patterns_str.contains("*://169.254.*"));
+    assert!(patterns_str.contains("*://metadata.google.internal/*"));
 
     // Exercise cdp_http_json, cdp_target_exists, cdp_create_target, and non-200 error path
     assert!(cdp_http_json(http_port, "GET", "/json/version")

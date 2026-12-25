@@ -1,17 +1,20 @@
 //! SSRF protection and loopback/ambiguous host validation for Web Tabs.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::str::FromStr;
 
 use cockpit_core::WebTabUrl;
 
 fn is_link_local_or_metadata_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
         IpAddr::V6(v6) => {
-            // fe80::/10 link-local or IPv4-mapped ::ffff:169.254.0.0/16
+            // fe80::/10 link-local, AWS EC2 IPv6 IMDS (fd00:ec2::254), or IPv4-mapped ::ffff:169.254.0.0/16
             (v6.segments()[0] & 0xffc0) == 0xfe80
-                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200))
         }
     }
 }
@@ -74,8 +77,12 @@ pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<W
         return Err("unsupported scheme".to_owned());
     };
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
-    let (host, port_opt) = parse_authority_host_port(authority);
+    let (host, port_opt) = parse_authority_strict(authority)?;
     let effective_port = port_opt.unwrap_or(default_port);
+
+    if !host.is_ascii() || host.contains('%') {
+        return Err("web tabs cannot navigate to non-ASCII or percent-encoded hosts".to_owned());
+    }
 
     if is_ambiguous_numeric_ipv4(host) {
         return Err("web tabs cannot navigate to non-canonical numeric IPv4 hosts".to_owned());
@@ -125,6 +132,38 @@ pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<W
     Ok(url)
 }
 
+fn parse_authority_strict(authority: &str) -> Result<(&str, Option<u16>), String> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once(']') else {
+            return Err("invalid IPv6 authority".to_owned());
+        };
+        if after.is_empty() {
+            return Ok((ipv6, None));
+        }
+        let Some(port_str) = after.strip_prefix(':') else {
+            return Err("invalid IPv6 authority suffix".to_owned());
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            return Err("invalid authority port".to_owned());
+        };
+        if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid authority port".to_owned());
+        }
+        return Ok((ipv6, Some(port)));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        let Ok(port) = port_str.parse::<u16>() else {
+            return Err("invalid authority port".to_owned());
+        };
+        if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid authority port".to_owned());
+        }
+        return Ok((host, Some(port)));
+    }
+    Ok((authority, None))
+}
+
+#[cfg(test)]
 pub(super) fn parse_authority_host_port(authority: &str) -> (&str, Option<u16>) {
     if let Some(rest) = authority.strip_prefix('[') {
         if let Some((ipv6, after)) = rest.split_once(']') {

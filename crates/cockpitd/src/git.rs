@@ -78,7 +78,7 @@ pub fn has_contained_git_marker(dir: &Path, canonical_root: &Path) -> bool {
             return false;
         };
         if target_meta.is_dir() {
-            return true;
+            return fs::symlink_metadata(target.join("HEAD")).is_ok_and(|m| m.is_file());
         }
         if target_meta.is_file() {
             return verify_gitdir_pointer_contained(&target, &canonical_dir, canonical_root);
@@ -86,7 +86,7 @@ pub fn has_contained_git_marker(dir: &Path, canonical_root: &Path) -> bool {
         return false;
     }
     if meta.is_dir() {
-        return true;
+        return fs::symlink_metadata(dot_git.join("HEAD")).is_ok_and(|m| m.is_file());
     }
     if meta.is_file() {
         return verify_gitdir_pointer_contained(&dot_git, &canonical_dir, canonical_root);
@@ -163,12 +163,16 @@ fn has_disallowed_worktree_files(git_dir: &Path) -> bool {
         || std::fs::symlink_metadata(git_dir.join("config.worktree")).is_ok()
 }
 
+fn has_valid_head_file(git_dir: &Path) -> bool {
+    std::fs::symlink_metadata(git_dir.join("HEAD")).is_ok_and(|m| m.is_file())
+}
+
 fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
     let canonical_repo = std::fs::canonicalize(repo_dir).ok()?;
     let dot_git = canonical_repo.join(".git");
     let meta = std::fs::symlink_metadata(&dot_git).ok()?;
     if meta.is_dir() {
-        if has_disallowed_worktree_files(&dot_git) {
+        if has_disallowed_worktree_files(&dot_git) || !has_valid_head_file(&dot_git) {
             return None;
         }
         return Some(dot_git.join("config"));
@@ -194,6 +198,7 @@ fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
         let canonical_gitdir = std::fs::canonicalize(&candidate).ok()?;
         if !canonical_gitdir.starts_with(&canonical_repo)
             || has_disallowed_worktree_files(&canonical_gitdir)
+            || !has_valid_head_file(&canonical_gitdir)
         {
             return None;
         }
@@ -239,15 +244,7 @@ fn is_allowed_git_key(section: &str, key: &str) -> bool {
         ),
         "remote" => matches!(
             key,
-            "url"
-                | "fetch"
-                | "pushurl"
-                | "push"
-                | "mirror"
-                | "tagopt"
-                | "prune"
-                | "promisor"
-                | "partialclonefilter"
+            "url" | "fetch" | "pushurl" | "push" | "mirror" | "tagopt" | "prune"
         ),
         "branch" => matches!(
             key,
@@ -358,8 +355,12 @@ fn base_git_command(repo_dir: &Path) -> Command {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("LC_ALL", "C")
-        .arg("-C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("LC_ALL", "C");
+    if let Some(parent) = repo_dir.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    cmd.arg("-C")
         .arg(repo_dir)
         .arg("-c")
         .arg("core.fsmonitor=false")
@@ -367,6 +368,8 @@ fn base_git_command(repo_dir: &Path) -> Command {
         .arg("core.untrackedCache=false")
         .arg("-c")
         .arg("core.hooksPath=/dev/null")
+        .arg("-c")
+        .arg("protocol.allow=never")
         .arg("-c")
         .arg("protocol.file.allow=never");
     cmd
@@ -525,12 +528,15 @@ mod tests {
         assert!(fs::create_dir_all(&git_dir).is_ok());
         let cfg = git_dir.join("config");
 
-        assert!(fs::write(
-            &cfg,
-            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
-        )
-        .is_ok());
+        // Empty `.git` directory without HEAD must fail closed (prevents upward parent walk).
+        assert!(fs::write(&cfg, "[core]\n\tbare = false\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").is_ok());
         assert!(is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[remote \"origin\"]\n\tpromisor = true\n").is_ok());
+        assert!(!is_safe_git_config(&root));
 
         assert!(fs::write(&cfg, "[filter \"evil\"]\n\tclean = id > /tmp/pwn\n").is_ok());
         assert!(!is_safe_git_config(&root));
@@ -550,6 +556,11 @@ mod tests {
         // Multi-line `.git` file must fail closed.
         let sub = root.join("sub");
         assert!(fs::create_dir_all(sub.join("actual-git")).is_ok());
+        assert!(fs::write(
+            sub.join("actual-git").join("HEAD"),
+            "ref: refs/heads/main\n"
+        )
+        .is_ok());
         assert!(fs::write(sub.join("actual-git").join("config"), "[core]\n").is_ok());
         assert!(fs::write(sub.join(".git"), "gitdir: actual-git\n# trailing\n").is_ok());
         assert!(!is_safe_git_config(&sub));

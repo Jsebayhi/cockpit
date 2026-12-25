@@ -37,8 +37,8 @@ impl AttachedPty {
             .map_err(|err| SessionRuntimeError::Backend(format!("openpty failed: {err}")))?;
 
         let mut cmd = CommandBuilder::new("tmux");
-        for (k, _) in std::env::vars() {
-            if k.starts_with("COCKPIT_") {
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("COCKPIT_") {
                 cmd.env_remove(&k);
             }
         }
