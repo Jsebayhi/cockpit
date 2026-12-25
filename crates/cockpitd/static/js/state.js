@@ -57,6 +57,8 @@ export const store = {
   pendingWsRoots: [],
   expandedDirs: new Set(),
   dirCache: new Map(),
+  autoSaveTimer1: null,
+  autoSaveTimer2: null,
   openFileState: null,
   lastRenderedSessionId: undefined,
   lastRenderedNavKey: undefined,

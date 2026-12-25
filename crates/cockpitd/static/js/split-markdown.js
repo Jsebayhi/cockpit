@@ -56,6 +56,7 @@ export function ensureMonacoEditor2() {
   store.monacoEditor2.onDidChangeModelContent(() => {
     updatePane2DirtyIndicator();
     scheduleLiveMarkdownSyncFromPane(2);
+    scheduleAutoSave(2);
   });
   store.monacoEditor2.onDidScrollChange(() => {
     if (store.scrollSyncLocked && store.pane2FileState && !store.pane2FileState.previewMode) {
@@ -359,6 +360,7 @@ export function togglePane2MarkdownPreview() {
 }
 
 export async function savePane2File() {
+  cancelAutoSave(2);
   if (!store.pane2FileState || !store.monacoEditor2 || store.pane2FileState.isBinary || store.pane2FileState.previewMode) return;
   const expectedKey = `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${store.pane2FileState.etag}`;
   if (store.monaco2LoadedFileKey !== expectedKey) return;
@@ -525,7 +527,74 @@ export function updateDirtyIndicator() {
   updateMobileChrome();
 }
 
+export function cancelAutoSave(paneNum = 0) {
+  if ((paneNum === 0 || paneNum === 1) && store.autoSaveTimer1) {
+    clearTimeout(store.autoSaveTimer1);
+    store.autoSaveTimer1 = null;
+  }
+  if ((paneNum === 0 || paneNum === 2) && store.autoSaveTimer2) {
+    clearTimeout(store.autoSaveTimer2);
+    store.autoSaveTimer2 = null;
+  }
+}
+
+export function scheduleAutoSave(paneNum = 1) {
+  cancelAutoSave(paneNum);
+  const timer = setTimeout(() => {
+    if (paneNum === 1) {
+      store.autoSaveTimer1 = null;
+      if (
+        store.openFileState &&
+        store.monacoEditor &&
+        !store.openFileState.isBinary &&
+        !store.pendingExternalFile &&
+        store.monacoEditor.getValue() !== store.openFileState.originalContent
+      ) {
+        saveCurrentFile();
+      }
+    } else if (paneNum === 2) {
+      store.autoSaveTimer2 = null;
+      if (
+        store.isEditorSplit &&
+        store.pane2FileState &&
+        store.monacoEditor2 &&
+        !store.pane2FileState.isBinary &&
+        !store.pane2FileState.previewMode &&
+        store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
+      ) {
+        savePane2File();
+      }
+    }
+  }, 1500);
+  if (paneNum === 1) store.autoSaveTimer1 = timer;
+  else if (paneNum === 2) store.autoSaveTimer2 = timer;
+}
+
+export async function flushUnsavedEditorChanges() {
+  cancelAutoSave(0);
+  if (
+    store.openFileState &&
+    store.monacoEditor &&
+    !store.openFileState.isBinary &&
+    !store.pendingExternalFile &&
+    store.monacoEditor.getValue() !== store.openFileState.originalContent
+  ) {
+    await saveCurrentFile();
+  }
+  if (
+    store.isEditorSplit &&
+    store.pane2FileState &&
+    store.monacoEditor2 &&
+    !store.pane2FileState.isBinary &&
+    !store.pane2FileState.previewMode &&
+    store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
+  ) {
+    await savePane2File();
+  }
+}
+
 export async function saveCurrentFile() {
+  cancelAutoSave(1);
   if (!store.openFileState || !store.monacoEditor || store.openFileState.isBinary) return;
   const expectedKey = `${store.openFileState.wsId}:${store.openFileState.path}:${store.openFileState.etag}`;
   if (store.monacoLoadedFileKey !== expectedKey) return;

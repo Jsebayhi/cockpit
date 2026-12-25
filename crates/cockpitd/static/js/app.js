@@ -76,6 +76,7 @@ import {
 import { createNewSketch, toggleMarkdownPreview } from "./sketchpad.js";
 import {
   closeEditorSplit,
+  flushUnsavedEditorChanges,
   saveCurrentFile,
   savePane2File,
   setActiveEditorSubpane,
@@ -541,4 +542,10 @@ if ("serviceWorker" in navigator) {
     window.history.replaceState({}, "", cleanUrl);
   }
   await refreshState();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) flushUnsavedEditorChanges();
+  });
+  window.addEventListener("pagehide", () => {
+    flushUnsavedEditorChanges();
+  });
 })();

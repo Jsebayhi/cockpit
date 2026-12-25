@@ -4,6 +4,7 @@ import { setMobilePane } from "./app.js";
 import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
 import { escapeHtml } from "./modals.js";
+import { flushUnsavedEditorChanges } from "./split-markdown.js";
 
 // --- xterm.js Initialization ---
 function openSafeExternalLink(ev, uri) {
@@ -632,6 +633,7 @@ export function renderSessionBar() {
       const badgePart = sessionAttentionBadgeHtml(s);
       pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
       pill.onclick = async () => {
+        await flushUnsavedEditorChanges();
         setClientSession(s.id);
         saveNavCtxId(s.workspace_id, s.navigation_context_id);
         await refreshState();
@@ -933,9 +935,10 @@ export async function verifyOrReconnectOnResume(forceImmediately = false) {
   }
 }
 
-export function switchAdjacentSession(delta) {
+export async function switchAdjacentSession(delta) {
   const sessions = store.appState.sessions || [];
   if (sessions.length <= 1) return;
+  await flushUnsavedEditorChanges();
   const active = getActiveSession();
   const idx = active ? sessions.findIndex((s) => s.id === active.id) : 0;
   const baseIdx = idx >= 0 ? idx : 0;

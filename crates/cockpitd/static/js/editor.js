@@ -6,7 +6,7 @@ import { focusTabInCurrentContext, syncEditorToCurrentNav } from "./media-viewer
 import { updateMobileChrome } from "./mobile.js";
 import { escapeHtml } from "./modals.js";
 import { applyOpenFileToEditor, destroyActiveSketch, loadFileIntoEditor } from "./sketchpad.js";
-import { applyPane2ToEditor, closeEditorSplit, isSameSplitFile, loadFileIntoPane2, openEditorSplit, saveCurrentFile, scheduleLiveMarkdownSyncFromPane, setActiveEditorSubpane, syncSplitScrollFrom, updateDirtyIndicator } from "./split-markdown.js";
+import { applyPane2ToEditor, cancelAutoSave, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2, openEditorSplit, saveCurrentFile, scheduleAutoSave, scheduleLiveMarkdownSyncFromPane, setActiveEditorSubpane, syncSplitScrollFrom, updateDirtyIndicator } from "./split-markdown.js";
 import { fitAndResize, flashSendPathBtn, sendActiveFilePathToTerminal, sendPathToTerminal } from "./terminal.js";
 import { toggleEditorWordWrap } from "./shortcuts.js";
 import { closeActiveWebTabStream, renderWebTabViewer } from "./web-tabs.js";
@@ -61,6 +61,7 @@ if (window.require) {
     store.monacoEditor.onDidChangeModelContent(() => {
       updateDirtyIndicator();
       scheduleLiveMarkdownSyncFromPane(1);
+      scheduleAutoSave(1);
     });
     store.monacoEditor.onDidScrollChange(() => {
       if (store.scrollSyncLocked && store.openFileState && !store.openFileState.previewMode) {
@@ -83,6 +84,7 @@ export function langFromPath(p) {
 }
 
 export function clearEditor() {
+  cancelAutoSave(0);
   store.openFileState = null;
   store.monacoLoadedFileKey = null;
   store.pendingExternalFile = null;
@@ -115,6 +117,7 @@ export function clearEditor() {
 }
 
 export async function openFileInSession(wsId, filePath, title) {
+  await flushUnsavedEditorChanges();
   const currentNav = getActiveNavContext();
   if (!currentNav) return;
   const tabs = currentNav.tabs || [];
@@ -423,6 +426,7 @@ export async function checkOpenFileSync(forceOverwrite = false) {
       );
 
     if (isDirty) {
+      cancelAutoSave(1);
       store.pendingExternalFile = data;
       const banner = document.getElementById("file-sync-banner");
       if (banner) banner.classList.add("open");

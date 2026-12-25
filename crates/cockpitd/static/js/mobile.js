@@ -6,7 +6,7 @@ import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, rel
 import { focusTabInCurrentContext } from "./media-viewer.js";
 import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
-import { saveCurrentFile } from "./split-markdown.js";
+import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
 import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, syncMobileKeyboardCursorOffset } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
@@ -204,6 +204,7 @@ export function openMobileSessionsSheet() {
               <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")}</span>
             </span>`;
           row.onclick = async () => {
+            await flushUnsavedEditorChanges();
             setClientSession(s.id);
             saveNavCtxId(s.workspace_id, s.navigation_context_id);
             closeMobileSheet();

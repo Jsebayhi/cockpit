@@ -146,6 +146,8 @@ export function renderAllWorkspacesView() {
 }
 
 export async function selectWorkspace(wsId) {
+  const { flushUnsavedEditorChanges } = await import("./split-markdown.js");
+  await flushUnsavedEditorChanges();
   if (store.selectedWorkspaceId !== wsId) {
     store.dirCache.clear();
     store.expandedDirs.clear();

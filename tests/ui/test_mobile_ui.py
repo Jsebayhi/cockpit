@@ -189,3 +189,59 @@ def test_mobile_reconnect_banner_and_notification_session_query(
     pg2.goto(f"{live_daemon}/?session={sess_b_id}", wait_until="networkidle")
     expect(pg2.locator("#mob-ctx-label")).to_have_text("notif-b", timeout=5000)
     assert "session=" not in pg2.url
+
+
+def test_mobile_editor_autosaves_on_session_switch(
+    ensure_demo_workspace: str, live_daemon: str, make_context
+) -> None:
+    """Verify dirty phone edits autosave/flush when switching sessions and persist when switching back."""
+    _, pg = make_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+
+    # Create two sessions on mobile
+    for sname in ("mob-save-a", "mob-save-b"):
+        pg.locator("#mnav-sessions").click()
+        pg.locator("#mob-sheet-hdr-action button", has_text="New Session").click()
+        pg.fill("#sess-name", sname)
+        pg.fill("#sess-cmd", "bash --norc")
+        pg.locator("#btn-submit-session").click()
+        expect(pg.locator("#sess-modal")).not_to_be_visible()
+
+    # Switch to mob-save-a, open file_a.txt in Editor, and dirty it without tapping Save
+    pg.locator("#mnav-sessions").click()
+    pg.locator("#mob-sheet-body .mob-sheet-row", has_text="mob-save-a").click()
+    pg.locator("#mnav-files").click()
+    pg.locator('#file-tree .tree-node[data-path="file_a.txt"]').click()
+    expect(pg.locator("#pane-editor")).to_be_visible()
+    pg.wait_for_function("() => Boolean(window.__cockpitDebug.getOpenFileState()?.path === 'file_a.txt')")
+
+    edited_text = "Autosaved mobile edit across session switch\n"
+    pg.evaluate(
+        "(txt) => monaco.editor.getModels()[0].setValue(txt)",
+        edited_text,
+    )
+
+    # Immediately switch to mob-save-b without clicking Save
+    pg.locator("#mnav-sessions").click()
+    pg.locator("#mob-sheet-body .mob-sheet-row", has_text="mob-save-b").click()
+
+    # Verify disk file persisted immediately on session switch
+    pg.wait_for_function(
+        """async ({ wsId, expected }) => {
+            const res = await fetch(`/api/v1/workspaces/${wsId}/file?path=file_a.txt`, { cache: 'no-store' });
+            const data = await res.json();
+            return data.content === expected;
+        }""",
+        arg={"wsId": ensure_demo_workspace, "expected": edited_text},
+        timeout=5000,
+    )
+
+    # Switch back to mob-save-a and open Editor -> edited content is intact
+    pg.locator("#mnav-sessions").click()
+    pg.locator("#mob-sheet-body .mob-sheet-row", has_text="mob-save-a").click()
+    pg.locator("#mnav-editor").click()
+    expect(pg.locator("#pane-editor")).to_be_visible()
+    pg.wait_for_function(
+        "(expected) => monaco.editor.getModels()[0]?.getValue() === expected",
+        arg=edited_text,
+        timeout=5000,
+    )

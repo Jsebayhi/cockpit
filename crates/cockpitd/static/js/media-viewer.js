@@ -4,10 +4,11 @@ import { clearEditor, renderTabs } from "./editor.js";
 import { formatBytes, mediaRawUrl, renderTree } from "./files.js";
 import { escapeHtml } from "./modals.js";
 import { loadFileIntoEditor, openImageInSketchpad } from "./sketchpad.js";
-import { closeEditorSplit } from "./split-markdown.js";
+import { closeEditorSplit, flushUnsavedEditorChanges } from "./split-markdown.js";
 import { renderWebTabViewer } from "./web-tabs.js";
 
 export async function focusTabInCurrentContext(tabId, wsId, filePathOrTab) {
+  await flushUnsavedEditorChanges();
   const tabObj = (filePathOrTab && typeof filePathOrTab === "object") ? filePathOrTab : null;
   const filePath = tabObj ? tabObj.payload?.path : filePathOrTab;
   const nav = getActiveNavContext();
