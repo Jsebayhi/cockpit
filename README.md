@@ -3,7 +3,8 @@
 [![CI](https://github.com/Jsebayhi/cockpit/actions/workflows/ci.yml/badge.svg)](https://github.com/Jsebayhi/cockpit/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Jsebayhi/cockpit)](https://github.com/Jsebayhi/cockpit/releases/latest)
 
-**Mission control for parallel CLI AI agents — from your desk, LAN, or phone.**
+**Agent session switching, made easy.**
+*Switch between your CLI agents and their workspace — from your desk, LAN, or phone (VPN).*
 
 ![Cockpit Desktop Studio](docs/assets/desktop-studio.png)
 
