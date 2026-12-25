@@ -490,6 +490,7 @@ export function openTabActionsMenuFromButton(ev, triggerEl) {
 
 export async function closeTabsBulk(tabIds) {
   if (!tabIds || !tabIds.length) return;
+  await flushUnsavedEditorChanges();
   const nav = getActiveNavContext();
   if (!nav) return;
   try {

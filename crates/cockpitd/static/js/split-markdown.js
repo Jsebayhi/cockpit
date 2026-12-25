@@ -1,5 +1,5 @@
 import { store } from "./state.js";
-import { api, getActiveWorkspace, getCurrentNav, setStatus } from "./api.js";
+import { api, getActiveWorkspace, getCurrentNav } from "./api.js";
 import { langFromPath, openFileInSession } from "./editor.js";
 import { isImagePath, isMediaPath, isPdfPath, isSvgPath } from "./files.js";
 import { fetchMediaMetadata, renderMediaViewer } from "./media-viewer.js";
@@ -123,10 +123,10 @@ export function renderMarkdownIntoIframe(iframeEl, srcText, paneNum) {
           if (res.ok) {
             await openFileInSession(curState.wsId, relPath, relPath.split("/").pop() || relPath);
           } else {
-            setStatus("warn", `Linked file not found: ${relPath}`);
+            console.warn(`Linked file not found: ${relPath}`);
           }
         } catch (_) {
-          setStatus("warn", `Failed to open linked file: ${relPath}`);
+          console.warn(`Failed to open linked file: ${relPath}`);
         }
       });
     } catch (_) {}
@@ -245,6 +245,9 @@ export function syncSplitOrientationForTerminal() {
 }
 
 export async function loadFileIntoPane2(wsId, filePath, forcePreview = null) {
+  if (store.pane2FileState && (store.pane2FileState.wsId !== wsId || store.pane2FileState.path !== filePath)) {
+    await flushUnsavedEditorChanges();
+  }
   const seq = ++store.pane2LoadSeq;
   const isMd = filePath.toLowerCase().endsWith(".md");
   const isImg = isImagePath(filePath);
@@ -378,37 +381,65 @@ export function togglePane2MarkdownPreview() {
   applyPane2ToEditor();
 }
 
-export async function savePane2File() {
+let save1InFlight = null;
+let save2InFlight = null;
+
+export async function savePane2File(opts = {}) {
   cancelAutoSave(2);
-  if (!store.pane2FileState || !store.monacoEditor2 || store.pane2FileState.isBinary || store.pane2FileState.previewMode) return;
-  const expectedKey = `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${store.pane2FileState.etag}`;
+  if (save2InFlight) {
+    await save2InFlight;
+    if (!store.pane2FileState || !store.monacoEditor2 || store.monacoEditor2.getValue() === store.pane2FileState.originalContent) {
+      return;
+    }
+  }
+  if (!store.pane2FileState || !store.monacoEditor2 || store.pane2FileState.isBinary) return;
+  const snapWsId = store.pane2FileState.wsId;
+  const snapPath = store.pane2FileState.path;
+  const snapEtag = store.pane2FileState.etag;
+  const expectedKey = `${snapWsId}:${snapPath}:${snapEtag}`;
   if (store.monaco2LoadedFileKey !== expectedKey) return;
   const content = store.monacoEditor2.getValue();
-  try {
-    const updated = await api(`/api/v1/workspaces/${store.pane2FileState.wsId}/file`, {
-      method: "PUT",
-      body: JSON.stringify({ path: store.pane2FileState.path, etag: store.pane2FileState.etag, content }),
-    });
-    store.pane2FileState.etag = updated.etag;
-    store.pane2FileState.originalContent = updated.content;
-    store.monaco2LoadedFileKey = `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${updated.etag}`;
-    updatePane2DirtyIndicator();
-    if (isSameSplitFile() && store.openFileState) {
-      const pos = (store.monacoReady && store.monacoEditor) ? store.monacoEditor.getPosition() : null;
-      const top = (store.monacoReady && store.monacoEditor) ? store.monacoEditor.getScrollTop() : null;
-      store.openFileState.etag = updated.etag;
-      store.openFileState.originalContent = updated.content;
-      if (store.monacoReady && store.monacoEditor) {
-        store.monacoEditor.setValue(updated.content);
-        store.monacoLoadedFileKey = store.monaco2LoadedFileKey;
-        if (pos) store.monacoEditor.setPosition(pos);
-        if (top !== null) store.monacoEditor.setScrollTop(top);
+  const bodyStr = JSON.stringify({ path: snapPath, etag: snapEtag, content });
+  const runSave = (async () => {
+    try {
+      const updated = await api(`/api/v1/workspaces/${snapWsId}/file`, {
+        method: "PUT",
+        body: bodyStr,
+        keepalive: Boolean(opts.keepalive && bodyStr.length < 60000),
+      });
+      if (
+        !store.pane2FileState ||
+        store.pane2FileState.wsId !== snapWsId ||
+        store.pane2FileState.path !== snapPath ||
+        store.pane2FileState.etag !== snapEtag
+      ) {
+        return;
       }
-      applyOpenFileToEditor();
+      store.pane2FileState.etag = updated.etag;
+      store.pane2FileState.originalContent = updated.content;
+      store.monaco2LoadedFileKey = `${snapWsId}:${snapPath}:${updated.etag}`;
+      updatePane2DirtyIndicator();
+      if (isSameSplitFile() && store.openFileState) {
+        const pos = (store.monacoReady && store.monacoEditor) ? store.monacoEditor.getPosition() : null;
+        const top = (store.monacoReady && store.monacoEditor) ? store.monacoEditor.getScrollTop() : null;
+        store.openFileState.etag = updated.etag;
+        store.openFileState.originalContent = updated.content;
+        if (store.monacoReady && store.monacoEditor) {
+          store.monacoEditor.setValue(updated.content);
+          store.monacoLoadedFileKey = store.monaco2LoadedFileKey;
+          if (pos) store.monacoEditor.setPosition(pos);
+          if (top !== null) store.monacoEditor.setScrollTop(top);
+        }
+        applyOpenFileToEditor();
+      }
+    } catch (e) {
+      if (!opts.keepalive) alert("Split pane save failed (possible concurrent edit): " + e.message);
+    } finally {
+      save2InFlight = null;
     }
-  } catch (e) {
-    alert("Split pane save failed (possible concurrent edit): " + e.message);
-  }
+  })();
+  save2InFlight = runSave;
+  await runSave;
 }
 
 export async function openEditorSplit(targetWsId = null, targetPath = null) {
@@ -463,6 +494,17 @@ export async function openEditorSplit(targetWsId = null, targetPath = null) {
 }
 
 export function closeEditorSplit() {
+  cancelAutoSave(2);
+  if (
+    store.isEditorSplit &&
+    store.pane2FileState &&
+    store.monacoEditor2 &&
+    !store.pane2FileState.isBinary &&
+    store.monaco2LoadedFileKey === `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${store.pane2FileState.etag}` &&
+    store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
+  ) {
+    savePane2File({ keepalive: true });
+  }
   store.pane2LoadSeq++;
   store.isEditorSplit = false;
   store.pane2FileState = null;
@@ -578,7 +620,7 @@ export function scheduleAutoSave(paneNum = 1) {
         store.pane2FileState &&
         store.monacoEditor2 &&
         !store.pane2FileState.isBinary &&
-        !store.pane2FileState.previewMode &&
+        store.monaco2LoadedFileKey === `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${store.pane2FileState.etag}` &&
         store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
       ) {
         savePane2File();
@@ -589,59 +631,87 @@ export function scheduleAutoSave(paneNum = 1) {
   else if (paneNum === 2) store.autoSaveTimer2 = timer;
 }
 
-export async function flushUnsavedEditorChanges() {
+export async function flushUnsavedEditorChanges(opts = {}) {
   cancelAutoSave(0);
+  if (save1InFlight) await save1InFlight;
   if (
     store.openFileState &&
     store.monacoEditor &&
     !store.openFileState.isBinary &&
     !store.pendingExternalFile &&
+    store.monacoLoadedFileKey === `${store.openFileState.wsId}:${store.openFileState.path}:${store.openFileState.etag}` &&
     store.monacoEditor.getValue() !== store.openFileState.originalContent
   ) {
-    await saveCurrentFile();
+    await saveCurrentFile(opts);
   }
+  if (save2InFlight) await save2InFlight;
   if (
     store.isEditorSplit &&
     store.pane2FileState &&
     store.monacoEditor2 &&
     !store.pane2FileState.isBinary &&
-    !store.pane2FileState.previewMode &&
+    store.monaco2LoadedFileKey === `${store.pane2FileState.wsId}:${store.pane2FileState.path}:${store.pane2FileState.etag}` &&
     store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
   ) {
-    await savePane2File();
+    await savePane2File(opts);
   }
 }
 
-export async function saveCurrentFile() {
+export async function saveCurrentFile(opts = {}) {
   cancelAutoSave(1);
+  if (save1InFlight) {
+    await save1InFlight;
+    if (!store.openFileState || !store.monacoEditor || store.monacoEditor.getValue() === store.openFileState.originalContent) {
+      return;
+    }
+  }
   if (!store.openFileState || !store.monacoEditor || store.openFileState.isBinary) return;
-  const expectedKey = `${store.openFileState.wsId}:${store.openFileState.path}:${store.openFileState.etag}`;
+  const snapWsId = store.openFileState.wsId;
+  const snapPath = store.openFileState.path;
+  const snapEtag = store.openFileState.etag;
+  const expectedKey = `${snapWsId}:${snapPath}:${snapEtag}`;
   if (store.monacoLoadedFileKey !== expectedKey) return;
   const content = store.monacoEditor.getValue();
-  try {
-    const updated = await api(`/api/v1/workspaces/${store.openFileState.wsId}/file`, {
-      method: "PUT",
-      body: JSON.stringify({ path: store.openFileState.path, etag: store.openFileState.etag, content }),
-    });
-    store.openFileState.etag = updated.etag;
-    store.openFileState.sizeBytes = updated.size_bytes;
-    store.openFileState.originalContent = updated.content;
-    store.monacoLoadedFileKey = `${store.openFileState.wsId}:${store.openFileState.path}:${updated.etag}`;
-    store.pendingExternalFile = null;
-    const banner = document.getElementById("file-sync-banner");
-    if (banner) banner.classList.remove("open");
-    if (store.openFileState.isSvg && store.openFileState.previewMode) {
-      applyOpenFileToEditor();
+  const bodyStr = JSON.stringify({ path: snapPath, etag: snapEtag, content });
+  const runSave = (async () => {
+    try {
+      const updated = await api(`/api/v1/workspaces/${snapWsId}/file`, {
+        method: "PUT",
+        body: bodyStr,
+        keepalive: Boolean(opts.keepalive && bodyStr.length < 60000),
+      });
+      if (
+        !store.openFileState ||
+        store.openFileState.wsId !== snapWsId ||
+        store.openFileState.path !== snapPath ||
+        store.openFileState.etag !== snapEtag
+      ) {
+        return;
+      }
+      store.openFileState.etag = updated.etag;
+      store.openFileState.sizeBytes = updated.size_bytes;
+      store.openFileState.originalContent = updated.content;
+      store.monacoLoadedFileKey = `${snapWsId}:${snapPath}:${updated.etag}`;
+      store.pendingExternalFile = null;
+      const banner = document.getElementById("file-sync-banner");
+      if (banner) banner.classList.remove("open");
+      if (store.openFileState.isSvg && store.openFileState.previewMode) {
+        applyOpenFileToEditor();
+      }
+      if (isSameSplitFile() && store.pane2FileState) {
+        store.pane2FileState.etag = updated.etag;
+        store.pane2FileState.sizeBytes = updated.size_bytes;
+        store.pane2FileState.originalContent = updated.content;
+        applyPane2ToEditor();
+      }
+      updateDirtyIndicator();
+    } catch (e) {
+      if (!opts.keepalive) alert("Save failed (possible concurrent agent edit): " + e.message);
+    } finally {
+      save1InFlight = null;
     }
-    if (isSameSplitFile() && store.pane2FileState) {
-      store.pane2FileState.etag = updated.etag;
-      store.pane2FileState.sizeBytes = updated.size_bytes;
-      store.pane2FileState.originalContent = updated.content;
-      applyPane2ToEditor();
-    }
-    updateDirtyIndicator();
-  } catch (e) {
-    alert("Save failed (possible concurrent agent edit): " + e.message);
-  }
+  })();
+  save1InFlight = runSave;
+  await runSave;
 }
 

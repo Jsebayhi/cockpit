@@ -546,6 +546,6 @@ if ("serviceWorker" in navigator) {
     if (document.hidden) flushUnsavedEditorChanges();
   });
   window.addEventListener("pagehide", () => {
-    flushUnsavedEditorChanges();
+    flushUnsavedEditorChanges({ keepalive: true });
   });
 })();

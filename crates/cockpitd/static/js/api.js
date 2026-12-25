@@ -4,7 +4,7 @@ import { loadDirEntries, reloadTree, renderAllWorkspacesView, renderTree, render
 import { syncEditorToCurrentNav } from "./media-viewer.js";
 import { openMobileSessionsSheet, updateMobileChrome } from "./mobile.js";
 import { escapeHtml, openSessionWizard, refreshPlugins } from "./modals.js";
-import { applyPane2ToEditor, closeEditorSplit, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
+import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
 import { connectWs, notifySessionAttention, renderSessionBar } from "./terminal.js";
 
 // --- API & State ---
@@ -168,7 +168,6 @@ export function getCurrentNav() {
 export async function selectNavContext(ctxId, opts = {}) {
   const ctx = (store.appState.navigation_contexts || []).find((c) => c.id === ctxId);
   if (!ctx) return;
-  const { flushUnsavedEditorChanges } = await import("./split-markdown.js");
   await flushUnsavedEditorChanges();
   if (store.selectedWorkspaceId !== ctx.workspace_id) {
     store.dirCache.clear();

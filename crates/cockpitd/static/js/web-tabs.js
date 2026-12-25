@@ -335,7 +335,7 @@ export function renderWebTabViewer(tab) {
 
   const ssoHintBar = document.createElement("div");
   ssoHintBar.id = "web-tab-sso-hint";
-  ssoHintBar.style.cssText = "display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;background:#1f2937;border-bottom:1px solid #30363d;font-size:12px;color:var(--fg);flex-wrap:wrap";
+  ssoHintBar.style.cssText = "display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;background:#1f2937;border-bottom:1px solid #30363d;font-size:12px;color:var(--text);flex-wrap:wrap;flex-shrink:0";
   const ssoHintTxt = document.createElement("span");
   ssoHintTxt.textContent = "Google blocks sign-in inside headless browsers. Sign in once using Native Chrome on your desktop, close it, then click Reload.";
   ssoHintBar.appendChild(ssoHintTxt);
@@ -393,8 +393,8 @@ export function renderWebTabViewer(tab) {
   card.append(statusMsg, cardActs);
   overlay.appendChild(card);
 
-  wrap.append(canvas, inputSink, popupBar, ssoHintBar, overlay);
-  wv.append(bar, wrap);
+  wrap.append(canvas, inputSink, popupBar, overlay);
+  wv.append(bar, ssoHintBar, wrap);
   wv.style.display = "flex";
   updateMobileChrome();
 
