@@ -1,11 +1,12 @@
-# Cockpit — Tag-Driven Release Pipeline (`just ship [patch|minor|major]`)
+# Cockpit — Transactional Release Pipeline (`just ship [patch|minor|major]`)
+# Triggered by a temporary `vX.Y.Z-release` tag; creates stable `vX.Y.Z` only on success and always deletes the trigger tag.
 
 name: Release
 
 on:
   push:
     tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-release"
 
 permissions: {}
 
@@ -37,26 +38,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
 
       - name: Build static x86_64-unknown-linux-musl binary
-        env:
-          COCKPIT_VERSION: ${{ github.ref_name }}
-        run: cargo build --profile dist --locked --package cockpitd --target x86_64-unknown-linux-musl
+        run: |
+          RELEASE_TAG="${GITHUB_REF_NAME%-release}"
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          COCKPIT_VERSION="${RELEASE_TAG}" cargo build --profile dist --locked --package cockpitd --target x86_64-unknown-linux-musl
 
       - name: Smoke test static binary and package release artifacts
         run: |
           BIN="target/x86_64-unknown-linux-musl/dist/cockpitd"
           (ldd "$BIN" 2>&1 || true) | grep -qiE 'not a dynamic executable|statically linked'
-          EXPECTED_VER="${GITHUB_REF_NAME#v}"
+          EXPECTED_VER="${RELEASE_TAG#v}"
           ACTUAL_VER="$("$BIN" --version)"
           echo "Built binary version: ${ACTUAL_VER}"
           echo "$ACTUAL_VER" | grep -qF "$EXPECTED_VER"
           "$BIN" --help >/dev/null
 
           mkdir -p dist
-          tar -C target/x86_64-unknown-linux-musl/dist -czf "dist/cockpitd-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl.tar.gz" cockpitd
+          tar -C target/x86_64-unknown-linux-musl/dist -czf "dist/cockpitd-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz" cockpitd
           cp install.sh dist/install.sh
           (
             cd dist
-            sha256sum "cockpitd-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl.tar.gz" install.sh > SHA256SUMS.txt
+            sha256sum "cockpitd-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz" install.sh > SHA256SUMS.txt
           )
           cat dist/SHA256SUMS.txt
 
@@ -74,7 +76,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Checkout full history for changelog
+      - name: Checkout full history for tagging and changelog
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -90,13 +92,19 @@ jobs:
           curl -fsSL "https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-musl.tar.gz" \
             | sudo tar zxf - --strip-components=1 -C /usr/local/bin "git-cliff-2.8.0/git-cliff"
 
-      - name: Generate release notes with git-cliff
+      - name: Create stable tag, generate release notes, and push tag
         run: |
+          RELEASE_TAG="${GITHUB_REF_NAME%-release}"
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${RELEASE_TAG}" -m "Cockpit ${RELEASE_TAG}"
           git-cliff --latest --strip header -o RELEASE_NOTES.md || true
           if [ ! -s RELEASE_NOTES.md ]; then
-            printf 'Cockpit %s\n' "${GITHUB_REF_NAME}" > RELEASE_NOTES.md
+            printf 'Cockpit %s\n' "${RELEASE_TAG}" > RELEASE_NOTES.md
           fi
           cat RELEASE_NOTES.md
+          git push origin "refs/tags/${RELEASE_TAG}"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
@@ -108,6 +116,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "Cockpit ${GITHUB_REF_NAME}" \
+          gh release create "${RELEASE_TAG}" dist/* \
+            --title "Cockpit ${RELEASE_TAG}" \
             --notes-file RELEASE_NOTES.md
+
+  cleanup:
+    needs: [verify, build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete temporary -release trigger tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${GITHUB_REF_NAME}" || true

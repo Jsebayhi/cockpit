@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cut and push a semver release tag (`vX.Y.Z`) to trigger the GitHub Actions Release pipeline.
+# Push a temporary `vX.Y.Z-release` trigger tag to run the transactional GitHub Actions Release pipeline.
 set -euo pipefail
 
 BUMP="${1:-patch}"
@@ -34,7 +34,7 @@ if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
   exit 1
 fi
 
-LATEST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+LATEST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
 if [ -n "$LATEST_TAG" ] && ! git diff --quiet "$LATEST_TAG"..HEAD -- crates/cockpitd/static/; then
   echo "note: frontend static assets changed since ${LATEST_TAG}; consider running 'just screenshots' if UI changed."
 fi
@@ -50,10 +50,13 @@ case "$BUMP" in
   patch) PATCH=$((PATCH + 1)) ;;
 esac
 NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+TRIGGER_TAG="${NEXT_TAG}-release"
 
-echo "==> Creating and pushing release tag ${NEXT_TAG} (from ${LATEST_TAG:-initial})..."
-git tag -a "$NEXT_TAG" -m "Cockpit ${NEXT_TAG}"
-git push origin "$NEXT_TAG"
+echo "==> Pushing transactional release trigger ${TRIGGER_TAG} (target stable tag: ${NEXT_TAG}, from ${LATEST_TAG:-initial})..."
+git tag -d "$TRIGGER_TAG" >/dev/null 2>&1 || true
+git tag -a "$TRIGGER_TAG" -m "Trigger release ${NEXT_TAG}"
+git push origin "$TRIGGER_TAG"
+git tag -d "$TRIGGER_TAG" >/dev/null
 
-echo "==> Tag ${NEXT_TAG} pushed! Watch the Release pipeline at:"
-echo "    https://github.com/Jsebayhi/cockpit/actions/workflows/release.yml"
+echo "==> Trigger ${TRIGGER_TAG} pushed! On full verification + build success, CI will create ${NEXT_TAG} and auto-clean ${TRIGGER_TAG}."
+echo "    Watch progress at: https://github.com/Jsebayhi/cockpit/actions/workflows/release.yml"
