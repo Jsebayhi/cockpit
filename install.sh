@@ -88,7 +88,7 @@ resolve_version() {
   if command -v curl >/dev/null 2>&1; then
     eff_url="$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
   elif command -v wget >/dev/null 2>&1; then
-    eff_url="$(wget --https-only --max-redirect=10 -S -O /dev/null "https://github.com/${REPO}/releases/latest" 2>&1 | sed -n 's/^[[:space:]]*Location: //p' | tail -n 1 | tr -d '\r')"
+    eff_url="$(wget --https-only --max-redirect=10 -S -O /dev/null "https://github.com/${REPO}/releases/latest" 2>&1 | sed -n 's/^[[:space:]]*[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]: //p' | tail -n 1 | tr -d '\r')"
   else
     err "either 'curl' or 'wget' is required"
   fi

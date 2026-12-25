@@ -96,6 +96,19 @@ export function renderMarkdownIntoIframe(iframeEl, srcText, paneNum) {
           syncSplitScrollFrom(paneNum);
         }
       }, { passive: true });
+      iframeEl.contentDocument.addEventListener("click", (ev) => {
+        const link = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+        if (!link) return;
+        const href = (link.getAttribute("href") || "").trim();
+        if (href.startsWith("#")) return;
+        ev.preventDefault();
+        try {
+          const parsed = new URL(href);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            window.open(parsed.href, "_blank", "noopener,noreferrer");
+          }
+        } catch (_) {}
+      });
     } catch (_) {}
   };
   const fileState = paneNum === 1 ? store.openFileState : store.pane2FileState;

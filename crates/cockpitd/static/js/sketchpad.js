@@ -751,6 +751,7 @@ export async function loadFileIntoEditor(wsId, filePath) {
 export function sanitizeMarkdownHtml(html) {
   return String(html)
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "")
     .replace(/<(?:meta|base|iframe|object|embed|link)\b[^>]*>/gi, "")
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/javascript:/gi, "blocked:");

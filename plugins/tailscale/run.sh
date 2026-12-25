@@ -82,7 +82,7 @@ docker run -d --rm \
   -e TS_HOSTNAME="${HOSTNAME_TS}" \
   -e TS_STATE_DIR=/var/lib/tailscale \
   -e TS_SERVE_CONFIG=/config/serve.json \
-  -v "${INGRESS_DIR}:/run/cockpit" \
+  -v "${INGRESS_DIR}:/run/cockpit:ro" \
   -v "${STATE_DIR}:/var/lib/tailscale" \
   -v "${SERVE_CFG}:/config/serve.json:ro" \
   "${IMAGE}" >/dev/null

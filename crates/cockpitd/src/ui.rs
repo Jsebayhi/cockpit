@@ -8,7 +8,7 @@ const INDEX_HTML: &str = include_str!("../static/index.html");
 const SW_JS: &str = include_str!("../static/sw.js");
 
 const CSP_HEADER: &str = "default-src 'self' https://cdn.jsdelivr.net blob: data:; \
-    script-src 'self' blob: https://cdn.jsdelivr.net/npm/@xterm/ https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/; \
+    script-src 'self' https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.min.js https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.min.js https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/; \
     style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; \
     connect-src 'self' https://cdn.jsdelivr.net; \
     worker-src 'self' blob: https://cdn.jsdelivr.net; \

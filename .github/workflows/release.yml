@@ -29,6 +29,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify release tag commit is on main
+        run: |
+          git fetch origin main --depth=0
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
       - name: Install Rust 1.90.0 with musl target
         uses: dtolnay/rust-toolchain@1.90.0
         with:

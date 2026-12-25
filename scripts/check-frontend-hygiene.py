@@ -4,11 +4,66 @@
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
+
+SRI_RE = re.compile(r"^sha384-[A-Za-z0-9+/=]{64}$")
 
 
 def fail(msg: str) -> None:
     raise SystemExit(f"Frontend hygiene check failed: {msg}")
+
+
+class HygieneParser(HTMLParser):
+    def __init__(self, html_path: Path) -> None:
+        super().__init__(convert_charrefs=True)
+        self.html_path = html_path
+        self.in_script = False
+        self.script_has_src = False
+        self.script_buf: list[str] = []
+        self.ext_count = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map: dict[str, str] = {}
+        for k, v in attrs:
+            kl = k.lower()
+            if kl.startswith("on"):
+                fail(f"Inline {k}= handler found in {self.html_path}")
+            attr_map[kl] = v or ""
+
+        if tag_l == "base":
+            fail(f"Forbidden <base> tag found in {self.html_path}")
+
+        if tag_l == "script":
+            if attr_map.get("type", "").strip().lower() == "importmap":
+                fail(f"Forbidden <script type=\"importmap\"> found in {self.html_path}")
+            self.in_script = True
+            self.script_has_src = bool(attr_map.get("src", "").strip())
+            self.script_buf = []
+
+        url = attr_map.get("src" if tag_l == "script" else "href", "").strip()
+        if tag_l in ("script", "link") and (
+            url.startswith("http://") or url.startswith("https://") or url.startswith("//")
+        ):
+            self.ext_count += 1
+            integrity = attr_map.get("integrity", "").strip()
+            if not SRI_RE.match(integrity):
+                fail(f"Missing valid SRI sha384 on external <{tag_l}> ({url})")
+            if attr_map.get("crossorigin", "").strip().lower() != "anonymous":
+                fail(f"Missing crossorigin=anonymous on external <{tag_l}> ({url})")
+
+    def handle_data(self, data: str) -> None:
+        if self.in_script and not self.script_has_src and data.strip():
+            self.script_buf.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "script" and self.in_script:
+            if not self.script_has_src and "".join(self.script_buf).strip():
+                fail(f"Forbidden inline <script> body found in {self.html_path}")
+            self.in_script = False
+            self.script_has_src = False
+            self.script_buf = []
 
 
 def main() -> None:
@@ -21,24 +76,13 @@ def main() -> None:
             fail(f"Unbalanced braces in {css}")
 
     html_path = static_dir / "index.html"
-    html = html_path.read_text(encoding="utf-8")
-    if re.search(r"\bon[a-z]+\s*=", html, re.IGNORECASE):
-        fail(f"Inline on*= handler found in {html_path}")
-
-    ext_tags = re.findall(
-        r"<(?:script|link)\b[^>]*(?:src|href)\s*=\s*[\"']https?://[^\"']+[\"'][^>]*>",
-        html,
-        re.IGNORECASE,
-    )
-    if not ext_tags:
+    parser = HygieneParser(html_path)
+    parser.feed(html_path.read_text(encoding="utf-8"))
+    parser.close()
+    if parser.ext_count == 0:
         fail(f"Expected external CDN tags in {html_path}")
-    for tag in ext_tags:
-        if not re.search(r'integrity\s*=\s*"sha384-[A-Za-z0-9+/=]{64}"', tag):
-            fail(f"Missing valid SRI sha384 on external tag: {tag}")
-        if not re.search(r'crossorigin\s*=\s*"anonymous"', tag):
-            fail(f"Missing crossorigin=anonymous on external tag: {tag}")
 
-    print(f"Frontend hygiene & SRI check passed ({len(ext_tags)} CDN assets verified).")
+    print(f"Frontend hygiene & SRI check passed ({parser.ext_count} CDN assets verified).")
 
 
 if __name__ == "__main__":
