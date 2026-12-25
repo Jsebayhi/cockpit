@@ -230,44 +230,40 @@ pub(super) fn sanitize_css_cursor(raw: &str) -> &'static str {
     }
 }
 
-/// Targeted `Fetch.enable` patterns: intercept loopback, IPv6-literal, numeric IP, and
-/// credentialed (`user@host`) URLs so normal HTTPS, WSS, and `about:srcdoc` traffic never pauses.
-pub(super) fn loopback_fetch_patterns() -> Value {
-    let patterns = [
+/// Targeted `Fetch.enable` patterns: intercept loopback, IPv6-literal, numeric IP,
+/// credentialed (`user@host`), and blocked-port URLs so normal HTTPS/WSS traffic never pauses.
+pub(super) fn loopback_fetch_patterns(blocked_ports: &[u16]) -> Value {
+    let static_patterns = [
         "*://*@*",
         "*://localhost*",
         "*://*.localhost*",
         "*://127.*",
+        "*://169.254.*",
         "*://0.*",
         "*://0x*",
         "*://[*]*",
-        "http://0*",
-        "http://1*",
-        "http://2*",
-        "http://3*",
-        "http://4*",
-        "http://5*",
-        "http://6*",
-        "http://7*",
-        "http://8*",
-        "http://9*",
-        "https://0*",
-        "https://1*",
-        "https://2*",
-        "https://3*",
-        "https://4*",
-        "https://5*",
-        "https://6*",
-        "https://7*",
-        "https://8*",
-        "https://9*",
+        "*://0*",
+        "*://1*",
+        "*://2*",
+        "*://3*",
+        "*://4*",
+        "*://5*",
+        "*://6*",
+        "*://7*",
+        "*://8*",
+        "*://9*",
     ];
-    Value::Array(
-        patterns
-            .into_iter()
-            .map(|p| json!({ "urlPattern": p, "requestStage": "Request" }))
-            .collect(),
-    )
+    let mut entries: Vec<Value> = static_patterns
+        .into_iter()
+        .map(|p| json!({ "urlPattern": p, "requestStage": "Request" }))
+        .collect();
+    for port in blocked_ports {
+        entries.push(json!({
+            "urlPattern": format!("*://*:{port}/*"),
+            "requestStage": "Request"
+        }));
+    }
+    Value::Array(entries)
 }
 
 const COCKPIT_ISOLATED_WORLD: &str = "__cockpit_isolated";
@@ -338,17 +334,29 @@ pub(super) fn build_cdp_cmd(
     (id, TungMsg::Text(payload.to_string().into()))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CdpViewportConfig {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f64,
+    pub mobile: bool,
+}
+
 pub(super) fn build_init_cdp_msgs(
     next_id: &mut u64,
     session_id: Option<&str>,
-    width: u32,
-    height: u32,
-    dpr: f64,
-    mobile: bool,
+    viewport: CdpViewportConfig,
     auto_attach: bool,
+    blocked_ports: &[u16],
 ) -> Vec<TungMsg> {
-    let max_w = scaled_screencast_dim(width, dpr);
-    let max_h = scaled_screencast_dim(height, dpr);
+    let max_w = scaled_screencast_dim(viewport.width, viewport.dpr);
+    let max_h = scaled_screencast_dim(viewport.height, viewport.dpr);
+    let (width, height, dpr, mobile) = (
+        viewport.width,
+        viewport.height,
+        viewport.dpr,
+        viewport.mobile,
+    );
     let mut msgs = vec![
         build_cdp_cmd(next_id, session_id, "Page.enable", json!({})).1,
         build_cdp_cmd(next_id, session_id, "Runtime.enable", json!({})).1,
@@ -364,7 +372,7 @@ pub(super) fn build_init_cdp_msgs(
             next_id,
             session_id,
             "Fetch.enable",
-            json!({ "patterns": loopback_fetch_patterns() }),
+            json!({ "patterns": loopback_fetch_patterns(blocked_ports) }),
         )
         .1,
         build_cdp_cmd(

@@ -159,7 +159,8 @@ pub fn parse_check_ignore_z(bytes: &[u8]) -> HashSet<String> {
 }
 
 fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
-    let dot_git = repo_dir.join(".git");
+    let canonical_repo = std::fs::canonicalize(repo_dir).ok()?;
+    let dot_git = canonical_repo.join(".git");
     let meta = std::fs::symlink_metadata(&dot_git).ok()?;
     if meta.is_dir() {
         return Some(dot_git.join("config"));
@@ -171,15 +172,42 @@ fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
             .take(4096)
             .read_to_string(&mut content)
             .ok()?;
-        let raw_dir = content.trim().strip_prefix("gitdir:")?.trim();
-        let resolved = if Path::new(raw_dir).is_absolute() {
+        let mut non_empty = content.lines().map(str::trim).filter(|l| !l.is_empty());
+        let first_line = non_empty.next()?;
+        if non_empty.next().is_some() {
+            return None;
+        }
+        let raw_dir = first_line.strip_prefix("gitdir:")?.trim();
+        let candidate = if Path::new(raw_dir).is_absolute() {
             PathBuf::from(raw_dir)
         } else {
-            repo_dir.join(raw_dir)
+            canonical_repo.join(raw_dir)
         };
-        return Some(resolved.join("config"));
+        let canonical_gitdir = std::fs::canonicalize(&candidate).ok()?;
+        if !canonical_gitdir.starts_with(&canonical_repo) {
+            return None;
+        }
+        return Some(canonical_gitdir.join("config"));
     }
     None
+}
+
+fn join_git_config_continuations(text: &str) -> Vec<String> {
+    let mut joined = Vec::new();
+    let mut current = String::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(prefix) = line.strip_suffix('\\') {
+            current.push_str(prefix);
+        } else {
+            current.push_str(line);
+            joined.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        joined.push(current);
+    }
+    joined
 }
 
 /// Validates `.git/config` so passive `git status` / `git check-ignore` calls never execute
@@ -209,7 +237,7 @@ pub fn is_safe_git_config(repo_dir: &Path) -> bool {
         return false;
     }
     let text = String::from_utf8_lossy(&buf);
-    for raw_line in text.lines() {
+    for raw_line in join_git_config_continuations(&text) {
         let line = raw_line.trim().to_ascii_lowercase();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
@@ -240,6 +268,9 @@ pub fn is_safe_git_config(repo_dir: &Path) -> bool {
                     | "driver"
                     | "external"
                     | "command"
+                    | "worktree"
+                    | "excludesfile"
+                    | "attributesfile"
             ) {
                 return false;
             }
@@ -436,6 +467,19 @@ mod tests {
 
         assert!(fs::write(&cfg, "[include]\n\tpath = /tmp/other\n").is_ok());
         assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core]\n\tsshCommand \\\n\t= /tmp/evil.sh\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core]\n\tworktree = /etc\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        // Multi-line `.git` file must fail closed.
+        let sub = root.join("sub");
+        assert!(fs::create_dir_all(sub.join("actual-git")).is_ok());
+        assert!(fs::write(sub.join("actual-git").join("config"), "[core]\n").is_ok());
+        assert!(fs::write(sub.join(".git"), "gitdir: actual-git\n# trailing\n").is_ok());
+        assert!(!is_safe_git_config(&sub));
 
         let _ = fs::remove_dir_all(&root);
     }

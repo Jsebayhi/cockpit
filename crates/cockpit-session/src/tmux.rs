@@ -386,7 +386,7 @@ impl SessionRuntime for TmuxSessionRuntime {
                 "list-panes",
                 "-a",
                 "-F",
-                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{pane_current_command}|#{pane_current_path}|#{pane_title}|#{window_activity}",
+                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{window_activity}|#{pane_current_command}|#{pane_current_path}|#{pane_title}",
             ])
             .output()
             .map_err(|err| {
@@ -422,6 +422,7 @@ impl SessionRuntime for TmuxSessionRuntime {
             let session_activity = parts.next().and_then(|raw| raw.trim().parse::<u64>().ok());
             let window_bell_flag = parts.next().is_some_and(|raw| raw.trim() == "1");
             let is_active = parts.next().is_some_and(|raw| raw.trim() == "1");
+            let window_activity = parts.next().and_then(|raw| raw.trim().parse::<u64>().ok());
             let pane_current_command = parts
                 .next()
                 .map(str::trim)
@@ -437,7 +438,6 @@ impl SessionRuntime for TmuxSessionRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let window_activity = parts.next().and_then(|raw| raw.trim().parse::<u64>().ok());
 
             match by_session.get_mut(name) {
                 Some((had_active, existing)) => {

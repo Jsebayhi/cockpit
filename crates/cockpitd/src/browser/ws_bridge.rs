@@ -307,14 +307,18 @@ impl WebTabSession {
             }
             self.popup_stack.push((psid.to_owned(), ptid.to_owned()));
             self.clear_pending_requests();
+            let blocked = all_blocked_ports(&self.base_blocked_ports, &self.manager);
             for m in build_init_cdp_msgs(
                 &mut self.next_id,
                 Some(psid),
-                self.cur_width,
-                self.cur_height,
-                self.cur_dpr,
-                self.cur_mobile,
+                super::protocol::CdpViewportConfig {
+                    width: self.cur_width,
+                    height: self.cur_height,
+                    dpr: self.cur_dpr,
+                    mobile: self.cur_mobile,
+                },
                 true,
+                &blocked,
             ) {
                 if self.cdp_tx.send(m).await.is_err() {
                     return Err(());
@@ -338,12 +342,13 @@ impl WebTabSession {
                 return Err(());
             }
         } else {
+            let blocked = all_blocked_ports(&self.base_blocked_ports, &self.manager);
             for m in [
                 build_cdp_cmd(
                     &mut self.next_id,
                     Some(psid),
                     "Fetch.enable",
-                    json!({ "patterns": loopback_fetch_patterns() }),
+                    json!({ "patterns": loopback_fetch_patterns(&blocked) }),
                 )
                 .1,
                 build_cdp_cmd(
@@ -967,14 +972,18 @@ pub async fn handle_web_tab_ws(
     let cur_dpr: f64 = 1.0;
     let cur_mobile = false;
 
+    let init_blocked = all_blocked_ports(&base_blocked_ports, &manager);
     for msg in build_init_cdp_msgs(
         &mut next_id,
         None,
-        cur_width,
-        cur_height,
-        cur_dpr,
-        cur_mobile,
+        super::protocol::CdpViewportConfig {
+            width: cur_width,
+            height: cur_height,
+            dpr: cur_dpr,
+            mobile: cur_mobile,
+        },
         true,
+        &init_blocked,
     ) {
         if cdp_tx.send(msg).await.is_err() {
             let _ = manager.release_tab_viewer(&bctx_id, tab_id).await;

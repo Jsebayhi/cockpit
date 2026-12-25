@@ -302,11 +302,14 @@ pub fn list_directory(
         if HIDDEN_DIRS.contains(&name.as_str()) {
             continue;
         }
+        let entry_path = entry.path();
+        if reject_protected_cockpit_read(&entry_path, &name).is_err() {
+            continue;
+        }
         let meta = match entry.metadata() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let entry_path = entry.path();
         let is_dir = meta.is_dir();
         let rel_display = entry_path
             .strip_prefix(&canonical_root)
@@ -901,6 +904,9 @@ fn collect_index_recursive(
             continue;
         }
         let path = entry.path();
+        if reject_protected_cockpit_read(&path, &name).is_err() {
+            continue;
+        }
         if meta.is_dir() {
             if subdirs.len() < MAX_INDEX_DIRS {
                 subdirs.push(path);

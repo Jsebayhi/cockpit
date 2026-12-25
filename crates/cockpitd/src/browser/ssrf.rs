@@ -1,12 +1,36 @@
 //! SSRF protection and loopback/ambiguous host validation for Web Tabs.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::str::FromStr;
 
 use cockpit_core::WebTabUrl;
 
-/// Validates a Web Tab URL and rejects alternate/canonical loopback representations targeting
-/// blocked ports (`cockpitd` loopback ports or active Chrome CDP debug ports).
+fn is_link_local_or_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            // fe80::/10 link-local or IPv4-mapped ::ffff:169.254.0.0/16
+            (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+        }
+    }
+}
+
+fn is_loopback_or_unspecified_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+    }
+}
+
+/// Validates a Web Tab URL and rejects link-local/metadata IPs as well as alternate/canonical
+/// or DNS-resolved loopback representations targeting blocked ports.
 pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<WebTabUrl, String> {
     let url = WebTabUrl::new(raw).map_err(|e| e.to_string())?;
     let s = url.as_str();
@@ -21,10 +45,28 @@ pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<W
     let (host, port_opt) = parse_authority_host_port(authority);
     let effective_port = port_opt.unwrap_or(default_port);
 
-    if is_loopback_or_ambiguous_host(host) && blocked_ports.contains(&effective_port) {
-        return Err(format!(
-            "web tabs cannot navigate to blocked loopback port ({effective_port})"
-        ));
+    if let Ok(ip) = IpAddr::from_str(host.trim_end_matches('.')) {
+        if is_link_local_or_metadata_ip(ip) {
+            return Err("web tabs cannot navigate to link-local or metadata addresses".to_owned());
+        }
+    }
+
+    if blocked_ports.contains(&effective_port) {
+        if is_loopback_or_ambiguous_host(host) {
+            return Err(format!(
+                "web tabs cannot navigate to blocked loopback port ({effective_port})"
+            ));
+        }
+        if let Ok(addrs) = (host, effective_port).to_socket_addrs() {
+            for addr in addrs {
+                let ip = addr.ip();
+                if is_loopback_or_unspecified_ip(ip) || is_link_local_or_metadata_ip(ip) {
+                    return Err(format!(
+                        "web tabs cannot navigate to DNS-resolved loopback/link-local port ({effective_port})"
+                    ));
+                }
+            }
+        }
     }
     Ok(url)
 }
