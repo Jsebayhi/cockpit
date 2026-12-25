@@ -121,6 +121,26 @@ async fn cdp_http_and_mock_websocket_bridge_exercise_all_commands() {
     assert!(patterns_str.contains("*://169.254.*"));
     assert!(patterns_str.contains("*://metadata.google.internal/*"));
 
+    // Stale SingletonLock (dead PID) is cleaned up, while a live non-headless PID lock is preserved.
+    let lock_dir = std::env::temp_dir().join(format!("cockpit-lock-test-{}", uuid::Uuid::new_v4()));
+    assert!(std::fs::create_dir_all(&lock_dir).is_ok());
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink("test-99999999", lock_dir.join("SingletonLock"));
+        let _ = std::fs::write(lock_dir.join("SingletonSocket"), b"");
+        let _ = std::fs::write(lock_dir.join("SingletonCookie"), b"");
+        super::manager::cleanup_stale_or_orphaned_chrome_lock(&lock_dir).await;
+        assert!(std::fs::symlink_metadata(lock_dir.join("SingletonLock")).is_err());
+        assert!(!lock_dir.join("SingletonSocket").exists());
+
+        let live_pid = std::process::id();
+        let _ =
+            std::os::unix::fs::symlink(format!("test-{live_pid}"), lock_dir.join("SingletonLock"));
+        super::manager::cleanup_stale_or_orphaned_chrome_lock(&lock_dir).await;
+        assert!(std::fs::symlink_metadata(lock_dir.join("SingletonLock")).is_ok());
+    }
+    let _ = std::fs::remove_dir_all(&lock_dir);
+
     // Exercise cdp_http_json, cdp_target_exists, cdp_create_target, and non-200 error path
     assert!(cdp_http_json(http_port, "GET", "/json/version")
         .await

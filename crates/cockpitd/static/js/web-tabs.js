@@ -333,6 +333,31 @@ export function renderWebTabViewer(tab) {
   popupCloseBtn.onclick = () => sendWs({ type: "close_popup" });
   popupBar.append(popupLabel, popupCloseBtn);
 
+  const ssoHintBar = document.createElement("div");
+  ssoHintBar.id = "web-tab-sso-hint";
+  ssoHintBar.style.cssText = "display:none;align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;background:#1f2937;border-bottom:1px solid #30363d;font-size:12px;color:var(--fg);flex-wrap:wrap";
+  const ssoHintTxt = document.createElement("span");
+  ssoHintTxt.textContent = "Google blocks sign-in inside headless browsers. Sign in once using Native Chrome on your desktop, close it, then click Reload.";
+  ssoHintBar.appendChild(ssoHintTxt);
+  if (onLocalhost) {
+    const ssoLocalBtn = document.createElement("button");
+    ssoLocalBtn.type = "button";
+    ssoLocalBtn.className = "xs-btn";
+    ssoLocalBtn.textContent = `↗ Open in Native Chrome (${bctxName})`;
+    ssoLocalBtn.onclick = () => launchLocalChromeForWebTab(bctxId, currentUrl, tab.id);
+    ssoHintBar.appendChild(ssoLocalBtn);
+  }
+  const updateSsoHint = (urlStr) => {
+    try {
+      const host = new URL(urlStr).hostname.toLowerCase();
+      const isGoogleAuth = host === "accounts.google.com" || host === "accounts.youtube.com";
+      ssoHintBar.style.display = isGoogleAuth ? "flex" : "none";
+    } catch (_) {
+      ssoHintBar.style.display = "none";
+    }
+  };
+  updateSsoHint(currentUrl);
+
   const overlay = document.createElement("div");
   overlay.id = "web-tab-overlay";
   overlay.className = "web-tab-overlay";
@@ -368,7 +393,7 @@ export function renderWebTabViewer(tab) {
   card.append(statusMsg, cardActs);
   overlay.appendChild(card);
 
-  wrap.append(canvas, inputSink, popupBar, overlay);
+  wrap.append(canvas, inputSink, popupBar, ssoHintBar, overlay);
   wv.append(bar, wrap);
   wv.style.display = "flex";
   updateMobileChrome();
@@ -718,6 +743,7 @@ export function renderWebTabViewer(tab) {
         currentUrl = msg.url;
         tab.payload.url = msg.url;
         if (document.activeElement !== urlInput) urlInput.value = msg.url;
+        updateSsoHint(msg.url);
       }
     } else if (msg.type === "title" && msg.title) {
       tab.title = msg.title;

@@ -266,6 +266,79 @@ pub(super) async fn pick_ephemeral_loopback_port() -> Result<u16, String> {
     Ok(port)
 }
 
+fn remove_chrome_singleton_files(profile_dir: &Path) {
+    for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile_dir.join(name));
+    }
+}
+
+/// Cleans up stale `SingletonLock` files from crashed Chrome/reboots or orphaned `--headless=new`
+/// Chrome processes left behind by a previous `cockpitd` instance, while NEVER touching a live
+/// user-opened desktop Chrome window.
+pub(super) async fn cleanup_stale_or_orphaned_chrome_lock(profile_dir: &Path) {
+    let lock_path = profile_dir.join("SingletonLock");
+    let Ok(target) = std::fs::read_link(&lock_path) else {
+        return;
+    };
+    let target_str = target.to_string_lossy();
+    let Some((_, pid_str)) = target_str.rsplit_once('-') else {
+        return;
+    };
+    let Ok(pid) = pid_str.parse::<u32>() else {
+        return;
+    };
+    if pid == 0 {
+        return;
+    }
+
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    if !proc_dir.exists() {
+        remove_chrome_singleton_files(profile_dir);
+        return;
+    }
+
+    let Ok(cmdline_bytes) = std::fs::read(proc_dir.join("cmdline")) else {
+        return;
+    };
+    let expected_data_dir = format!("--user-data-dir={}", profile_dir.display());
+    let args: Vec<String> = cmdline_bytes
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    let is_orphaned_headless =
+        args.iter().any(|a| a == "--headless=new") && args.iter().any(|a| a == &expected_data_dir);
+    if !is_orphaned_headless {
+        return;
+    }
+
+    let _ = tokio::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    for _ in 0..30 {
+        if !proc_dir.exists() {
+            remove_chrome_singleton_files(profile_dir);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = tokio::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if !proc_dir.exists() {
+        remove_chrome_singleton_files(profile_dir);
+    }
+}
+
 async fn spawn_headless_browser(bctx_id: &BrowsingContextId) -> Result<ManagedBrowser, String> {
     let Some(browser_bin) = find_host_chromium_binary() else {
         return Err(
@@ -274,6 +347,7 @@ async fn spawn_headless_browser(bctx_id: &BrowsingContextId) -> Result<ManagedBr
         );
     };
     let profile_dir = ensure_profile_dir(bctx_id).await?;
+    cleanup_stale_or_orphaned_chrome_lock(&profile_dir).await;
     let debug_port = pick_ephemeral_loopback_port().await?;
 
     let mut user_data_arg = OsString::from("--user-data-dir=");
