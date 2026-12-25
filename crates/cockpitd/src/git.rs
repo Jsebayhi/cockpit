@@ -158,11 +158,19 @@ pub fn parse_check_ignore_z(bytes: &[u8]) -> HashSet<String> {
         .collect()
 }
 
+fn has_disallowed_worktree_files(git_dir: &Path) -> bool {
+    std::fs::symlink_metadata(git_dir.join("commondir")).is_ok()
+        || std::fs::symlink_metadata(git_dir.join("config.worktree")).is_ok()
+}
+
 fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
     let canonical_repo = std::fs::canonicalize(repo_dir).ok()?;
     let dot_git = canonical_repo.join(".git");
     let meta = std::fs::symlink_metadata(&dot_git).ok()?;
     if meta.is_dir() {
+        if has_disallowed_worktree_files(&dot_git) {
+            return None;
+        }
         return Some(dot_git.join("config"));
     }
     if meta.is_file() {
@@ -184,7 +192,9 @@ fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
             canonical_repo.join(raw_dir)
         };
         let canonical_gitdir = std::fs::canonicalize(&candidate).ok()?;
-        if !canonical_gitdir.starts_with(&canonical_repo) {
+        if !canonical_gitdir.starts_with(&canonical_repo)
+            || has_disallowed_worktree_files(&canonical_gitdir)
+        {
             return None;
         }
         return Some(canonical_gitdir.join("config"));
@@ -192,26 +202,90 @@ fn resolve_git_config_path(repo_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn join_git_config_continuations(text: &str) -> Vec<String> {
-    let mut joined = Vec::new();
-    let mut current = String::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if let Some(prefix) = line.strip_suffix('\\') {
-            current.push_str(prefix);
-        } else {
-            current.push_str(line);
-            joined.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        joined.push(current);
-    }
-    joined
+fn is_allowed_git_section(section: &str) -> bool {
+    matches!(
+        section,
+        "core"
+            | "remote"
+            | "branch"
+            | "user"
+            | "init"
+            | "pull"
+            | "push"
+            | "fetch"
+            | "checkout"
+            | "status"
+            | "color"
+    )
 }
 
-/// Validates `.git/config` so passive `git status` / `git check-ignore` calls never execute
-/// untrusted filter drivers, diff/merge commands, fsmonitor hooks, or external includes.
+fn is_allowed_git_key(section: &str, key: &str) -> bool {
+    match section {
+        "core" => matches!(
+            key,
+            "repositoryformatversion"
+                | "filemode"
+                | "bare"
+                | "logallrefupdates"
+                | "ignorecase"
+                | "precomposeunicode"
+                | "symlinks"
+                | "autocrlf"
+                | "eol"
+                | "safecrlf"
+                | "quotepath"
+                | "longpaths"
+                | "hidedotfiles"
+        ),
+        "remote" => matches!(
+            key,
+            "url"
+                | "fetch"
+                | "pushurl"
+                | "push"
+                | "mirror"
+                | "tagopt"
+                | "prune"
+                | "promisor"
+                | "partialclonefilter"
+        ),
+        "branch" => matches!(
+            key,
+            "remote"
+                | "merge"
+                | "rebase"
+                | "description"
+                | "vscode-merge-base"
+                | "gk-last-accessed"
+                | "gk-last-modified"
+                | "github-pr-base-branch"
+        ),
+        "user" => matches!(key, "name" | "email" | "signingkey"),
+        "init" => key == "defaultbranch",
+        "pull" | "push" | "fetch" | "checkout" | "status" | "color" => matches!(
+            key,
+            "rebase"
+                | "ff"
+                | "default"
+                | "autosetupremote"
+                | "prune"
+                | "prunetags"
+                | "defaultremote"
+                | "ui"
+                | "branch"
+                | "diff"
+                | "status"
+                | "showuntrackedfiles"
+                | "submodulesummary"
+                | "auto"
+                | "interactive"
+        ),
+        _ => false,
+    }
+}
+
+/// Validates `.git/config` using a strict allowlist parser so passive `git status` /
+/// `git check-ignore` calls never execute untrusted filter drivers, hooks, or includes.
 pub fn is_safe_git_config(repo_dir: &Path) -> bool {
     const MAX_GIT_CONFIG_BYTES: u64 = 64 * 1024;
     let Some(cfg_path) = resolve_git_config_path(repo_dir) else {
@@ -237,43 +311,42 @@ pub fn is_safe_git_config(repo_dir: &Path) -> bool {
         return false;
     }
     let text = String::from_utf8_lossy(&buf);
-    for raw_line in join_git_config_continuations(&text) {
-        let line = raw_line.trim().to_ascii_lowercase();
+    let mut current_section: Option<String> = None;
+    for raw_line in text.lines() {
+        let no_cr = raw_line.trim_end_matches('\r');
+        if no_cr.ends_with('\\') {
+            return false;
+        }
+        let line = no_cr.trim().to_ascii_lowercase();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if line.starts_with("[filter")
-            || line.starts_with("[diff")
-            || line.starts_with("[merge")
-            || line.starts_with("[credential")
-            || line.starts_with("[include")
-            || line.starts_with("[includeif")
-        {
-            return false;
-        }
-        if let Some((raw_key, _)) = line.split_once('=') {
-            let key = raw_key.trim();
-            let leaf = key.rsplit('.').next().unwrap_or(key);
-            if matches!(
-                leaf,
-                "fsmonitor"
-                    | "hookspath"
-                    | "sshcommand"
-                    | "askpass"
-                    | "pager"
-                    | "editor"
-                    | "clean"
-                    | "smudge"
-                    | "textconv"
-                    | "driver"
-                    | "external"
-                    | "command"
-                    | "worktree"
-                    | "excludesfile"
-                    | "attributesfile"
-            ) {
+        if line.starts_with('[') {
+            let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+                return false;
+            };
+            if inner.contains('[') || inner.contains(']') {
                 return false;
             }
+            let section_name = inner
+                .split(|c: char| c.is_ascii_whitespace() || c == '"')
+                .next()
+                .unwrap_or("");
+            if !is_allowed_git_section(section_name) {
+                return false;
+            }
+            current_section = Some(section_name.to_owned());
+            continue;
+        }
+        let Some(sec) = current_section.as_deref() else {
+            return false;
+        };
+        let Some((raw_key, _)) = line.split_once('=') else {
+            return false;
+        };
+        let key = raw_key.trim();
+        if !is_allowed_git_key(sec, key) {
+            return false;
         }
     }
     true
@@ -480,6 +553,23 @@ mod tests {
         assert!(fs::write(sub.join("actual-git").join("config"), "[core]\n").is_ok());
         assert!(fs::write(sub.join(".git"), "gitdir: actual-git\n# trailing\n").is_ok());
         assert!(!is_safe_git_config(&sub));
+
+        // Comment-continuation, inline section/key, filter process, and commondir bypasses must fail closed.
+        assert!(fs::write(&cfg, "# \\\n[filter \"evil\"]\n\tclean = id\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core] [filter \"evil\"]\n\tclean = id\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core] worktree = /etc\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[filter \"evil\"]\n\tprocess = /tmp/evil\n").is_ok());
+        assert!(!is_safe_git_config(&root));
+
+        assert!(fs::write(&cfg, "[core]\n\tbare = false\n").is_ok());
+        assert!(fs::write(git_dir.join("commondir"), "../..\n").is_ok());
+        assert!(!is_safe_git_config(&root));
 
         let _ = fs::remove_dir_all(&root);
     }

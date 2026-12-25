@@ -280,6 +280,11 @@ async fn spawn_headless_browser(bctx_id: &BrowsingContextId) -> Result<ManagedBr
     user_data_arg.push(&profile_dir);
 
     let mut cmd = tokio::process::Command::new(browser_bin);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("COCKPIT_") {
+            cmd.env_remove(&k);
+        }
+    }
     cmd.arg("--headless=new")
         .arg("--disable-gpu")
         .arg("--disable-dev-shm-usage")

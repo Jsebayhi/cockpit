@@ -574,6 +574,7 @@ enum WsControlFrame {
 
 pub async fn session_ws(
     channel: Option<Extension<crate::state::IngressChannel>>,
+    lan_revoke: Option<Extension<crate::state::LanRevokeRx>>,
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
     Query(query): Query<WsQuery>,
@@ -588,8 +589,10 @@ pub async fn session_ws(
         channel,
         Some(Extension(crate::state::IngressChannel::HomeLan))
     ) {
-        let rx = app.lan_session_epoch.subscribe();
-        if app.auth_snapshot().lan_auth.is_none() {
+        let rx = lan_revoke
+            .map(|Extension(r)| r.0)
+            .unwrap_or_else(|| app.lan_session_epoch.subscribe());
+        if rx.has_changed().unwrap_or(true) || app.auth_snapshot().lan_auth.is_none() {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "LAN session revoked",
@@ -670,6 +673,12 @@ async fn handle_session_ws(
     claim: bool,
     mut lan_revoke_rx: Option<tokio::sync::watch::Receiver<u64>>,
 ) {
+    if lan_revoke_rx
+        .as_ref()
+        .is_some_and(|r| r.has_changed().unwrap_or(true))
+    {
+        return;
+    }
     let client_id = ClientId::new();
     // Respect an existing ViewportLease holder BEFORE attaching unless ?claim=1 is requested.
     let (attach_geometry, should_resize_tmux) = if let Ok(mut leases) = app.leases.lock() {
@@ -752,142 +761,141 @@ async fn handle_session_ws(
     let mut coalesce_tick = tokio::time::interval(std::time::Duration::from_millis(33));
     coalesce_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    if lan_revoke_rx
+    let revoked_during_setup = lan_revoke_rx
         .as_ref()
-        .is_some_and(|r| r.has_changed().unwrap_or(true))
-    {
-        return;
-    }
+        .is_some_and(|r| r.has_changed().unwrap_or(true));
 
-    loop {
-        tokio::select! {
-            _ = async {
-                match &mut lan_revoke_rx {
-                    Some(rx) => {
-                        let _ = rx.changed().await;
+    if !revoked_during_setup {
+        loop {
+            tokio::select! {
+                    _ = async {
+                        match &mut lan_revoke_rx {
+                            Some(rx) => {
+                                let _ = rx.changed().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
+                        break;
                     }
-                    None => std::future::pending::<()>().await,
-                }
-            } => {
-                break;
-            }
-            _ = heartbeat.tick() => {
-                if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
-                    break;
-                }
-            }
-            _ = coalesce_tick.tick(), if coalescer.is_coalescing() => {
-                if let Some(frame) = coalescer.tick(std::time::Instant::now()) {
-                    if sender.send(Message::Binary(frame.into())).await.is_err() {
+                    _ = heartbeat.tick() => {
+                    if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
                         break;
                     }
                 }
-            }
-            chunk = rx.recv() => {
-                let Some(mut bytes) = chunk else {
-                    pty_eof = true;
-                    break;
-                };
-                // Coalesce immediately-ready PTY chunks (up to 128 KiB) before feeding VtBurstCoalescer.
-                while bytes.len() < 128 * 1024 {
-                    match rx.try_recv() {
-                        Ok(more) => bytes.extend_from_slice(&more),
-                        Err(_) => break,
+                _ = coalesce_tick.tick(), if coalescer.is_coalescing() => {
+                    if let Some(frame) = coalescer.tick(std::time::Instant::now()) {
+                        if sender.send(Message::Binary(frame.into())).await.is_err() {
+                            break;
+                        }
                     }
                 }
-                if let Some(out) = coalescer.ingest(&bytes, std::time::Instant::now()) {
-                    if sender.send(Message::Binary(out.into())).await.is_err() {
+                chunk = rx.recv() => {
+                    let Some(mut bytes) = chunk else {
+                        pty_eof = true;
                         break;
+                    };
+                    // Coalesce immediately-ready PTY chunks (up to 128 KiB) before feeding VtBurstCoalescer.
+                    while bytes.len() < 128 * 1024 {
+                        match rx.try_recv() {
+                            Ok(more) => bytes.extend_from_slice(&more),
+                            Err(_) => break,
+                        }
+                    }
+                    if let Some(out) = coalescer.ingest(&bytes, std::time::Instant::now()) {
+                        if sender.send(Message::Binary(out.into())).await.is_err() {
+                            break;
+                        }
                     }
                 }
-            }
-            incoming = receiver.next() => {
-                let Some(Ok(msg)) = incoming else {
-                    break;
-                };
-                match msg {
-                    Message::Text(text) => {
-                        let s: &str = &text;
-                        if s.starts_with('{') {
-                            match serde_json::from_str::<WsControlFrame>(s) {
-                                Ok(WsControlFrame::Ping) => {
-                                    if sender
-                                        .send(Message::Text(r#"{"type":"pong"}"#.into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                    continue;
-                                }
-                                Ok(WsControlFrame::Resize { cols, rows, claim }) => {
-                                    if let Ok(geom) = ViewportGeometry::new(cols, rows) {
-                                        let (allowed, window_changed) =
-                                            if let Ok(mut leases) = app.leases.lock() {
-                                                let lease = leases
-                                                    .entry(session_id)
-                                                    .or_insert_with(|| ViewportLease::new(geom));
-                                                let prev_geom = lease.geometry();
-                                                if claim || lease.holder().is_none() {
-                                                    lease.claim(client_id);
-                                                }
-                                                let ok = lease.authorize_resize(client_id, geom).is_ok();
-                                                (ok, ok && prev_geom != geom)
-                                            } else {
-                                                (false, false)
-                                            };
-                                        if allowed && geom != last_pty_geom {
-                                            let _ = pty.resize(geom);
-                                            last_pty_geom = geom;
-                                            coalescer.resize(geom.cols(), geom.rows());
+                incoming = receiver.next() => {
+                    let Some(Ok(msg)) = incoming else {
+                        break;
+                    };
+                    match msg {
+                        Message::Text(text) => {
+                            let s: &str = &text;
+                            if s.starts_with('{') {
+                                match serde_json::from_str::<WsControlFrame>(s) {
+                                    Ok(WsControlFrame::Ping) => {
+                                        if sender
+                                            .send(Message::Text(r#"{"type":"pong"}"#.into()))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
                                         }
-                                        if window_changed {
-                                            let _ = app
-                                                .with_runtime_async(move |rt| {
-                                                    rt.resize_session(session_id, geom)
-                                                })
-                                                .await;
-                                        }
+                                        continue;
                                     }
-                                    continue;
+                                    Ok(WsControlFrame::Resize { cols, rows, claim }) => {
+                                        if let Ok(geom) = ViewportGeometry::new(cols, rows) {
+                                            let (allowed, window_changed) =
+                                                if let Ok(mut leases) = app.leases.lock() {
+                                                    let lease = leases
+                                                        .entry(session_id)
+                                                        .or_insert_with(|| ViewportLease::new(geom));
+                                                    let prev_geom = lease.geometry();
+                                                    if claim || lease.holder().is_none() {
+                                                        lease.claim(client_id);
+                                                    }
+                                                    let ok = lease.authorize_resize(client_id, geom).is_ok();
+                                                    (ok, ok && prev_geom != geom)
+                                                } else {
+                                                    (false, false)
+                                                };
+                                            if allowed && geom != last_pty_geom {
+                                                let _ = pty.resize(geom);
+                                                last_pty_geom = geom;
+                                                coalescer.resize(geom.cols(), geom.rows());
+                                            }
+                                            if window_changed {
+                                                let _ = app
+                                                    .with_runtime_async(move |rt| {
+                                                        rt.resize_session(session_id, geom)
+                                                    })
+                                                    .await;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    Ok(WsControlFrame::Scroll { lines }) => {
+                                        let _ = app
+                                            .with_runtime_async(move |rt| {
+                                                rt.scroll_history(session_id, lines)
+                                            })
+                                            .await;
+                                        continue;
+                                    }
+                                    Ok(WsControlFrame::ExitScroll) => {
+                                        let _ = app
+                                            .with_runtime_async(move |rt| {
+                                                rt.exit_copy_mode(session_id)
+                                            })
+                                            .await;
+                                        continue;
+                                    }
+                                    Err(_) => {}
                                 }
-                                Ok(WsControlFrame::Scroll { lines }) => {
-                                    let _ = app
-                                        .with_runtime_async(move |rt| {
-                                            rt.scroll_history(session_id, lines)
-                                        })
-                                        .await;
-                                    continue;
-                                }
-                                Ok(WsControlFrame::ExitScroll) => {
-                                    let _ = app
-                                        .with_runtime_async(move |rt| {
-                                            rt.exit_copy_mode(session_id)
-                                        })
-                                        .await;
-                                    continue;
-                                }
-                                Err(_) => {}
                             }
-                        }
-                        if let Ok(mut leases) = app.leases.lock() {
-                            if let Some(lease) = leases.get_mut(&session_id) {
-                                lease.claim(client_id);
+                            if let Ok(mut leases) = app.leases.lock() {
+                                if let Some(lease) = leases.get_mut(&session_id) {
+                                    lease.claim(client_id);
+                                }
                             }
+                            if pty.write_all(s.as_bytes()).is_err() {
+                                break;
+                            }
+                            maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
                         }
-                        if pty.write_all(s.as_bytes()).is_err() {
-                            break;
+                        Message::Binary(bytes) => {
+                            if pty.write_all(&bytes).is_err() {
+                                break;
+                            }
+                            maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
                         }
-                        maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
+                        Message::Close(_) => break,
+                        Message::Ping(_) | Message::Pong(_) => {}
                     }
-                    Message::Binary(bytes) => {
-                        if pty.write_all(&bytes).is_err() {
-                            break;
-                        }
-                        maybe_mark_ws_working(&app, session_id, &mut last_input_mark);
-                    }
-                    Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
                 }
             }
         }

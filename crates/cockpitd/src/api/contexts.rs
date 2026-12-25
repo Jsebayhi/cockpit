@@ -137,6 +137,11 @@ pub async fn open_browsing_context_local(
     user_data_arg.push(&profile_dir);
 
     let mut cmd = tokio::process::Command::new(browser_bin);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("COCKPIT_") {
+            cmd.env_remove(&k);
+        }
+    }
     cmd.arg(user_data_arg)
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -182,6 +187,7 @@ fn tab_exists_for_browsing_context(
 /// Live CDP WebSocket stream for a `TabKind::Web` tab (`Page.startScreencast` + `Input.dispatch*`).
 pub async fn web_tab_ws(
     channel: Option<axum::Extension<crate::state::IngressChannel>>,
+    lan_revoke: Option<axum::Extension<crate::state::LanRevokeRx>>,
     State(app): State<Arc<AppState>>,
     AxumPath((raw_id, raw_tab_id)): AxumPath<(String, Uuid)>,
     Query(query): Query<WebTabWsQuery>,
@@ -224,8 +230,10 @@ pub async fn web_tab_ws(
         channel,
         Some(axum::Extension(crate::state::IngressChannel::HomeLan))
     ) {
-        let rx = app.lan_session_epoch.subscribe();
-        if app.auth_snapshot().lan_auth.is_none() {
+        let rx = lan_revoke
+            .map(|axum::Extension(r)| r.0)
+            .unwrap_or_else(|| app.lan_session_epoch.subscribe());
+        if rx.has_changed().unwrap_or(true) || app.auth_snapshot().lan_auth.is_none() {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "LAN session revoked",

@@ -505,6 +505,7 @@ pub async fn serve_lan_https(
             }
             accepted = listener.accept() => {
                 let Ok((stream, peer)) = accepted else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {

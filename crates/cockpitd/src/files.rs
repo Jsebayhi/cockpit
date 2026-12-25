@@ -290,6 +290,7 @@ pub fn list_directory(
 ) -> Result<Vec<TreeEntry>, FileApiError> {
     let canonical_root = fs::canonicalize(workspace_root)?;
     let target_dir = resolve_contained_path(&canonical_root, rel_path)?;
+    reject_protected_cockpit_read(&target_dir, rel_path)?;
     if !target_dir.is_dir() {
         return Err(FileApiError::NotFound(rel_path.to_owned()));
     }
@@ -305,6 +306,16 @@ pub fn list_directory(
         let entry_path = entry.path();
         if reject_protected_cockpit_read(&entry_path, &name).is_err() {
             continue;
+        }
+        if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+            let Ok(resolved) = fs::canonicalize(&entry_path) else {
+                continue;
+            };
+            if !resolved.starts_with(&canonical_root)
+                || reject_protected_cockpit_read(&resolved, &name).is_err()
+            {
+                continue;
+            }
         }
         let meta = match entry.metadata() {
             Ok(m) => m,
@@ -364,7 +375,8 @@ pub fn read_file_view(
 ) -> Result<FileViewResponse, FileApiError> {
     let target = resolve_contained_path(workspace_root, rel_path)?;
     reject_protected_cockpit_read(&target, rel_path)?;
-    let meta = fs::metadata(&target)?;
+    let file = File::open(&target)?;
+    let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(FileApiError::NotFound(rel_path.to_owned()));
     }
@@ -372,7 +384,13 @@ pub fn read_file_view(
         return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
     }
 
-    let bytes = fs::read(&target)?;
+    let mut bytes = Vec::new();
+    let max_plus_one = MAX_VIEW_BYTES.saturating_add(1);
+    file.take(max_plus_one).read_to_end(&mut bytes)?;
+    let read_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read_len > MAX_VIEW_BYTES {
+        return Err(FileApiError::FileTooLarge(rel_path.to_owned()));
+    }
     let etag = blake3::hash(&bytes).to_hex().to_string();
     let is_binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if is_binary {
@@ -384,7 +402,7 @@ pub fn read_file_view(
     Ok(FileViewResponse {
         path: rel_path.trim_start_matches('/').to_owned(),
         etag,
-        size_bytes: meta.len(),
+        size_bytes: read_len,
         is_binary,
         content,
     })

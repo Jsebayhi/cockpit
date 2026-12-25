@@ -107,6 +107,10 @@ async fn cdp_http_and_mock_websocket_bridge_exercise_all_commands() {
         validate_web_tab_target_url("http://169.254.169.254/latest/meta-data/", &[7000]).is_err()
     );
     assert!(validate_web_tab_target_url("http://[::ffff:169.254.169.254]/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://2852039166/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://0xa9fea9fe/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://0251.0376.0251.0376/", &[7000]).is_err());
+    assert!(validate_web_tab_target_url("http://metadata.google.internal/", &[7000]).is_err());
     let patterns_str = super::protocol::loopback_fetch_patterns(&[7000]).to_string();
     assert!(patterns_str.contains("*://*:7000/*"));
     assert!(patterns_str.contains("*://169.254.*"));

@@ -106,14 +106,16 @@ except Exception:
 bs = d.get("BackendState", "")
 auth_url = (d.get("AuthURL") or "").strip()
 dns = ((d.get("Self") or {}).get("DNSName") or "").rstrip(".")
-if bs == "Running" and dns:
+def is_clean(val):
+    return bool(val) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in val)
+if bs == "Running" and is_clean(dns):
     print(json.dumps({
         "state": "active",
         "summary": f"Connected via {dns}",
         "url": f"https://{dns}",
         "url_label": "Open"
     }))
-elif bs == "NeedsLogin" and auth_url:
+elif bs == "NeedsLogin" and auth_url.startswith("https://") and is_clean(auth_url):
     print(json.dumps({
         "state": "needs_action",
         "summary": "Sign in to authorize Cockpit on your tailnet",

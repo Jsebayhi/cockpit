@@ -66,6 +66,7 @@ fn emit_file_changed(app: &AppState, ws_id: Uuid, kind: &str, path: &str, etag: 
 /// Real-time Server-Sent Events stream for cross-device file sync and workspace tree updates.
 pub async fn get_events_sse(
     channel: Option<axum::Extension<crate::state::IngressChannel>>,
+    lan_revoke: Option<axum::Extension<crate::state::LanRevokeRx>>,
     State(app): State<Arc<AppState>>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError>
 {
@@ -74,8 +75,10 @@ pub async fn get_events_sse(
         channel,
         Some(axum::Extension(crate::state::IngressChannel::HomeLan))
     ) {
-        let revoke = app.lan_session_epoch.subscribe();
-        if app.auth_snapshot().lan_auth.is_none() {
+        let revoke = lan_revoke
+            .map(|axum::Extension(r)| r.0)
+            .unwrap_or_else(|| app.lan_session_epoch.subscribe());
+        if revoke.has_changed().unwrap_or(true) || app.auth_snapshot().lan_auth.is_none() {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "LAN session revoked",
@@ -89,6 +92,7 @@ pub async fn get_events_sse(
         futures_util::stream::unfold((rx, lan_revoke_rx), |(mut rx, mut revoke)| async move {
             loop {
                 tokio::select! {
+                    biased;
                     _ = async {
                         match &mut revoke {
                             Some(r) => {

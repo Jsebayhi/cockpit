@@ -43,8 +43,9 @@ class HygieneParser(HTMLParser):
             self.script_buf = []
 
         url = attr_map.get("src" if tag_l == "script" else "href", "").strip()
+        url_l = url.lower()
         if tag_l in ("script", "link") and (
-            url.startswith("http://") or url.startswith("https://") or url.startswith("//")
+            url_l.startswith("http://") or url_l.startswith("https://") or url_l.startswith("//")
         ):
             self.ext_count += 1
             integrity = attr_map.get("integrity", "").strip()

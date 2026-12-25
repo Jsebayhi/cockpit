@@ -24,6 +24,10 @@ pub enum IngressChannel {
     RemoteProxy,
 }
 
+/// Pre-auth `lan_session_epoch` watch receiver attached by `enforce_channel_auth` for `HomeLan`.
+#[derive(Clone)]
+pub struct LanRevokeRx(pub watch::Receiver<u64>);
+
 /// Independent authentication & ingress configuration for Remote Proxy plugins and Home LAN HTTPS.
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfig {

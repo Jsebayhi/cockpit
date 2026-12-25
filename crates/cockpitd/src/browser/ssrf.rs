@@ -29,8 +29,40 @@ fn is_loopback_or_unspecified_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Validates a Web Tab URL and rejects link-local/metadata IPs as well as alternate/canonical
-/// or DNS-resolved loopback representations targeting blocked ports.
+fn is_metadata_hostname(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata" | "instance-data"
+    ) || h.ends_with(".metadata.google.internal")
+}
+
+fn is_loopback_hostname(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h.is_empty() || h == "localhost" || h.ends_with(".localhost")
+}
+
+fn is_ambiguous_numeric_ipv4(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty() || IpAddr::from_str(&h).is_ok() {
+        return false;
+    }
+    // Reject non-canonical IPv4 encodings that Chromium normalizes (decimal `2130706433`,
+    // `2852039166`, hex `0x7f000001`, octal `0177.0.0.1`, shorthand `0`, `127.1`).
+    h.chars().all(|c| c.is_ascii_digit())
+        || h.starts_with("0x")
+        || h.split('.').all(|part| {
+            !part.is_empty()
+                && (part.chars().all(|c| c.is_ascii_digit())
+                    || part.strip_prefix("0x").is_some_and(|hex| {
+                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+                    }))
+        })
+}
+
+/// Validates a Web Tab URL and unconditionally rejects link-local/metadata IPs,
+/// well-known metadata hostnames, and non-canonical numeric IPv4 encodings on all ports,
+/// as well as loopback addresses targeting blocked ports.
 pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<WebTabUrl, String> {
     let url = WebTabUrl::new(raw).map_err(|e| e.to_string())?;
     let s = url.as_str();
@@ -45,14 +77,27 @@ pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<W
     let (host, port_opt) = parse_authority_host_port(authority);
     let effective_port = port_opt.unwrap_or(default_port);
 
+    if is_ambiguous_numeric_ipv4(host) {
+        return Err("web tabs cannot navigate to non-canonical numeric IPv4 hosts".to_owned());
+    }
+    if is_metadata_hostname(host) {
+        return Err("web tabs cannot navigate to cloud metadata hostnames".to_owned());
+    }
+
     if let Ok(ip) = IpAddr::from_str(host.trim_end_matches('.')) {
         if is_link_local_or_metadata_ip(ip) {
             return Err("web tabs cannot navigate to link-local or metadata addresses".to_owned());
         }
+        if blocked_ports.contains(&effective_port) && is_loopback_or_unspecified_ip(ip) {
+            return Err(format!(
+                "web tabs cannot navigate to blocked loopback port ({effective_port})"
+            ));
+        }
+        return Ok(url);
     }
 
     if blocked_ports.contains(&effective_port) {
-        if is_loopback_or_ambiguous_host(host) {
+        if is_loopback_hostname(host) {
             return Err(format!(
                 "web tabs cannot navigate to blocked loopback port ({effective_port})"
             ));
@@ -67,42 +112,17 @@ pub fn validate_web_tab_target_url(raw: &str, blocked_ports: &[u16]) -> Result<W
                 }
             }
         }
+    } else if let Ok(addrs) = (host, effective_port).to_socket_addrs() {
+        for addr in addrs {
+            if is_link_local_or_metadata_ip(addr.ip()) {
+                return Err(
+                    "web tabs cannot navigate to DNS-resolved link-local/metadata addresses"
+                        .to_owned(),
+                );
+            }
+        }
     }
     Ok(url)
-}
-
-fn is_loopback_or_ambiguous_host(host: &str) -> bool {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") {
-        return true;
-    }
-    if let Ok(ip) = IpAddr::from_str(&h) {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6
-                        .to_ipv4_mapped()
-                        .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
-            }
-        };
-    }
-    // Reject non-canonical IPv4 encodings that Chromium normalizes (decimal `2130706433`,
-    // hex `0x7f000001`, octal `0177.0.0.1`, shorthand `0`, `127.1`).
-    if h.chars().all(|c| c.is_ascii_digit())
-        || h.starts_with("0x")
-        || h.split('.').all(|part| {
-            !part.is_empty()
-                && (part.chars().all(|c| c.is_ascii_digit())
-                    || part.strip_prefix("0x").is_some_and(|hex| {
-                        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
-                    }))
-        })
-    {
-        return true;
-    }
-    false
 }
 
 pub(super) fn parse_authority_host_port(authority: &str) -> (&str, Option<u16>) {

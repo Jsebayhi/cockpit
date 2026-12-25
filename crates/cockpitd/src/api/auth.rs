@@ -240,7 +240,7 @@ pub fn check_tailscale_auth(headers: &HeaderMap, state: &AppState) -> Result<(),
 /// Router-level middleware enforcing unspoofable listener-tagged `IngressChannel` auth.
 pub async fn enforce_channel_auth(
     State(app): State<Arc<AppState>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let Some(channel) = req.extensions().get::<IngressChannel>().copied() else {
@@ -288,9 +288,12 @@ pub async fn enforce_channel_auth(
         IngressChannel::HomeLan => {
             let is_lan_public = is_static_shell || path == "/api/v1/auth/pair";
             if !is_lan_public {
+                let revoke_rx = app.lan_session_epoch.subscribe();
                 if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
                     return err.into_response();
                 }
+                req.extensions_mut()
+                    .insert(crate::state::LanRevokeRx(revoke_rx));
             }
         }
     }
