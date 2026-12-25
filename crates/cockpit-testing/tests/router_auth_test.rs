@@ -449,3 +449,70 @@ async fn batch1_channel_auth_host_check_and_per_ip_throttle_hold(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn batch3_security_headers_and_hardened_csp_apply_across_routes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tower::ServiceExt;
+
+    let dir = TempDir::new("cockpit-batch3")?;
+    let app = make_app(&dir, AuthConfig::default());
+    let loopback = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
+
+    let req_index = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::HOST, "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_index = loopback.clone().oneshot(req_index).await?;
+    assert_eq!(resp_index.status(), StatusCode::OK);
+    let idx_headers = resp_index.headers();
+    let csp = idx_headers
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("form-action 'none'"));
+    assert!(csp.contains("frame-src 'self'"));
+    assert!(!csp.contains(" ws: "));
+    assert_eq!(
+        idx_headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(
+        idx_headers
+            .get("cross-origin-opener-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+
+    let req_state = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/state")
+        .header(header::HOST, "127.0.0.1:7000")
+        .body(Body::empty())?;
+    let resp_state = loopback.oneshot(req_state).await?;
+    assert_eq!(resp_state.status(), StatusCode::OK);
+    let api_headers = resp_state.headers();
+    assert_eq!(
+        api_headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        api_headers
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        api_headers
+            .get(header::X_FRAME_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+
+    Ok(())
+}

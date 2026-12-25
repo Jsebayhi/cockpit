@@ -6,6 +6,15 @@ import { isMediaPath } from "./files.js";
 import { escapeHtml } from "./modals.js";
 
 // --- xterm.js Initialization ---
+function openSafeExternalLink(ev, uri) {
+  if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+    window.open(parsed.href, "_blank", "noopener,noreferrer");
+  } catch (_) {}
+}
+
 store.term = new window.Terminal({
   cursorBlink: true,
   fontSize: isMobileViewport() ? getSavedMobileFontSize() : 13,
@@ -13,18 +22,14 @@ store.term = new window.Terminal({
   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   theme: { background: '#010409', foreground: '#e6edf3', cursor: '#58a6ff' },
   scrollback: 5000,
+  linkHandler: {
+    activate: openSafeExternalLink,
+  },
 });
 store.fitAddon = new window.FitAddon.FitAddon();
 store.term.loadAddon(store.fitAddon);
 if (window.WebLinksAddon && window.WebLinksAddon.WebLinksAddon) {
-  store.term.loadAddon(new window.WebLinksAddon.WebLinksAddon((ev, uri) => {
-    if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
-    try {
-      const parsed = new URL(uri);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
-      window.open(parsed.href, "_blank", "noopener,noreferrer");
-    } catch (_) {}
-  }));
+  store.term.loadAddon(new window.WebLinksAddon.WebLinksAddon(openSafeExternalLink));
 }
 store.term.open(document.getElementById("xterm-container"));
 

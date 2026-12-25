@@ -56,16 +56,27 @@ docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
 ENV_FILE_ARGS=()
 if [ -f "${PLUGIN_ENV}" ] && [ -s "${PLUGIN_ENV}" ]; then
+  env_mode="$(stat -c '%a' "${PLUGIN_ENV}" 2>/dev/null || echo "")"
+  if [ "${env_mode}" != "600" ] && [ "${env_mode}" != "400" ]; then
+    write_status '{"state":"error","summary":"tailscale.env must have 0600 or 0400 permissions"}'
+    exit 1
+  fi
   ENV_FILE_ARGS=(--env-file "${PLUGIN_ENV}")
 fi
 
 docker run -d --rm \
   --name "${CONTAINER_NAME}" \
   --label "cockpit.role=plugin-tailscale" \
+  --user "$(id -u):$(id -g)" \
   --cap-drop=ALL \
-  --cap-add=DAC_OVERRIDE \
   --security-opt=no-new-privileges \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --tmpfs /var/run/tailscale:rw,noexec,nosuid,size=8m \
+  --pids-limit 128 \
+  --memory 256m \
   "${ENV_FILE_ARGS[@]}" \
+  -e HOME=/tmp \
   -e TS_USERSPACE=true \
   -e TS_SOCKET=/tmp/tailscaled.sock \
   -e TS_HOSTNAME="${HOSTNAME_TS}" \

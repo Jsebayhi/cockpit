@@ -15,10 +15,39 @@ pub mod ui;
 
 use std::sync::Arc;
 
+use axum::extract::Request;
+use axum::http::{header, HeaderValue};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 
 use crate::state::AppState;
+
+async fn apply_security_headers(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/v1/");
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    if !headers.contains_key(header::X_CONTENT_TYPE_OPTIONS) {
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    if !headers.contains_key(header::REFERRER_POLICY) {
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+    }
+    if !headers.contains_key(header::X_FRAME_OPTIONS) {
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
+    if is_api && !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    resp
+}
 
 /// Constructs the full `cockpitd` HTTP and WebSocket router.
 pub fn build_router(app_state: Arc<AppState>) -> Router {
@@ -163,6 +192,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             get(api::get_session_scrollback),
         )
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
+        .layer(axum::middleware::from_fn(apply_security_headers))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&app_state),
             api::enforce_channel_auth,
