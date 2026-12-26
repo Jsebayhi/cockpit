@@ -27,7 +27,28 @@ fn extract_origin_authority(origin: &str, channel: IngressChannel) -> Option<&st
 
 /// Rejects cross-origin browser requests and WebSocket upgrades (CSWSH / CSRF protection).
 pub fn check_same_origin(headers: &HeaderMap) -> Result<(), ApiError> {
-    check_same_origin_for_channel(headers, IngressChannel::Loopback)
+    check_same_origin_for_channel(headers, IngressChannel::Loopback, false)
+}
+
+fn is_safe_top_level_navigation(
+    method: &axum::http::Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> bool {
+    if !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD) || path != "/" {
+        return false;
+    }
+    let mode_ok = headers
+        .get("Sec-Fetch-Mode")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("navigate"));
+    let dest_ok = headers
+        .get("Sec-Fetch-Dest")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("document"));
+    mode_ok && dest_ok
 }
 
 fn is_valid_optional_port(suffix: &str) -> bool {
@@ -58,13 +79,14 @@ fn is_loopback_host(host: &str) -> bool {
 fn check_same_origin_for_channel(
     headers: &HeaderMap,
     channel: IngressChannel,
+    allow_cross_site_navigation: bool,
 ) -> Result<(), ApiError> {
     if let Some(sfs) = headers
         .get("Sec-Fetch-Site")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
     {
-        if sfs.eq_ignore_ascii_case("cross-site") {
+        if sfs.eq_ignore_ascii_case("cross-site") && !allow_cross_site_navigation {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "Cross-site request rejected",
@@ -152,7 +174,16 @@ pub fn check_channel_auth(
     channel: IngressChannel,
     state: &AppState,
 ) -> Result<(), ApiError> {
-    check_same_origin_for_channel(headers, channel)?;
+    check_channel_auth_inner(headers, channel, state, false)
+}
+
+fn check_channel_auth_inner(
+    headers: &HeaderMap,
+    channel: IngressChannel,
+    state: &AppState,
+    allow_cross_site_navigation: bool,
+) -> Result<(), ApiError> {
+    check_same_origin_for_channel(headers, channel, allow_cross_site_navigation)?;
     let auth = state.auth_snapshot();
 
     match channel {
@@ -258,7 +289,8 @@ pub async fn enforce_channel_auth(
         || path.starts_with("/static/");
     match channel {
         IngressChannel::RemoteProxy => {
-            if let Err(err) = check_channel_auth(req.headers(), channel, &app) {
+            let allow_nav = is_safe_top_level_navigation(req.method(), path, req.headers());
+            if let Err(err) = check_channel_auth_inner(req.headers(), channel, &app, allow_nav) {
                 return err.into_response();
             }
         }
@@ -321,7 +353,7 @@ pub async fn pair_lan_client(
             "LAN pairing is only available on the Home LAN listener",
         ));
     }
-    check_same_origin_for_channel(&headers, IngressChannel::HomeLan)?;
+    check_same_origin_for_channel(&headers, IngressChannel::HomeLan, false)?;
     let ip = peer_ip
         .map(|Extension(p)| p.0)
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));

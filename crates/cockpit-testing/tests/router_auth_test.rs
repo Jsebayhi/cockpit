@@ -582,3 +582,85 @@ async fn loop2_batch_a_strict_host_scheme_sec_fetch_site_and_early_error_headers
 
     Ok(())
 }
+
+#[tokio::test]
+async fn remote_proxy_allows_safe_cross_site_top_level_pwa_navigation_only(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tower::ServiceExt;
+
+    let dir = TempDir::new("cockpit-remote-pwa-nav")?;
+    let app = make_app(
+        &dir,
+        AuthConfig {
+            remote_allowed_user: Some("alice@example.com".to_owned()),
+            ..AuthConfig::default()
+        },
+    );
+    let remote = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::RemoteProxy));
+
+    // 1. Safe top-level PWA document navigation on `/` with valid Tailscale-User-Login succeeds.
+    let req_pwa_nav = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::HOST, "cockpit.tailnet.ts.net")
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-Dest", "document")
+        .body(Body::empty())?;
+    let resp_pwa_nav = remote.clone().oneshot(req_pwa_nav).await?;
+    assert_eq!(resp_pwa_nav.status(), StatusCode::OK);
+
+    // 2. Cross-site API navigation is still rejected.
+    let req_api_nav = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/workspaces")
+        .header(header::HOST, "cockpit.tailnet.ts.net")
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-Dest", "document")
+        .body(Body::empty())?;
+    let resp_api_nav = remote.clone().oneshot(req_api_nav).await?;
+    assert_eq!(resp_api_nav.status(), StatusCode::FORBIDDEN);
+
+    // 3. Cross-site cors fetch to `/` is rejected.
+    let req_cors = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::HOST, "cockpit.tailnet.ts.net")
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header("Sec-Fetch-Mode", "cors")
+        .header("Sec-Fetch-Dest", "empty")
+        .body(Body::empty())?;
+    let resp_cors = remote.clone().oneshot(req_cors).await?;
+    assert_eq!(resp_cors.status(), StatusCode::FORBIDDEN);
+
+    // 4. Cross-site iframe navigation to `/` is rejected.
+    let req_iframe = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::HOST, "cockpit.tailnet.ts.net")
+        .header("Tailscale-User-Login", "alice@example.com")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-Dest", "iframe")
+        .body(Body::empty())?;
+    let resp_iframe = remote.clone().oneshot(req_iframe).await?;
+    assert_eq!(resp_iframe.status(), StatusCode::FORBIDDEN);
+
+    // 5. Missing Tailscale-User-Login on cross-site PWA navigation is still rejected.
+    let req_unauth = Request::builder()
+        .method(Method::GET)
+        .uri("/")
+        .header(header::HOST, "cockpit.tailnet.ts.net")
+        .header("Sec-Fetch-Site", "cross-site")
+        .header("Sec-Fetch-Mode", "navigate")
+        .header("Sec-Fetch-Dest", "document")
+        .body(Body::empty())?;
+    let resp_unauth = remote.oneshot(req_unauth).await?;
+    assert_eq!(resp_unauth.status(), StatusCode::FORBIDDEN);
+
+    Ok(())
+}
