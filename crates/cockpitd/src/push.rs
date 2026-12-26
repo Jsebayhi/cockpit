@@ -288,7 +288,7 @@ pub fn build_vapid_auth_header(
     let claims = serde_json::json!({
         "aud": audience,
         "exp": now_secs.saturating_add(43_200),
-        "sub": "mailto:cockpit@localhost",
+        "sub": "https://github.com/Jsebayhi/cockpit",
     });
     let claims_bytes = serde_json::to_vec(&claims).map_err(|e| format!("jwt encode error: {e}"))?;
     let claims_b64 = B64_URL.encode(&claims_bytes);
@@ -426,7 +426,7 @@ async fn send_single_push(
     sub: &PushSubscription,
     payload_bytes: &[u8],
     now_secs: u64,
-) -> Result<u16, String> {
+) -> Result<(u16, String), String> {
     let parsed = parse_https_endpoint(&sub.endpoint)?;
     let ua_pub = B64_URL
         .decode(sub.keys.p256dh.trim().as_bytes())
@@ -487,14 +487,14 @@ async fn send_single_push(
         .await
         .map_err(|_| "push read timeout".to_owned())?
         .map_err(|e| format!("push read failed: {e}"))?;
-    let head = String::from_utf8_lossy(resp_buf.get(..n).unwrap_or(&[]));
+    let head = String::from_utf8_lossy(resp_buf.get(..n).unwrap_or(&[])).into_owned();
     let status = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(502);
-    Ok(status)
+    Ok((status, head))
 }
 
 /// Sends a JSON push notification payload to all registered subscriptions and prunes 404/410s.
@@ -543,13 +543,20 @@ pub async fn send_json_to_all(
     let mut gone = Vec::new();
     for sub in &subs {
         match send_single_push(&connector, &pkcs8, sub, &payload_bytes, now_secs).await {
-            Ok(code) if (200..300).contains(&code) => {
+            Ok((code, _)) if (200..300).contains(&code) => {
+                tracing::info!(status = code, "web push delivered");
                 sent = sent.saturating_add(1);
             }
-            Ok(404 | 410) => {
+            Ok((code @ (404 | 410), body)) => {
+                tracing::warn!(status = code, body = %body, "web push subscription expired; pruning");
                 gone.push(sub.endpoint.clone());
             }
-            Ok(_) | Err(_) => {
+            Ok((code, body)) => {
+                tracing::warn!(status = code, body = %body, "web push endpoint rejected request");
+                failed = failed.saturating_add(1);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "web push delivery failed");
                 failed = failed.saturating_add(1);
             }
         }
