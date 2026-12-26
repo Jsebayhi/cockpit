@@ -109,10 +109,14 @@ def main() -> None:
     build_demo_workspace(ws_dir)
 
     env = os.environ.copy()
+    env["HOME"] = str(xdg_base / "home")
     env["XDG_CONFIG_HOME"] = str(xdg_base / "config")
     env["XDG_DATA_HOME"] = str(xdg_base / "data")
     env["XDG_STATE_HOME"] = str(xdg_base / "state")
+    env["XDG_CACHE_HOME"] = str(xdg_base / "cache")
     env["XDG_RUNTIME_DIR"] = str(xdg_base / "run")
+    (xdg_base / "home").mkdir(parents=True, exist_ok=True)
+    (xdg_base / "cache").mkdir(parents=True, exist_ok=True)
     (xdg_base / "run").mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.Popen(
@@ -190,8 +194,31 @@ def main() -> None:
                 pg.locator('#file-tree .tree-node[data-path="src/main.rs"]').click()
                 pg.wait_for_timeout(1500)
                 pg.screenshot(path=str(ASSETS_DIR / "desktop-studio.png"))
+                ctx.close()
 
-                # 2. Session Whiteboard screenshot (docked over editor with v1/v2 history + pasted PNG path in terminal)
+                # 2. Mobile PWA screenshot (captured before Whiteboard pastes paths into bash prompt)
+                mctx = browser.new_context(
+                    viewport={"width": 390, "height": 844},
+                    is_mobile=True,
+                    has_touch=True,
+                    device_scale_factor=1,
+                )
+                mpg = mctx.new_page()
+                mpg.goto(base_url, wait_until="networkidle")
+                mpg.locator("#mnav-sessions").click()
+                mpg.locator("#mob-sheet-body .mob-sheet-row", has_text="agent-refactor").click()
+                mpg.wait_for_timeout(1200)
+                mpg.locator("#xterm-container").click()
+                mpg.keyboard.press("Enter")
+                mpg.wait_for_timeout(600)
+                mpg.screenshot(path=str(ASSETS_DIR / "mobile-pwa.png"))
+                mctx.close()
+
+                # 3. Session Whiteboard screenshot (docked over editor with v1/v2 history + pasted PNG path in terminal)
+                ctx2 = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
+                pg = ctx2.new_page()
+                pg.goto(base_url, wait_until="networkidle")
+                pg.locator("#session-bar-pills .session-pill", has_text="agent-refactor").click()
                 pg.locator("#btn-whiteboard").click()
                 pg.locator("#wb-overlay").wait_for(state="visible", timeout=5000)
                 cbox = pg.locator("#wb-canvas-host canvas").bounding_box()
@@ -224,25 +251,7 @@ def main() -> None:
                 pg.locator("#wb-hist-toggle").click()
                 pg.wait_for_timeout(800)
                 pg.screenshot(path=str(ASSETS_DIR / "whiteboard.png"))
-                ctx.close()
-
-                # 3. Mobile PWA screenshot
-                mctx = browser.new_context(
-                    viewport={"width": 390, "height": 844},
-                    is_mobile=True,
-                    has_touch=True,
-                    device_scale_factor=1,
-                )
-                mpg = mctx.new_page()
-                mpg.goto(base_url, wait_until="networkidle")
-                mpg.locator("#mnav-sessions").click()
-                mpg.locator("#mob-sheet-body .mob-sheet-row", has_text="agent-refactor").click()
-                mpg.wait_for_timeout(1200)
-                mpg.locator("#xterm-container").click()
-                mpg.keyboard.press("Enter")
-                mpg.wait_for_timeout(600)
-                mpg.screenshot(path=str(ASSETS_DIR / "mobile-pwa.png"))
-                mctx.close()
+                ctx2.close()
             finally:
                 browser.close()
         print("Generated screenshots in", ASSETS_DIR)

@@ -128,3 +128,24 @@ pub fn ensure_whiteboard_cache_dir() -> Result<PathBuf, io::Error> {
     }
     Ok(wb_dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_paths_resolve_and_create_dirs() -> Result<(), io::Error> {
+        let _ = cockpit_config_dir();
+        let _ = systemd_user_dir();
+        let _ = cockpit_state_dir();
+        let _ = runtime_cockpit_dir();
+        let cache = cockpit_cache_dir();
+        let wb = whiteboard_cache_dir();
+        if cache.is_some() {
+            assert_eq!(wb, cache.map(|c| c.join("whiteboards")));
+            let created = ensure_whiteboard_cache_dir()?;
+            assert!(created.is_dir());
+        }
+        Ok(())
+    }
+}

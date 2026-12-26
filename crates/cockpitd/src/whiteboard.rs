@@ -729,6 +729,58 @@ mod tests {
 
         let injected = Path::new("/tmp/bad\nrm.png");
         assert!(format_paste_payload(injected, ImagePasteMode::BracketedPath).is_err());
+        assert!(format_paste_payload(clean, ImagePasteMode::Disabled).is_err());
+        let c1_injected = Path::new("/tmp/bad\u{0085}rm.png");
+        assert!(format_paste_payload(c1_injected, ImagePasteMode::BracketedPath).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn base64_png_doc_and_delete_helpers_cover_error_and_happy_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(decode_base64("YQ==")?, b"a");
+        assert_eq!(decode_base64("YWI=")?, b"ab");
+        assert_eq!(decode_base64("YWJj")?, b"abc");
+        assert!(decode_base64("").is_err());
+        assert!(decode_base64("abc").is_err());
+        assert!(decode_base64("ab=d").is_err());
+        assert!(decode_base64("ab!d").is_err());
+
+        assert!(validate_png(b"short").is_err());
+        assert!(validate_png(&[0_u8; 32]).is_err());
+        let mut bad_ihdr = sample_png(10, 10);
+        if let Some(slice) = bad_ihdr.get_mut(12..16) {
+            slice.copy_from_slice(b"NOPE");
+        }
+        assert!(validate_png(&bad_ihdr).is_err());
+        assert!(validate_png(&sample_png(0, 10)).is_err());
+
+        assert!(validate_doc(&serde_json::json!([1, 2, 3])).is_err());
+        assert!(validate_doc(&serde_json::json!({"elements": "nope"})).is_err());
+
+        let root = std::env::temp_dir().join(format!(
+            "cockpit-wb-extra-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let ws = WorkspaceId::new();
+        let sess = SessionId::new();
+        let png = sample_png(64, 64);
+        let doc =
+            serde_json::json!({"version": 1, "paper": "light", "elements": [{"type": "box"}]});
+        let c1 = commit_version(&root, ws, sess, &doc, &png, None)?;
+        assert_eq!(read_version_doc(&root, ws, sess, c1.entry.version)?, doc);
+        assert_eq!(read_version_png(&root, ws, sess, c1.entry.version)?.0, png);
+        assert!(read_version_doc(&root, ws, sess, 99).is_err());
+        assert!(read_version_png(&root, ws, sess, 99).is_err());
+
+        delete_session_board(&root, ws, sess);
+        assert!(!board_dir(&root, ws, sess).exists());
+
+        let _ = commit_version(&root, ws, sess, &doc, &png, None)?;
+        delete_workspace_boards(&root, ws);
+        assert!(!root.join(ws.0.to_string()).exists());
+
+        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 }

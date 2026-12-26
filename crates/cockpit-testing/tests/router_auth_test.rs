@@ -838,7 +838,40 @@ async fn whiteboard_api_auth_headers_etag_paste_and_disable_toggle(
         lan_resp.status() == StatusCode::UNAUTHORIZED || lan_resp.status() == StatusCode::FORBIDDEN
     );
 
-    // 4. Re-paste v1 does not mint v2
+    // 4. Re-paste v1 does not mint v2, doc fetch succeeds, missing version returns 404, stale rev returns 409
+    let (st_doc, doc_val) = client
+        .json_req(
+            Method::GET,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard/versions/1/doc"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_doc, StatusCode::OK);
+    assert_eq!(doc_val.get("paper").and_then(|v| v.as_str()), Some("dark"));
+
+    let missing_img_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/sessions/{sess_id}/whiteboard/versions/999/image"
+        ))
+        .body(Body::empty())?;
+    let (st_missing_img, _, _) = client.send(missing_img_req).await?;
+    assert_eq!(st_missing_img, StatusCode::NOT_FOUND);
+
+    let (st_conflict, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard/versions"),
+            Some(json!({
+                "doc": { "version": 1, "paper": "dark", "elements": [] },
+                "png_base64": png_b64,
+                "expected_version": 0,
+                "paste": false
+            })),
+        )
+        .await?;
+    assert_eq!(st_conflict, StatusCode::CONFLICT);
+
     let (st_repaste, _) = client
         .json_req(
             Method::POST,
