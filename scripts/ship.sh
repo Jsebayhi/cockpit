@@ -35,9 +35,6 @@ if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
 fi
 
 LATEST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
-if [ -n "$LATEST_TAG" ] && ! git diff --quiet "$LATEST_TAG"..HEAD -- crates/cockpitd/static/; then
-  echo "note: frontend static assets changed since ${LATEST_TAG}; consider running 'just screenshots' if UI changed."
-fi
 
 BASE_VER="${LATEST_TAG#v}"
 if [ -z "$BASE_VER" ]; then
@@ -51,6 +48,20 @@ case "$BUMP" in
 esac
 NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
 TRIGGER_TAG="${NEXT_TAG}-release"
+
+if [ "${COCKPIT_SKIP_SCREENSHOTS:-0}" != "1" ] && [ -n "$LATEST_TAG" ] && ! git diff --quiet "$LATEST_TAG"..HEAD -- crates/cockpitd/static/; then
+  LAST_UI_TS="$(git log -1 --format=%ct -- crates/cockpitd/static/ || echo 0)"
+  LAST_SHOT_TS="$(git log -1 --format=%ct -- docs/assets/ || echo 0)"
+  if [ "${LAST_UI_TS:-0}" -gt "${LAST_SHOT_TS:-0}" ]; then
+    echo "==> Frontend assets changed since last screenshot refresh; running 'just screenshots'..."
+    just screenshots
+    if [ -n "$(git status --porcelain docs/assets/)" ]; then
+      git add docs/assets/
+      git commit -m "docs(screenshots): refresh README screenshots for ${NEXT_TAG}"
+      git push origin main
+    fi
+  fi
+fi
 
 echo "==> Pushing transactional release trigger ${TRIGGER_TAG} (target stable tag: ${NEXT_TAG}, from ${LATEST_TAG:-initial})..."
 git tag -d "$TRIGGER_TAG" >/dev/null 2>&1 || true
