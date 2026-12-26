@@ -1,4 +1,4 @@
-import { store } from "./state.js";
+import { isMobileViewport, store } from "./state.js";
 import { api, getActiveSession, getActiveWorkspace, refreshState } from "./api.js";
 import { reloadTree } from "./files.js";
 import { setMobilePane } from "./app.js";
@@ -84,7 +84,7 @@ function flashStatus(msg) {
       if (st.textContent === msg) st.textContent = prev || "Ready";
     }, 2600);
   }
-  if (window.innerWidth <= 768) {
+  if (isMobileViewport()) {
     const toast = document.getElementById("mob-zoom-toast");
     if (toast) {
       toast.textContent = msg;
@@ -260,7 +260,7 @@ export async function repasteVersion(version) {
     if (wbState.open && wbState.sessionId === targetSess) {
       closeWhiteboard();
     }
-    if (window.innerWidth <= 768) {
+    if (isMobileViewport()) {
       setMobilePane("terminal");
     } else if (store.term) {
       store.term.focus();
@@ -372,7 +372,7 @@ export async function validateAndPasteWhiteboard() {
       wbState.activeVersion = res.version.version;
       closeWhiteboard();
     }
-    if (window.innerWidth <= 768) {
+    if (isMobileViewport()) {
       setMobilePane("terminal");
     } else if (store.term) {
       store.term.focus();
@@ -523,9 +523,15 @@ export async function openWhiteboard() {
   const targetSess = sess.id;
   const seq = ++wbState.seq;
 
-  // On desktop, ensure #pane-editor is visible so Whiteboard docks side-by-side with #pane-terminal
+  // Reparent #wb-overlay to document.body on mobile (since #pane-editor has display:none when Terminal is active)
+  // and back into #pane-editor on desktop so it docks side-by-side with #pane-terminal.
+  const mobile = isMobileViewport();
   const paneEditor = document.getElementById("pane-editor");
-  if (window.innerWidth > 768 && paneEditor) {
+  const targetParent = mobile ? document.body : paneEditor;
+  if (targetParent && overlay.parentElement !== targetParent) {
+    targetParent.appendChild(overlay);
+  }
+  if (!mobile && paneEditor) {
     wbState.editorWasHidden = paneEditor.classList.contains("hidden");
     if (wbState.editorWasHidden) {
       paneEditor.classList.remove("hidden");
@@ -587,14 +593,19 @@ export async function openWhiteboard() {
 export function closeWhiteboard() {
   wbState.seq++;
   const overlay = getOverlayRoot();
-  if (overlay) overlay.style.display = "none";
+  const paneEditor = document.getElementById("pane-editor");
+  if (overlay) {
+    overlay.style.display = "none";
+    if (paneEditor && overlay.parentElement !== paneEditor) {
+      paneEditor.appendChild(overlay);
+    }
+  }
   if (wbState.canvasCtrl) {
     wbState.canvasCtrl.destroy();
     wbState.canvasCtrl = null;
   }
-  if (wbState.editorWasHidden) {
-    const paneEditor = document.getElementById("pane-editor");
-    if (paneEditor) paneEditor.classList.add("hidden");
+  if (wbState.editorWasHidden && paneEditor) {
+    paneEditor.classList.add("hidden");
   }
   closePopovers();
   wbState.open = false;

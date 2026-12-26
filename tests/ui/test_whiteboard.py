@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, Page, expect
 
 
 def _api_req(base_url: str, path: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
@@ -109,3 +110,43 @@ def test_whiteboard_versioning_repaste_branch_and_profile_toggle(
     assert st_patch == 204
     page.reload()
     expect(page.locator("#btn-whiteboard")).to_be_hidden()
+
+
+def test_whiteboard_mobile_opens_from_terminal_and_returns_on_paste(
+    ensure_demo_workspace: str, live_daemon: str, browser: Browser
+) -> None:
+    """Verify on 390x844 phone that tapping 🎨 on Terminal opens Whiteboard immediately and ✓ Paste returns to Terminal."""
+    status, _ = _api_req(
+        live_daemon,
+        "/api/v1/sessions",
+        method="POST",
+        payload={
+            "workspace_id": ensure_demo_workspace,
+            "name": "wb-mob-sess",
+            "command": "cat",
+            "supports_image_paste": True,
+        },
+    )
+    assert status == 201
+
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True)
+    try:
+        mob_page = context.new_page()
+        mob_page.goto(live_daemon, wait_until="domcontentloaded")
+        expect(mob_page.locator("#pane-terminal")).to_have_class(re.compile(r"mobile-active"))
+        expect(mob_page.locator("#mob-term-float-board")).to_be_visible()
+
+        # Tap floating 🎨 on Terminal -> Whiteboard must open immediately without switching to Editor
+        mob_page.locator("#mob-term-float-board").click()
+        expect(mob_page.locator("#wb-overlay")).to_be_visible()
+        canvas_box = mob_page.locator("#wb-canvas-host canvas").bounding_box()
+        assert canvas_box is not None
+        assert canvas_box["width"] > 200 and canvas_box["height"] > 200
+
+        _draw_stroke(mob_page, 60, 40)
+        mob_page.locator("#wb-btn-validate").click()
+        expect(mob_page.locator("#wb-overlay")).to_be_hidden()
+        expect(mob_page.locator("#pane-terminal")).to_be_visible()
+        expect(mob_page.locator("#pane-terminal")).to_have_class(re.compile(r"mobile-active"))
+    finally:
+        context.close()
