@@ -116,9 +116,15 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     pg.fill("#mob-composer-input", "echo MOB_COMPOSER_OK")
     pg.locator("#btn-mob-send").click()
 
-    # Toggle back to Raw keybar and tap Esc
+    # Toggle back to Raw keybar and tap Esc + sticky Alt
     pg.locator("#btn-mob-raw-mode").click()
     expect(pg.locator("#touch-bar")).to_be_visible()
+    alt_btn = pg.locator("#btn-mob-alt")
+    expect(alt_btn).to_be_visible()
+    alt_btn.dispatch_event("pointerdown")
+    expect(alt_btn).to_have_class("ctrl-armed")
+    alt_btn.dispatch_event("pointerdown")
+    expect(alt_btn).not_to_have_class("ctrl-armed")
     pg.locator('#touch-bar button', has_text="Esc").click()
 
     # Open 60fps Scrollback Reader and verify output arrived

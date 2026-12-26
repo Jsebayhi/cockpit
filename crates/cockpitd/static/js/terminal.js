@@ -113,15 +113,31 @@ export function setMobileCtrlArmed(armed) {
   if (btn) btn.classList.toggle("ctrl-armed", armed);
 }
 
+export function setMobileAltArmed(armed) {
+  store.mobileAltArmed = armed;
+  const btn = document.getElementById("btn-mob-alt");
+  if (btn) btn.classList.toggle("ctrl-armed", armed);
+}
+
 store.term.onData((data) => {
   if (!store.ws || store.ws.readyState !== WebSocket.OPEN) return;
-  if (store.mobileCtrlArmed && data.length === 1) {
-    const code = data.toUpperCase().charCodeAt(0);
-    setMobileCtrlArmed(false);
-    if (code >= 64 && code <= 95) {
-      store.ws.send(String.fromCharCode(code - 64));
-      return;
+  if ((store.mobileCtrlArmed || store.mobileAltArmed) && data.length === 1) {
+    const useCtrl = store.mobileCtrlArmed;
+    const useAlt = store.mobileAltArmed;
+    if (useCtrl) setMobileCtrlArmed(false);
+    if (useAlt) setMobileAltArmed(false);
+    let out = data;
+    if (useCtrl) {
+      const code = data.toUpperCase().charCodeAt(0);
+      if (code >= 64 && code <= 95) {
+        out = String.fromCharCode(code - 64);
+      }
     }
+    if (useAlt) {
+      out = `\x1b${out}`;
+    }
+    store.ws.send(out);
+    return;
   }
   store.ws.send(data);
 });
@@ -364,12 +380,25 @@ document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
     store.term.focus();
     return;
   }
+  const altBtn = ev.target.closest("button[data-alt]");
+  if (altBtn) {
+    ev.preventDefault();
+    setMobileAltArmed(!store.mobileAltArmed);
+    store.term.focus();
+    return;
+  }
   const btn = ev.target.closest("button[data-seq]");
   if (!btn) return;
   ev.preventDefault();
-  const seq = btn.dataset.seq
+  let seq = btn.dataset.seq
     .replace(/\\x1b/g, "\x1b").replace(/\\x03/g, "\x03")
     .replace(/\\x04/g, "\x04").replace(/\\t/g, "\t").replace(/\\r/g, "\r");
+  if (store.mobileAltArmed) {
+    setMobileAltArmed(false);
+    if (seq === "\x1b[A") seq = "\x1b[1;3A";
+    else if (seq === "\x1b[B") seq = "\x1b[1;3B";
+    else if (!seq.startsWith("\x1b")) seq = `\x1b${seq}`;
+  }
   if (store.ws && store.ws.readyState === WebSocket.OPEN) store.ws.send(seq);
   store.term.focus();
 });

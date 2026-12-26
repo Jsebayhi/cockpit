@@ -71,6 +71,7 @@ export const store = {
   reconnectDelay: 500,
   currentMobilePane: "terminal",
   mobileCtrlArmed: false,
+  mobileAltArmed: false,
   inTmuxHistoryScroll: false,
   pendingFsCreate: null,
   fsCtxTarget: null,
