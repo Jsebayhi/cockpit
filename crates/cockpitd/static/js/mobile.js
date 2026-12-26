@@ -8,7 +8,7 @@ import { focusTabInCurrentContext } from "./media-viewer.js";
 import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
-import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, syncMobileKeyboardCursorOffset } from "./terminal.js";
+import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, setMobileDockExpanded, syncMobileKeyboardCursorOffset } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -29,6 +29,7 @@ if (window.visualViewport) {
       const kbOpen = (window.innerHeight - vv.height) > 120;
       const wasKbOpen = document.documentElement.classList.contains("kb-open");
       if (!wasKbOpen && kbOpen) {
+        setMobileDockExpanded(false);
         const wrap = document.getElementById("xterm-wrap");
         if (wrap && wrap.clientHeight > 0) {
           document.documentElement.style.setProperty("--xterm-kb-lock-h", `${wrap.clientHeight}px`);
@@ -397,6 +398,7 @@ export async function refreshMobileScrollbackReader() {
 }
 
 export async function openMobileScrollbackReader() {
+  setMobileDockExpanded(false);
   const ov = document.getElementById("mob-reader-overlay");
   if (!ov) return;
   ov.classList.add("open");

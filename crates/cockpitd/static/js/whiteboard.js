@@ -5,6 +5,7 @@ import { setMobilePane } from "./app.js";
 import { openMobileSheet, closeMobileSheet } from "./mobile.js";
 import { escapeHtml } from "./modals.js";
 import { createSketchCanvas } from "./sketchpad.js";
+import { setMobileDockExpanded } from "./terminal.js";
 
 const wbState = {
   open: false,
@@ -88,9 +89,9 @@ function flashStatus(msg) {
     const toast = document.getElementById("mob-zoom-toast");
     if (toast) {
       toast.textContent = msg;
-      toast.classList.add("show");
+      toast.classList.add("visible");
       clearTimeout(toast._wbTimer);
-      toast._wbTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+      toast._wbTimer = setTimeout(() => toast.classList.remove("visible"), 1800);
     }
   }
 }
@@ -99,11 +100,21 @@ export function updateWhiteboardButton() {
   const sess = getActiveSession();
   const enabled = Boolean(sess && sess.supports_image_paste);
   const desktopBtn = document.getElementById("btn-whiteboard");
-  const floatBtn = document.getElementById("mob-term-float-board");
+  const drawBtn = document.getElementById("btn-mob-draw");
+  const slashPrimary = document.getElementById("btn-mob-slash-primary");
+  const photoBtn = document.getElementById("btn-mob-photo");
+  const extraSlash = document.getElementById("btn-mob-extra-slash");
+  const extraPipe = document.getElementById("btn-mob-extra-pipe");
+  const extraTilde = document.getElementById("btn-mob-extra-tilde");
   const badge = document.getElementById("wb-btn-badge");
 
   if (desktopBtn) desktopBtn.style.display = enabled ? "inline-flex" : "none";
-  if (floatBtn) floatBtn.classList.toggle("visible", enabled);
+  if (drawBtn) drawBtn.style.display = enabled ? "" : "none";
+  if (slashPrimary) slashPrimary.style.display = enabled ? "none" : "";
+  if (photoBtn) photoBtn.style.display = enabled ? "" : "none";
+  if (extraSlash) extraSlash.style.display = enabled ? "" : "none";
+  if (extraPipe) extraPipe.style.display = enabled ? "none" : "";
+  if (extraTilde) extraTilde.style.display = enabled ? "none" : "";
 
   if (enabled && sess && badge) {
     const v = wbState.metaCache.get(sess.id);
@@ -495,6 +506,7 @@ export function onActiveSessionChanged(sessionId) {
 }
 
 export async function openWhiteboard() {
+  setMobileDockExpanded(false);
   const sess = getActiveSession();
   if (!sess) return;
   if (!sess.supports_image_paste) {
@@ -629,4 +641,69 @@ export function whiteboardTogglePaper() {
     wbState.canvasCtrl.togglePaper();
     syncWhiteboardToolbarUi();
   }
+}
+
+function downscalePhotoToDataUrl(file, maxEdge = 1600) {
+  return new Promise((resolve, reject) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 1;
+        const h = img.naturalHeight || 1;
+        const scale = Math.min(1, maxEdge / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const c = document.createElement("canvas");
+        c.width = cw;
+        c.height = ch;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0, cw, ch);
+        resolve(c.toDataURL("image/jpeg", 0.88));
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error("Invalid image file"));
+    };
+    img.src = objUrl;
+  });
+}
+
+export function triggerWhiteboardPhotoPick() {
+  setMobileDockExpanded(false);
+  const sess = getActiveSession();
+  if (!sess || !sess.supports_image_paste) {
+    alert("Image pasting is disabled for this session profile.");
+    return;
+  }
+  const inp = document.getElementById("wb-photo-input");
+  if (inp) inp.click();
+}
+
+const wbPhotoInputEl = document.getElementById("wb-photo-input");
+if (wbPhotoInputEl) {
+  wbPhotoInputEl.addEventListener("change", async () => {
+    const file = wbPhotoInputEl.files && wbPhotoInputEl.files[0];
+    wbPhotoInputEl.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await downscalePhotoToDataUrl(file);
+      await openWhiteboard();
+      if (!wbState.open || !wbState.canvasCtrl) return;
+      wbState.inspectingVersion = null;
+      wbState.canvasCtrl.setReadOnly(false);
+      await wbState.canvasCtrl.setBackgroundImage(dataUrl);
+      wbState.canvasCtrl.setTool("pen");
+      wbState.canvasCtrl.setColor("#f85149");
+      syncWhiteboardToolbarUi();
+      updateHeaderState();
+    } catch (e) {
+      alert(`Failed to load photo: ${e.message}`);
+    }
+  });
 }

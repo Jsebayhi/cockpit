@@ -306,9 +306,11 @@
             <button type="button" class="xs-btn wb-tool-btn active" data-wb-tool="pen">✏️</button>
             <button type="button" class="xs-btn" data-action="wb-toggle-popover" data-arg="shapes">▭ Shapes</button>
             <button type="button" class="xs-btn" data-action="wb-toggle-popover" data-arg="style">🎨</button>
+            <button type="button" class="xs-btn" data-action="wb-pick-photo" title="Photo / Gallery">📷</button>
             <button type="button" class="xs-btn" data-action="wb-undo">↩</button>
             <button type="button" class="xs-btn" data-action="wb-redo">↪</button>
           </div>
+          <input type="file" id="wb-photo-input" accept="image/*" style="display:none" />
         </div>
       </section>
 
@@ -336,8 +338,6 @@
         <div id="xterm-wrap">
           <div id="xterm-container"></div>
           <div id="mob-zoom-toast" class="mob-zoom-toast"></div>
-          <button type="button" id="mob-term-float-board" class="mob-term-float-board" data-action="open-whiteboard" title="Whiteboard">🎨</button>
-          <button type="button" id="mob-term-float-read" class="mob-term-float-read" data-action="open-mobile-scrollback-reader" title="60fps Scrollback Reader">📖</button>
           <button type="button" id="mob-term-float-more" class="mob-term-float-more" data-action="open-mobile-overflow-sheet" title="Terminal actions">⋯</button>
           <button type="button" id="btn-term-live" class="term-live-pill" data-action="jump-terminal-to-live">↓ Live</button>
           <div id="term-empty" class="term-empty">
@@ -349,15 +349,26 @@
           </div>
         </div>
         <div id="mob-kb-dock" class="mob-kb-dock">
+          <div id="touch-bar-extra" class="touch-bar-extra">
+            <button type="button" id="btn-mob-photo" class="mob-extra-photo" data-action="wb-pick-photo" title="Photo / Gallery to Whiteboard">📷 Photo</button>
+            <button type="button" id="btn-mob-extra-pipe" class="mob-extra-shell" data-seq="|" style="display:none">|</button>
+            <button type="button" id="btn-mob-extra-tilde" class="mob-extra-shell" data-seq="~" style="display:none">~</button>
+            <button type="button" id="btn-mob-scrollback" data-action="open-mobile-scrollback-reader" title="60fps Scrollback Reader">📖</button>
+            <button type="button" id="btn-mob-extra-slash" class="mob-extra-agent" data-seq="/">/</button>
+            <button type="button" id="btn-mob-alt" data-alt="1">Alt</button>
+            <button type="button" data-seq="\x1b[D">←</button>
+            <button type="button" data-seq="\x1b[C">→</button>
+          </div>
           <div class="touch-bar" id="touch-bar">
             <button type="button" data-seq="\x1b">Esc</button>
             <button type="button" data-seq="\t">Tab</button>
             <button type="button" data-seq="\x03">^C</button>
             <button type="button" data-seq="\x1b[A">↑</button>
             <button type="button" data-seq="\x1b[B">↓</button>
-            <button type="button" data-seq="/">/</button>
             <button type="button" id="btn-mob-ctrl" data-ctrl="1">Ctrl</button>
-            <button type="button" id="btn-mob-alt" data-alt="1">Alt</button>
+            <button type="button" id="btn-mob-draw" data-action="open-whiteboard" title="Session Whiteboard" style="display:none">🎨</button>
+            <button type="button" id="btn-mob-slash-primary" data-seq="/">/</button>
+            <button type="button" id="btn-mob-expand" data-expand="1" aria-expanded="false" title="More keys &amp; photo">＋</button>
           </div>
         </div>
       </section>

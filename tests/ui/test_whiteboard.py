@@ -56,7 +56,6 @@ def test_whiteboard_versioning_repaste_branch_and_profile_toggle(
 
     page.reload()
     expect(page.locator("#btn-whiteboard")).to_be_visible()
-    expect(page.locator("#mob-term-float-board")).to_be_hidden()
 
     # 1. Open Whiteboard, verify it docks inside #pane-editor (not covering #pane-terminal), draw, Validate & Paste -> v1
     page.locator("#btn-whiteboard").click()
@@ -134,10 +133,10 @@ def test_whiteboard_mobile_opens_from_terminal_and_returns_on_paste(
         mob_page = context.new_page()
         mob_page.goto(live_daemon, wait_until="domcontentloaded")
         expect(mob_page.locator("#pane-terminal")).to_have_class(re.compile(r"mobile-active"))
-        expect(mob_page.locator("#mob-term-float-board")).to_be_visible()
+        expect(mob_page.locator("#btn-mob-draw")).to_be_visible()
 
-        # Tap floating 🎨 on Terminal -> Whiteboard must open immediately without switching to Editor
-        mob_page.locator("#mob-term-float-board").click()
+        # Tap 🎨 Draw in Tier 1 -> Whiteboard must open immediately without switching to Editor
+        mob_page.locator("#btn-mob-draw").click()
         expect(mob_page.locator("#wb-overlay")).to_be_visible()
         canvas_box = mob_page.locator("#wb-canvas-host canvas").bounding_box()
         assert canvas_box is not None
@@ -147,6 +146,24 @@ def test_whiteboard_mobile_opens_from_terminal_and_returns_on_paste(
         mob_page.locator("#wb-btn-validate").click()
         expect(mob_page.locator("#wb-overlay")).to_be_hidden()
         expect(mob_page.locator("#pane-terminal")).to_be_visible()
+        expect(mob_page.locator("#pane-terminal")).to_have_class(re.compile(r"mobile-active"))
+
+        # Expand Tier 2 -> upload a 1x1 PNG photo via #wb-photo-input -> Whiteboard opens with photo & validates v2
+        import base64
+
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )
+        mob_page.locator("#btn-mob-expand").dispatch_event("pointerdown")
+        expect(mob_page.locator("#touch-bar-extra")).to_be_visible()
+        expect(mob_page.locator("#btn-mob-photo")).to_be_visible()
+        mob_page.locator("#wb-photo-input").set_input_files(
+            {"name": "snap.png", "mimeType": "image/png", "buffer": tiny_png}
+        )
+        expect(mob_page.locator("#wb-overlay")).to_be_visible()
+        mob_page.wait_for_timeout(300)
+        mob_page.locator("#wb-btn-validate").click()
+        expect(mob_page.locator("#wb-overlay")).to_be_hidden()
         expect(mob_page.locator("#pane-terminal")).to_have_class(re.compile(r"mobile-active"))
     finally:
         context.close()

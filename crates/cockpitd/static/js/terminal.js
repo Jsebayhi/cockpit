@@ -117,6 +117,26 @@ export function setMobileAltArmed(armed) {
   store.mobileAltArmed = armed;
   const btn = document.getElementById("btn-mob-alt");
   if (btn) btn.classList.toggle("ctrl-armed", armed);
+  const dock = document.getElementById("mob-kb-dock");
+  const exp = document.getElementById("btn-mob-expand");
+  if (exp) exp.classList.toggle("has-armed", Boolean(armed && dock && !dock.classList.contains("expanded")));
+}
+
+export function setMobileDockExpanded(expanded) {
+  const dock = document.getElementById("mob-kb-dock");
+  const exp = document.getElementById("btn-mob-expand");
+  if (!dock || !exp) return;
+  const next = Boolean(expanded);
+  dock.classList.toggle("expanded", next);
+  exp.textContent = next ? "▾" : "＋";
+  exp.setAttribute("aria-expanded", next ? "true" : "false");
+  exp.classList.toggle("has-armed", Boolean(store.mobileAltArmed && !next));
+  requestAnimationFrame(() => {
+    syncMobileKeyboardCursorOffset();
+    if (next && document.documentElement.classList.contains("kb-open")) {
+      store.term.scrollToBottom();
+    }
+  });
 }
 
 store.term.onData((data) => {
@@ -372,7 +392,15 @@ new ResizeObserver(() => {
   termResizeDebounce = setTimeout(() => fitAndResize(), 120);
 }).observe(document.getElementById("xterm-container"));
 
-document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
+function handleTouchBarPointerDown(ev) {
+  const expandBtn = ev.target.closest("button[data-expand]");
+  if (expandBtn) {
+    ev.preventDefault();
+    const dock = document.getElementById("mob-kb-dock");
+    setMobileDockExpanded(!(dock && dock.classList.contains("expanded")));
+    store.term.focus();
+    return;
+  }
   const ctrlBtn = ev.target.closest("button[data-ctrl]");
   if (ctrlBtn) {
     ev.preventDefault();
@@ -397,11 +425,17 @@ document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
     setMobileAltArmed(false);
     if (seq === "\x1b[A") seq = "\x1b[1;3A";
     else if (seq === "\x1b[B") seq = "\x1b[1;3B";
+    else if (seq === "\x1b[C") seq = "\x1b[1;3C";
+    else if (seq === "\x1b[D") seq = "\x1b[1;3D";
     else if (!seq.startsWith("\x1b")) seq = `\x1b${seq}`;
   }
   if (store.ws && store.ws.readyState === WebSocket.OPEN) store.ws.send(seq);
   store.term.focus();
-});
+}
+
+document.getElementById("touch-bar").addEventListener("pointerdown", handleTouchBarPointerDown);
+const touchBarExtraEl = document.getElementById("touch-bar-extra");
+if (touchBarExtraEl) touchBarExtraEl.addEventListener("pointerdown", handleTouchBarPointerDown);
 
 
 // --- Universal Send File Path to Terminal ---

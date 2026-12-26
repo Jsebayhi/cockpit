@@ -748,12 +748,28 @@ export function mountArchitectSketchpad(container, opts) {
       if (opts.onChange) opts.onChange(state);
     },
     clear: () => {
-      if (!state.elements.length) return;
+      if (!state.elements.length && !state.bgLoaded) return;
       state.elements = [];
+      state.bgImg = null;
+      state.bgLoaded = false;
       state.selectedIdx = -1;
       pushHistory();
       redraw();
     },
+    setBackgroundImage: (srcUrl) => new Promise((resolve, reject) => {
+      const bg = new Image();
+      bg.onload = () => {
+        state.bgImg = bg;
+        state.bgLoaded = true;
+        state.dirty = true;
+        updateSaveLabel();
+        redraw();
+        if (opts.onChange) opts.onChange(state);
+        resolve();
+      };
+      bg.onerror = () => reject(new Error("Failed to load photo"));
+      bg.src = srcUrl;
+    }),
     loadDoc: (nextDoc, { markDirty = false } = {}) => {
       const nVb = nextDoc && nextDoc.viewBox && nextDoc.viewBox.w > 10 && nextDoc.viewBox.h > 10
         ? { w: Number(nextDoc.viewBox.w), h: Number(nextDoc.viewBox.h) }

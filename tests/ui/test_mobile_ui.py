@@ -21,13 +21,15 @@ def test_mobile_responsive_layout(ensure_demo_workspace: str, make_context, live
     expect(pg.locator(".term-hdr")).not_to_be_visible()
     # Terminal pane is edge-to-edge with zero top bar; raw tmux keybar is default
     expect(pg.locator("#mobile-top-bar")).not_to_be_visible()
-    expect(pg.locator("#mob-term-float-read")).to_be_visible()
     expect(pg.locator("#mob-term-float-more")).to_be_visible()
     expect(pg.locator(".mobile-nav")).to_be_visible()
     expect(pg.locator("#touch-bar")).to_be_visible()
+    expect(pg.locator("#touch-bar-extra")).not_to_be_visible()
 
-    # 1-Tap 60fps Scrollback Reader overlay opens and closes cleanly
-    pg.locator("#mob-term-float-read").click()
+    # Expand Tier 2 drawer -> 60fps Scrollback Reader overlay opens and closes cleanly
+    pg.locator("#btn-mob-expand").dispatch_event("pointerdown")
+    expect(pg.locator("#touch-bar-extra")).to_be_visible()
+    pg.locator("#btn-mob-scrollback").click()
     expect(pg.locator("#mob-reader-overlay")).to_be_visible()
     pg.locator("#mob-reader-overlay button", has_text="Live").click()
     expect(pg.locator("#mob-reader-overlay")).not_to_be_visible()
@@ -104,11 +106,13 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     expect(pg.locator("#mob-status-dot")).to_have_class(re.compile(r"\bok\b"), timeout=5000)
     pg.wait_for_timeout(400)
 
-    # Type a command directly into terminal and test Esc + sticky Alt
+    # Type a command directly into terminal and test Esc + Tier 2 sticky Alt
     pg.locator("#xterm-container").click()
     pg.keyboard.type("echo MOB_TERMINAL_OK")
     pg.keyboard.press("Enter")
     expect(pg.locator("#touch-bar")).to_be_visible()
+    pg.locator("#btn-mob-expand").dispatch_event("pointerdown")
+    expect(pg.locator("#touch-bar-extra")).to_be_visible()
     alt_btn = pg.locator("#btn-mob-alt")
     expect(alt_btn).to_be_visible()
     alt_btn.dispatch_event("pointerdown")
@@ -117,8 +121,8 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     expect(alt_btn).not_to_have_class("ctrl-armed")
     pg.locator('#touch-bar button', has_text="Esc").click()
 
-    # Open 60fps Scrollback Reader and verify output arrived
-    pg.locator("#mob-term-float-read").click()
+    # Open 60fps Scrollback Reader from Tier 2 and verify output arrived
+    pg.locator("#btn-mob-scrollback").click()
     expect(pg.locator("#mob-reader-overlay")).to_be_visible()
     expect(pg.locator("#mob-reader-pre")).to_contain_text("MOB_TERMINAL_OK", timeout=5000)
     pg.locator("#mob-reader-overlay button", has_text="Live").click()

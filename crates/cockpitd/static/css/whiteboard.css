@@ -234,10 +234,6 @@
   margin-left: 4px;
 }
 
-.mob-term-float-board {
-  display: none !important;
-}
-
 @media (max-width: 768px) {
   .wb-overlay {
     position: fixed;
@@ -284,23 +280,5 @@
   }
   .wb-popover.open {
     display: flex;
-  }
-  .mob-term-float-board.visible {
-    display: inline-flex !important;
-    position: absolute;
-    top: 8px;
-    right: 78px;
-    z-index: 15;
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: #161b22cc;
-    color: var(--text);
-    align-items: center;
-    justify-content: center;
-    font-size: 14px;
-    cursor: pointer;
-    backdrop-filter: blur(4px);
   }
 }

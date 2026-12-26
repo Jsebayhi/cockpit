@@ -20,7 +20,7 @@
       backdrop-filter: blur(6px);
     }
     .term-live-pill.visible { display: inline-flex; }
-    .mob-term-float-more, .mob-term-float-read { display: none; }
+    .mob-term-float-more { display: none; }
     .mob-adv-toggle { display: none; }
     .sess-adv-fields { display: contents; }
     .mob-zoom-toast {
@@ -126,15 +126,13 @@
       }
       body.mob-pane-terminal .mobile-top-bar { display: none !important; }
       body.mob-pane-terminal #pane-terminal { padding-top: env(safe-area-inset-top); }
-      .mob-term-float-more, .mob-term-float-read {
+      .mob-term-float-more {
         display: inline-flex; align-items: center; justify-content: center;
-        position: absolute; top: 6px; z-index: 6;
+        position: absolute; top: 6px; right: 6px; z-index: 6;
         width: 30px; height: 30px; border-radius: 99px;
         background: #161b22aa; border: 1px solid #30363d99; color: var(--muted);
-        font-size: 14px; backdrop-filter: blur(4px);
+        font-size: 15px; backdrop-filter: blur(4px); opacity: 0.78;
       }
-      .mob-term-float-more { right: 6px; font-size: 15px; }
-      .mob-term-float-read { right: 42px; }
       .mob-adv-toggle {
         display: inline-flex; align-items: center; justify-content: space-between;
         width: 100%; padding: 8px 10px; border-radius: 8px;
@@ -192,21 +190,35 @@
         will-change: transform;
       }
 
-      /* Mobile 8-Key Raw Accessory Bar */
+      /* Mobile 8-Key Raw Accessory Bar + Expandable Tier 2 Drawer */
       .mob-kb-dock {
         display: flex; flex-direction: column; flex-shrink: 0;
         background: var(--surface); border-top: 1px solid var(--border);
       }
+      .touch-bar-extra {
+        display: none; gap: 4px; padding: 5px 6px 2px 6px;
+        border-bottom: 1px solid var(--border);
+      }
+      .mob-kb-dock.expanded .touch-bar-extra { display: flex; }
+      .touch-bar-extra button {
+        flex: 1; min-height: 38px; padding: 6px 4px; font-size: 12px; font-weight: 600;
+        border-radius: 7px; text-align: center;
+      }
+      .touch-bar-extra .mob-extra-photo { flex: 1.5; }
       .touch-bar {
         display: grid; padding: 5px 6px; gap: 4px;
         grid-template-columns: repeat(8, 1fr); overflow: hidden;
       }
       .touch-bar button {
-        padding: 7px 2px; font-size: 11.5px; font-weight: 600; min-height: 32px;
+        padding: 7px 2px; font-size: 11.5px; font-weight: 600; min-height: 38px;
         text-align: center; border-radius: 7px;
       }
-      .touch-bar button.ctrl-armed {
+      .touch-bar button.ctrl-armed,
+      .touch-bar-extra button.ctrl-armed {
         background: var(--accent-bg); border-color: var(--accent); color: #fff;
+      }
+      .touch-bar button.has-armed {
+        border-color: var(--accent); color: var(--accent);
       }
 
       /* Sleek 4-Tab Borderless Bottom Dock */
