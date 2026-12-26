@@ -630,6 +630,26 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         .with_loopback_port(port),
     );
 
+    {
+        let _ = cockpitd::paths::ensure_whiteboard_cache_dir();
+        if let Ok(guard) = app_state.state.lock() {
+            let active_ws: std::collections::HashSet<_> =
+                guard.workspaces().iter().map(|w| w.id()).collect();
+            let mut active_sess: std::collections::HashSet<_> =
+                guard.sessions().iter().map(|s| s.id).collect();
+            for rec in guard.recoverable_sessions() {
+                active_sess.insert(rec.id);
+            }
+            if let Ok(_wb_guard) = app_state.whiteboard_lock.lock() {
+                cockpitd::whiteboard::sweep_orphans(
+                    &app_state.whiteboard_cache_dir,
+                    &active_ws,
+                    &active_sess,
+                );
+            }
+        }
+    }
+
     let loopback_router =
         build_router(Arc::clone(&app_state)).layer(axum::Extension(IngressChannel::Loopback));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

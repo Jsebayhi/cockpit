@@ -14,6 +14,17 @@ const fn default_true() -> bool {
     true
 }
 
+/// Strategy for pasting a cached Whiteboard PNG into a terminal session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImagePasteMode {
+    #[default]
+    Auto,
+    BracketedPath,
+    AtPath,
+    Disabled,
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -30,6 +41,10 @@ pub struct SessionProfile {
     pub env: HashMap<String, String>,
     #[serde(default = "default_true")]
     pub mouse_mode: bool,
+    #[serde(default)]
+    pub supports_image_paste: bool,
+    #[serde(default)]
+    pub image_paste_mode: ImagePasteMode,
 }
 
 /// Head-Chef supervision state for an Execution Session.
@@ -58,6 +73,10 @@ pub struct SessionMetadata {
     #[serde(default = "default_true")]
     pub mouse_mode: bool,
     #[serde(default)]
+    pub supports_image_paste: bool,
+    #[serde(default)]
+    pub image_paste_mode: ImagePasteMode,
+    #[serde(default)]
     pub argv: Vec<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
@@ -82,6 +101,10 @@ pub struct RecoverableSession {
     #[serde(default = "default_true")]
     pub mouse_mode: bool,
     #[serde(default)]
+    pub supports_image_paste: bool,
+    #[serde(default)]
+    pub image_paste_mode: ImagePasteMode,
+    #[serde(default)]
     pub working_dir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
@@ -100,6 +123,8 @@ impl From<&SessionMetadata> for RecoverableSession {
             command: meta.command.clone(),
             argv: meta.argv.clone(),
             mouse_mode: meta.mouse_mode,
+            supports_image_paste: meta.supports_image_paste,
+            image_paste_mode: meta.image_paste_mode,
             working_dir: meta.working_dir.clone(),
             env: meta.env.clone(),
             resume_id: meta.resume_id.clone(),

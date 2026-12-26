@@ -446,7 +446,7 @@ fn check_protected_dirs(
     Ok(())
 }
 
-/// Blocks reads of Cockpit's own config/state directories (`$XDG_CONFIG_HOME/cockpit`, `$XDG_STATE_HOME/cockpit`).
+/// Blocks reads of Cockpit's own config/state/cache directories (`$XDG_CONFIG_HOME/cockpit`, `$XDG_STATE_HOME/cockpit`, `$XDG_CACHE_HOME/cockpit`).
 fn reject_protected_cockpit_read(target: &Path, display_path: &str) -> Result<(), FileApiError> {
     let mut roots = Vec::new();
     if let Some(cfg) = resolve_xdg_base("XDG_CONFIG_HOME", &[".config"]) {
@@ -455,6 +455,10 @@ fn reject_protected_cockpit_read(target: &Path, display_path: &str) -> Result<()
     }
     if let Some(state) = resolve_xdg_base("XDG_STATE_HOME", &[".local", "state"]) {
         let base = fs::canonicalize(&state).unwrap_or(state);
+        roots.push(base.join("cockpit"));
+    }
+    if let Some(cache) = resolve_xdg_base("XDG_CACHE_HOME", &[".cache"]) {
+        let base = fs::canonicalize(&cache).unwrap_or(cache);
         roots.push(base.join("cockpit"));
     }
     check_protected_dirs(target, display_path, "read", &roots)
@@ -476,6 +480,10 @@ fn reject_protected_config_write(target: &Path, display_path: &str) -> Result<()
     if let Some(data) = resolve_xdg_base("XDG_DATA_HOME", &[".local", "share"]) {
         let base = fs::canonicalize(&data).unwrap_or(data);
         roots.push(base.join("applications"));
+    }
+    if let Some(cache) = resolve_xdg_base("XDG_CACHE_HOME", &[".cache"]) {
+        let base = fs::canonicalize(&cache).unwrap_or(cache);
+        roots.push(base.join("cockpit"));
     }
     check_protected_dirs(target, display_path, "write", &roots)
 }

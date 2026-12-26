@@ -494,6 +494,7 @@ mod tests {
             needs_input_title_cues: vec!["ASK_HUMAN".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: vec!["ALL_DONE".to_owned()],
+            image_paste_mode: None,
         };
         let mut c_entry = TrackedSession::default();
         let mut c_info = LiveSessionInfo {

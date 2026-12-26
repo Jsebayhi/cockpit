@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use cockpit_core::RecoverableSession;
+use cockpit_core::{ImagePasteMode, RecoverableSession};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -31,6 +31,8 @@ pub struct AgentAdapter {
     pub working_title_cues: Vec<String>,
     #[serde(default)]
     pub ready_title_cues: Vec<String>,
+    #[serde(default)]
+    pub image_paste_mode: Option<ImagePasteMode>,
 }
 
 impl AgentAdapter {
@@ -68,11 +70,17 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
             needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
+            image_paste_mode: Some(ImagePasteMode::BracketedPath),
         },
         AgentAdapter {
             name: "gemini".to_owned(),
             match_bin: vec!["gemini".to_owned()],
-            start_extra_argv: vec!["--session-id".to_owned(), "{session_id}".to_owned()],
+            start_extra_argv: vec![
+                "--session-id".to_owned(),
+                "{session_id}".to_owned(),
+                "--include-directories".to_owned(),
+                "{whiteboard_cache_dir}".to_owned(),
+            ],
             resume_argv: vec![
                 "gemini".to_owned(),
                 "--resume".to_owned(),
@@ -83,6 +91,7 @@ pub fn builtin_adapters() -> Vec<AgentAdapter> {
             needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
             working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
             ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
+            image_paste_mode: Some(ImagePasteMode::AtPath),
         },
     ]
 }
@@ -202,6 +211,20 @@ pub fn prepare_launch_argv(
     raw_argv: &[String],
     adapter: Option<&AgentAdapter>,
 ) -> (Vec<String>, Option<String>) {
+    prepare_launch_argv_with_cache(
+        raw_argv,
+        adapter,
+        crate::paths::whiteboard_cache_dir().as_deref(),
+    )
+}
+
+/// Expands `adapter.start_extra_argv` with optional `{whiteboard_cache_dir}` substitution.
+#[must_use]
+pub fn prepare_launch_argv_with_cache(
+    raw_argv: &[String],
+    adapter: Option<&AgentAdapter>,
+    whiteboard_cache_dir: Option<&Path>,
+) -> (Vec<String>, Option<String>) {
     let mut out = raw_argv.to_vec();
     let Some(ad) = adapter else {
         return (out, None);
@@ -212,24 +235,51 @@ pub fn prepare_launch_argv(
     let already_has_id_flag = out
         .iter()
         .any(|a| a == "--session-id" || a == "--resume" || a == "-r");
-    if already_has_id_flag {
-        return (out, None);
-    }
-    let uses_placeholder = ad
-        .start_extra_argv
-        .iter()
-        .any(|a| a.contains("{session_id}"));
+    let uses_placeholder = !already_has_id_flag
+        && ad
+            .start_extra_argv
+            .iter()
+            .any(|a| a.contains("{session_id}"));
     let generated_id = if uses_placeholder {
         Some(Uuid::new_v4().to_string())
     } else {
         None
     };
-    for extra in &ad.start_extra_argv {
-        if let Some(ref sid) = generated_id {
-            out.push(extra.replace("{session_id}", sid));
+    let cache_dir_str = whiteboard_cache_dir.and_then(|p| p.to_str());
+    let mut idx = 0_usize;
+    while idx < ad.start_extra_argv.len() {
+        let Some(extra) = ad.start_extra_argv.get(idx) else {
+            break;
+        };
+        let next_opt = ad.start_extra_argv.get(idx.saturating_add(1));
+        if already_has_id_flag && next_opt.is_some_and(|n| n.contains("{session_id}")) {
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if extra == "--include-directories"
+            && next_opt.is_some_and(|n| n == "{whiteboard_cache_dir}")
+        {
+            if let Some(dir_str) = cache_dir_str.filter(|s| !s.is_empty()) {
+                if !out.iter().any(|a| a == dir_str) {
+                    out.push(extra.clone());
+                    out.push(dir_str.to_owned());
+                }
+            }
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if extra.contains("{session_id}") {
+            if let Some(ref sid) = generated_id {
+                out.push(extra.replace("{session_id}", sid));
+            }
+        } else if extra.contains("{whiteboard_cache_dir}") {
+            if let Some(dir_str) = cache_dir_str.filter(|s| !s.is_empty()) {
+                out.push(extra.replace("{whiteboard_cache_dir}", dir_str));
+            }
         } else {
             out.push(extra.clone());
         }
+        idx = idx.saturating_add(1);
     }
     (out, generated_id)
 }
@@ -592,6 +642,8 @@ mod tests {
             command: argv.join(" "),
             argv: argv.into_iter().map(str::to_owned).collect(),
             mouse_mode: true,
+            supports_image_paste: true,
+            image_paste_mode: ImagePasteMode::Auto,
             working_dir: None,
             env: std::collections::HashMap::new(),
             resume_id: resume_id.map(str::to_owned),
@@ -628,20 +680,29 @@ mod tests {
         assert!(matches_ready_title("◇  Ready (repo)", Some(gem_ad)));
         assert!(matches_needs_input_title("✋ Action Required", None));
         assert!(matches_ready_title("Ready (repo)", None));
-        let (launched, gen_id) = prepare_launch_argv(&gem_argv, Some(gem_ad));
+        let (launched_no_cache, gen_id) =
+            prepare_launch_argv_with_cache(&gem_argv, Some(gem_ad), None);
         let sid = gen_id.ok_or("generated uuid")?;
         assert_eq!(
-            launched,
+            launched_no_cache,
             vec!["gemini", "-p", "fix bug with spaces", "--session-id", &sid]
         );
+        let (launched_with_cache, gen_id_2) = prepare_launch_argv_with_cache(
+            &gem_argv,
+            Some(gem_ad),
+            Some(Path::new("/tmp/wb-cache")),
+        );
+        let sid_2 = gen_id_2.ok_or("generated uuid 2")?;
         assert_eq!(
-            launched,
+            launched_with_cache,
             vec![
                 "gemini",
                 "-p",
                 "fix bug with spaces",
                 "--session-id",
-                sid.as_str()
+                sid_2.as_str(),
+                "--include-directories",
+                "/tmp/wb-cache",
             ]
         );
 
@@ -771,6 +832,8 @@ mod tests {
             env: std::collections::HashMap::new(),
             resume_id: Some("12345678-1234-1234-1234-1234567890ab".to_owned()),
             mouse_mode: true,
+            supports_image_paste: true,
+            image_paste_mode: ImagePasteMode::Auto,
         };
         let preview = preview_restore_command(&rec, Some(gem));
         assert_eq!(

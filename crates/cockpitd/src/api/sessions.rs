@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
 use cockpit_core::{
-    AttentionState, ClientId, DomainError, NavigationContext, NavigationContextId, SessionId,
-    ViewportGeometry, ViewportLease, WorkspaceId,
+    AttentionState, ClientId, DomainError, ImagePasteMode, NavigationContext, NavigationContextId,
+    SessionId, ViewportGeometry, ViewportLease, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -32,6 +32,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub mouse_mode: Option<bool>,
+    pub supports_image_paste: Option<bool>,
+    pub image_paste_mode: Option<ImagePasteMode>,
     pub navigation_context_id: Option<Uuid>,
     pub navigation_context_name: Option<String>,
     pub clone_from_context_id: Option<Uuid>,
@@ -115,8 +117,34 @@ pub async fn create_session(
 
     let adapters = crate::adapters::load_adapters();
     let adapter = crate::adapters::resolve_adapter(&command_parts, &adapters);
-    let (launch_parts, initial_resume_id) =
-        crate::adapters::prepare_launch_argv(&command_parts, adapter);
+    let supports_image_paste = req.supports_image_paste.unwrap_or_else(|| {
+        adapter
+            .and_then(|a| a.image_paste_mode)
+            .is_some_and(|m| m != ImagePasteMode::Disabled)
+    });
+    let image_paste_mode = req.image_paste_mode.unwrap_or(ImagePasteMode::Auto);
+    let session_board_dir =
+        crate::whiteboard::board_dir(&app.whiteboard_cache_dir, workspace_id, session_id);
+    if adapter.is_some_and(|a| {
+        a.start_extra_argv
+            .iter()
+            .any(|arg| arg.contains("{whiteboard_cache_dir}"))
+    }) {
+        let _ = std::fs::create_dir_all(&session_board_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &session_board_dir,
+                std::fs::Permissions::from_mode(0o700),
+            );
+        }
+    }
+    let (launch_parts, initial_resume_id) = crate::adapters::prepare_launch_argv_with_cache(
+        &command_parts,
+        adapter,
+        Some(&session_board_dir),
+    );
     let working_dir_str = workspace_dir.to_string_lossy().into_owned();
     let env_for_save = req.env.clone();
     let env_for_launch = req.env;
@@ -162,6 +190,7 @@ pub async fn create_session(
                 display_cmd,
             )?;
             staged.set_session_options(session_id, label_for_save, mouse_mode)?;
+            staged.set_session_image_paste(session_id, supports_image_paste, image_paste_mode)?;
             staged.set_session_launch_metadata(
                 session_id,
                 argv_for_save,
@@ -240,8 +269,27 @@ pub async fn delete_session(
             Ok::<_, std::convert::Infallible>(())
         })
         .await;
-    app.mutate_and_save_async(move |guard| guard.remove_session(session_id))
+    let removed_ws = app
+        .mutate_and_save_async(move |guard| -> Result<Option<WorkspaceId>, DomainError> {
+            let ws = guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.workspace_id);
+            guard.remove_session(session_id)?;
+            Ok(ws)
+        })
         .await?;
+    if let Some(ws_id) = removed_ws {
+        let cache_root = app.whiteboard_cache_dir.clone();
+        let app_lock = Arc::clone(&app);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(_guard) = app_lock.whiteboard_lock.lock() {
+                crate::whiteboard::delete_session_board(&cache_root, ws_id, session_id);
+            }
+        })
+        .await;
+    }
     {
         let mut leases = app
             .leases
@@ -411,6 +459,11 @@ pub async fn restore_recoverable_sessions(
                     saved_command,
                 )?;
                 staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
+                staged.set_session_image_paste(
+                    sid,
+                    rec.supports_image_paste,
+                    rec.image_paste_mode,
+                )?;
                 staged.set_session_launch_metadata(
                     sid,
                     saved_argv,
@@ -464,9 +517,59 @@ pub async fn discard_recoverable_sessions(
     let ids: Option<Vec<SessionId>> = req
         .session_ids
         .map(|list| list.into_iter().map(SessionId).collect());
-    app.mutate_and_save_async(move |guard| -> Result<(), ApiError> {
-        guard.discard_recoverable_sessions(ids.as_deref());
-        Ok(())
+    let discarded: Vec<(WorkspaceId, SessionId)> = app
+        .mutate_and_save_async(
+            move |guard| -> Result<Vec<(WorkspaceId, SessionId)>, ApiError> {
+                let targets: Vec<(WorkspaceId, SessionId)> = guard
+                    .recoverable_sessions()
+                    .iter()
+                    .filter(|r| ids.as_ref().is_none_or(|list| list.contains(&r.id)))
+                    .map(|r| (r.workspace_id, r.id))
+                    .collect();
+                guard.discard_recoverable_sessions(ids.as_deref());
+                Ok(targets)
+            },
+        )
+        .await?;
+    if !discarded.is_empty() {
+        let cache_root = app.whiteboard_cache_dir.clone();
+        let app_lock = Arc::clone(&app);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(_guard) = app_lock.whiteboard_lock.lock() {
+                for (ws_id, sid) in discarded {
+                    crate::whiteboard::delete_session_board(&cache_root, ws_id, sid);
+                }
+            }
+        })
+        .await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct SessionImagePasteRequest {
+    pub supports_image_paste: bool,
+    pub image_paste_mode: Option<ImagePasteMode>,
+}
+
+pub async fn update_session_image_paste(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<SessionImagePasteRequest>,
+) -> Result<StatusCode, ApiError> {
+    let session_id = SessionId(raw_id);
+    app.mutate_and_save_async(move |guard| {
+        let current_mode = guard
+            .sessions()
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.image_paste_mode)
+            .unwrap_or(ImagePasteMode::Auto);
+        guard.set_session_image_paste(
+            session_id,
+            req.supports_image_paste,
+            req.image_paste_mode.unwrap_or(current_mode),
+        )
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

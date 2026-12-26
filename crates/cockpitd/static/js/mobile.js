@@ -1,5 +1,6 @@
 import { isMobileViewport, store } from "./state.js";
 import { api, countSessionsForContext, getActiveNavContext, getActiveSession, getActiveWorkspace, getCurrentNav, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession } from "./api.js";
+import { openWhiteboard, toggleSessionImagePaste } from "./whiteboard.js";
 import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
@@ -447,6 +448,14 @@ export function openMobileOverflowSheet() {
       body.appendChild(b);
     };
     if (store.currentMobilePane === "terminal" && activeSess) {
+      if (activeSess.supports_image_paste) {
+        addBtn("🎨", "Whiteboard (Draw & Paste)", () => openWhiteboard());
+      }
+      addBtn(
+        activeSess.supports_image_paste ? "🚫" : "🖼️",
+        activeSess.supports_image_paste ? "Disable Whiteboard for Session" : "Enable Whiteboard for Session",
+        () => toggleSessionImagePaste(activeSess.id, !activeSess.supports_image_paste)
+      );
       addBtn("📖", "60fps Scrollback Reader (1000 lines)", () => openMobileScrollbackReader());
       addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
       addBtn("✏️", `Rename "${activeSess.name}"`, () => renameActiveSession());

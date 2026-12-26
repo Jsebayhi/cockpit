@@ -276,6 +276,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         default_dir: Some("/tmp/demo".to_owned()),
         env: HashMap::new(),
         mouse_mode: true,
+        supports_image_paste: true,
+        image_paste_mode: cockpit_core::ImagePasteMode::Auto,
     };
     let pid = profile.id;
     state.add_profile(profile);
@@ -289,6 +291,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         default_dir: None,
         env: HashMap::new(),
         mouse_mode: false,
+        supports_image_paste: false,
+        image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
     };
     assert!(state.update_profile(updated_profile.clone()));
     assert_eq!(state.profiles().first(), Some(&updated_profile));

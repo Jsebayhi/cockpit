@@ -45,12 +45,15 @@ impl TestClient {
     pub fn new(dir: &TempDir, auth: AuthConfig) -> Self {
         let mut initial = CockpitState::new();
         let _ = initial.seed_default_profiles_if_needed();
-        let app = Arc::new(AppState::new(
-            initial,
-            Box::new(MockSessionRuntime::new()),
-            AtomicStateStore::new(dir.0.join("state.json")),
-            auth,
-        ));
+        let app = Arc::new(
+            AppState::new(
+                initial,
+                Box::new(MockSessionRuntime::new()),
+                AtomicStateStore::new(dir.0.join("state.json")),
+                auth,
+            )
+            .with_whiteboard_cache_dir(dir.0.join("whiteboards-cache")),
+        );
         let router = build_router(Arc::clone(&app)).layer(Extension(IngressChannel::Loopback));
         Self { app, router }
     }

@@ -26,6 +26,17 @@ fn xdg_state_base() -> Option<PathBuf> {
         })
 }
 
+fn xdg_cache_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })
+}
+
 /// Resolves `$XDG_CONFIG_HOME/cockpit` (fallback `$HOME/.config/cockpit`).
 #[must_use]
 pub fn cockpit_config_dir() -> Option<PathBuf> {
@@ -42,6 +53,18 @@ pub fn systemd_user_dir() -> Option<PathBuf> {
 #[must_use]
 pub fn cockpit_state_dir() -> Option<PathBuf> {
     xdg_state_base().map(|base| base.join("cockpit"))
+}
+
+/// Resolves `$XDG_CACHE_HOME/cockpit` (fallback `$HOME/.cache/cockpit`).
+#[must_use]
+pub fn cockpit_cache_dir() -> Option<PathBuf> {
+    xdg_cache_base().map(|base| base.join("cockpit"))
+}
+
+/// Resolves `$XDG_CACHE_HOME/cockpit/whiteboards` (fallback `$HOME/.cache/cockpit/whiteboards`).
+#[must_use]
+pub fn whiteboard_cache_dir() -> Option<PathBuf> {
+    cockpit_cache_dir().map(|base| base.join("whiteboards"))
 }
 
 /// Resolves `$XDG_RUNTIME_DIR/cockpit`.
@@ -84,4 +107,24 @@ pub fn ensure_cockpit_state_dir() -> Result<PathBuf, io::Error> {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(dir)
+}
+
+/// Resolves and creates `$XDG_CACHE_HOME/cockpit/whiteboards` (`0o700`).
+pub fn ensure_whiteboard_cache_dir() -> Result<PathBuf, io::Error> {
+    let cache_root = cockpit_cache_dir().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "neither XDG_CACHE_HOME nor HOME is set",
+        )
+    })?;
+    fs::create_dir_all(&cache_root)?;
+    let wb_dir = cache_root.join("whiteboards");
+    fs::create_dir_all(&wb_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cache_root, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&wb_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(wb_dir)
 }

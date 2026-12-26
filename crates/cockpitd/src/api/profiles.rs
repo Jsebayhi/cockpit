@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
-use cockpit_core::{ProfileId, SessionProfile};
+use cockpit_core::{ImagePasteMode, ProfileId, SessionProfile};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -24,6 +24,8 @@ pub struct ProfilePayloadRequest {
     #[serde(default)]
     pub env: HashMap<String, String>,
     pub mouse_mode: Option<bool>,
+    pub supports_image_paste: Option<bool>,
+    pub image_paste_mode: Option<ImagePasteMode>,
 }
 
 fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
@@ -58,6 +60,8 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         default_dir,
         env: req.env,
         mouse_mode: req.mouse_mode.unwrap_or(true),
+        supports_image_paste: req.supports_image_paste.unwrap_or(false),
+        image_paste_mode: req.image_paste_mode.unwrap_or(ImagePasteMode::Auto),
     })
 }
 

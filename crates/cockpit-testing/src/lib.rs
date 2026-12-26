@@ -118,6 +118,18 @@ impl SessionRuntime for MockSessionRuntime {
         Ok(())
     }
 
+    fn send_bracketed_paste(
+        &mut self,
+        session_id: SessionId,
+        text: &str,
+    ) -> Result<(), SessionRuntimeError> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        };
+        session.input_log.push(format!("\x1b[200~{text}\x1b[201~"));
+        Ok(())
+    }
+
     fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError> {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return Err(SessionRuntimeError::NotFound(session_id));

@@ -64,24 +64,32 @@ export function openImageInSketchpad(fileState) {
 }
 
 export function mountArchitectSketchpad(container, opts) {
-  destroyActiveSketch();
+  if (!opts.isolated) {
+    destroyActiveSketch();
+  }
   container.innerHTML = "";
   container.style.display = "flex";
 
+  const validVb = opts.initialDoc && opts.initialDoc.viewBox && opts.initialDoc.viewBox.w > 10 && opts.initialDoc.viewBox.h > 10
+    ? { w: Number(opts.initialDoc.viewBox.w), h: Number(opts.initialDoc.viewBox.h) }
+    : null;
+
   const doc = opts.initialDoc && Array.isArray(opts.initialDoc.elements)
-    ? { version: 1, paper: opts.initialDoc.paper === "light" ? "light" : "dark", elements: JSON.parse(JSON.stringify(opts.initialDoc.elements)) }
-    : { version: 1, paper: "dark", elements: [] };
+    ? { version: 1, paper: opts.initialDoc.paper === "light" ? "light" : "dark", viewBox: validVb, elements: JSON.parse(JSON.stringify(opts.initialDoc.elements)) }
+    : { version: 1, paper: "dark", viewBox: validVb, elements: [] };
 
   const state = {
     tool: "pen",
     color: doc.paper === "light" ? "#1f2328" : "#e6edf3",
     strokeWidth: 2.5,
     paper: doc.paper,
+    viewBox: doc.viewBox,
     elements: doc.elements,
     selectedIdx: -1,
     history: [JSON.stringify(doc.elements)],
     historyPos: 0,
     dirty: false,
+    readOnly: Boolean(opts.readOnly),
     bgImg: null,
     bgLoaded: false,
     opts,
@@ -96,10 +104,12 @@ export function mountArchitectSketchpad(container, opts) {
     state.historyPos = state.history.length - 1;
     state.dirty = true;
     updateSaveLabel();
+    if (opts.onChange) opts.onChange(state);
   };
 
   const tb = document.createElement("div");
   tb.className = "sketch-toolbar";
+  if (opts.hideToolbar) tb.style.display = "none";
 
   const tools = [
     ["select", "↖", "Select / Move (Del removes)"],
@@ -221,6 +231,9 @@ export function mountArchitectSketchpad(container, opts) {
   const resizeCanvas = () => {
     const rect = wrap.getBoundingClientRect();
     if (rect.width < 10 || rect.height < 10) return;
+    if (!state.viewBox) {
+      state.viewBox = { w: Math.round(rect.width), h: Math.round(rect.height) };
+    }
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(rect.width * dpr);
     canvas.height = Math.round(rect.height * dpr);
@@ -381,6 +394,17 @@ export function mountArchitectSketchpad(container, opts) {
     }
   };
 
+  const computeViewTransform = (widthCss, heightCss) => {
+    const vb = state.viewBox;
+    if (!vb || vb.w <= 0 || vb.h <= 0) {
+      return { scale: 1, ox: 0, oy: 0 };
+    }
+    const scale = Math.min(widthCss / vb.w, heightCss / vb.h);
+    const ox = (widthCss - vb.w * scale) / 2;
+    const oy = (heightCss - vb.h * scale) / 2;
+    return { scale, ox, oy };
+  };
+
   const renderScene = (g, widthCss, heightCss, showSelection) => {
     g.fillStyle = state.paper === "light" ? "#ffffff" : "#0d1117";
     g.fillRect(0, 0, widthCss, heightCss);
@@ -390,8 +414,13 @@ export function mountArchitectSketchpad(container, opts) {
       const dh = state.bgImg.naturalHeight * scale;
       g.drawImage(state.bgImg, (widthCss - dw) / 2, (heightCss - dh) / 2, dw, dh);
     }
+    const { scale, ox, oy } = computeViewTransform(widthCss, heightCss);
+    g.save();
+    g.translate(ox, oy);
+    g.scale(scale, scale);
     state.elements.forEach((el, idx) => drawElement(g, el, showSelection && idx === state.selectedIdx));
     if (draftEl) drawElement(g, draftEl, false);
+    g.restore();
   };
 
   let draftEl = null;
@@ -407,7 +436,11 @@ export function mountArchitectSketchpad(container, opts) {
 
   const canvasCoords = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+    const { scale, ox, oy } = computeViewTransform(rect.width, rect.height);
+    return {
+      x: (ev.clientX - rect.left - ox) / (scale || 1),
+      y: (ev.clientY - rect.top - oy) / (scale || 1),
+    };
   };
 
   const openInlineTextInput = (x, y, initialVal, onCommit) => {
@@ -416,8 +449,11 @@ export function mountArchitectSketchpad(container, opts) {
     inp.className = "sketch-text-input";
     inp.value = initialVal || "";
     inp.placeholder = "Label…";
-    inp.style.left = `${Math.max(4, Math.min(x, wrap.clientWidth - 140))}px`;
-    inp.style.top = `${Math.max(4, Math.min(y, wrap.clientHeight - 36))}px`;
+    const { scale, ox, oy } = computeViewTransform(wrap.clientWidth, wrap.clientHeight);
+    const cssX = ox + x * scale;
+    const cssY = oy + y * scale;
+    inp.style.left = `${Math.max(4, Math.min(cssX, wrap.clientWidth - 140))}px`;
+    inp.style.top = `${Math.max(4, Math.min(cssY, wrap.clientHeight - 36))}px`;
     let committed = false;
     const finish = (save) => {
       if (committed) return;
@@ -437,6 +473,7 @@ export function mountArchitectSketchpad(container, opts) {
   };
 
   canvas.addEventListener("dblclick", (ev) => {
+    if (state.readOnly) return;
     const { x, y } = canvasCoords(ev);
     const idx = hitTest(x, y);
     if (idx >= 0) {
@@ -459,6 +496,7 @@ export function mountArchitectSketchpad(container, opts) {
   });
 
   canvas.addEventListener("pointerdown", (ev) => {
+    if (state.readOnly) return;
     if (ev.button !== 0 && ev.pointerType === "mouse") return;
     if (dragState) return;
     const { x, y } = canvasCoords(ev);
@@ -607,13 +645,15 @@ export function mountArchitectSketchpad(container, opts) {
 
   const exportPngBlob = () => new Promise((resolve) => {
     const exportCanvas = document.createElement("canvas");
-    const w = Math.max(1, Math.round(canvas.width / dpr));
-    const h = Math.max(1, Math.round(canvas.height / dpr));
-    exportCanvas.width = w * 2;
-    exportCanvas.height = h * 2;
+    const vb = state.viewBox;
+    const baseW = vb && vb.w > 10 ? Math.round(vb.w) : Math.max(1, Math.round(canvas.width / dpr));
+    const baseH = vb && vb.h > 10 ? Math.round(vb.h) : Math.max(1, Math.round(canvas.height / dpr));
+    const exportScale = Math.min(2, 2048 / Math.max(baseW, baseH, 1));
+    exportCanvas.width = Math.max(1, Math.round(baseW * exportScale));
+    exportCanvas.height = Math.max(1, Math.round(baseH * exportScale));
     const eg = exportCanvas.getContext("2d");
-    eg.setTransform(2, 0, 0, 2, 0, 0);
-    renderScene(eg, w, h, false);
+    eg.setTransform(exportScale, 0, 0, exportScale, 0, 0);
+    renderScene(eg, baseW, baseH, false);
     exportCanvas.toBlob((blob) => resolve(blob), "image/png");
   });
 
@@ -684,9 +724,76 @@ export function mountArchitectSketchpad(container, opts) {
   ro.observe(wrap);
   requestAnimationFrame(() => resizeCanvas());
 
-  store.activeSketchCtx = {
+  const controller = {
     state,
     saveSketch,
+    setTool,
+    setColor: (c) => {
+      state.color = c;
+      redraw();
+    },
+    setStrokeWidth: (w) => {
+      state.strokeWidth = w;
+      redraw();
+    },
+    togglePaper: () => {
+      btnPaper.click();
+    },
+    undo: () => {
+      btnUndo.click();
+      if (opts.onChange) opts.onChange(state);
+    },
+    redo: () => {
+      btnRedo.click();
+      if (opts.onChange) opts.onChange(state);
+    },
+    clear: () => {
+      if (!state.elements.length) return;
+      state.elements = [];
+      state.selectedIdx = -1;
+      pushHistory();
+      redraw();
+    },
+    loadDoc: (nextDoc, { markDirty = false } = {}) => {
+      const nVb = nextDoc && nextDoc.viewBox && nextDoc.viewBox.w > 10 && nextDoc.viewBox.h > 10
+        ? { w: Number(nextDoc.viewBox.w), h: Number(nextDoc.viewBox.h) }
+        : state.viewBox;
+      state.paper = nextDoc && nextDoc.paper === "light" ? "light" : "dark";
+      wrap.classList.toggle("paper-light", state.paper === "light");
+      state.viewBox = nVb;
+      state.elements = nextDoc && Array.isArray(nextDoc.elements)
+        ? JSON.parse(JSON.stringify(nextDoc.elements))
+        : [];
+      state.selectedIdx = -1;
+      state.history = [JSON.stringify(state.elements)];
+      state.historyPos = 0;
+      state.dirty = markDirty;
+      updateSaveLabel();
+      redraw();
+      if (opts.onChange) opts.onChange(state);
+    },
+    getDoc: () => ({
+      version: 1,
+      paper: state.paper,
+      viewBox: state.viewBox || { w: 1000, h: 700 },
+      elements: JSON.parse(JSON.stringify(state.elements)),
+    }),
+    setReadOnly: (roFlag) => {
+      state.readOnly = Boolean(roFlag);
+      canvas.style.pointerEvents = state.readOnly ? "none" : "auto";
+      if (state.readOnly) {
+        state.selectedIdx = -1;
+        redraw();
+      }
+    },
+    exportPngBlob,
+    isDirty: () => state.dirty,
+    markSaved: () => {
+      state.dirty = false;
+      updateSaveLabel();
+    },
+    canUndo: () => state.historyPos > 0,
+    canRedo: () => state.historyPos < state.history.length - 1,
     deleteSelected: () => {
       if (state.selectedIdx >= 0 && state.selectedIdx < state.elements.length) {
         state.elements.splice(state.selectedIdx, 1);
@@ -697,7 +804,17 @@ export function mountArchitectSketchpad(container, opts) {
     },
     destroy: () => { ro.disconnect(); },
   };
-  return store.activeSketchCtx;
+  if (state.readOnly) {
+    controller.setReadOnly(true);
+  }
+  if (!opts.isolated) {
+    store.activeSketchCtx = controller;
+  }
+  return controller;
+}
+
+export function createSketchCanvas(container, opts) {
+  return mountArchitectSketchpad(container, { ...opts, isolated: true, hideToolbar: true });
 }
 
 export async function loadFileIntoEditor(wsId, filePath) {

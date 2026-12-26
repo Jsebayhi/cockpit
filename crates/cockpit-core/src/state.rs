@@ -427,6 +427,8 @@ impl CockpitState {
                     default_dir: None,
                     env: HashMap::new(),
                     mouse_mode: true,
+                    supports_image_paste: false,
+                    image_paste_mode: crate::ImagePasteMode::Disabled,
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -437,6 +439,8 @@ impl CockpitState {
                     default_dir: None,
                     env: HashMap::new(),
                     mouse_mode: true,
+                    supports_image_paste: true,
+                    image_paste_mode: crate::ImagePasteMode::Auto,
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -447,6 +451,8 @@ impl CockpitState {
                     default_dir: None,
                     env: HashMap::new(),
                     mouse_mode: true,
+                    supports_image_paste: true,
+                    image_paste_mode: crate::ImagePasteMode::Auto,
                 },
             ]);
         }
@@ -693,6 +699,8 @@ impl CockpitState {
             tmux_target: session_id.tmux_name(),
             attention: AttentionState::Idle,
             mouse_mode: true,
+            supports_image_paste: false,
+            image_paste_mode: crate::ImagePasteMode::Auto,
             argv: Vec::new(),
             working_dir: None,
             env: HashMap::new(),
@@ -742,6 +750,22 @@ impl CockpitState {
             }
         });
         meta.mouse_mode = mouse_mode;
+        Ok(())
+    }
+
+    pub fn set_session_image_paste(
+        &mut self,
+        session_id: SessionId,
+        supports_image_paste: bool,
+        image_paste_mode: crate::ImagePasteMode,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.supports_image_paste = supports_image_paste;
+        meta.image_paste_mode = image_paste_mode;
         Ok(())
     }
 

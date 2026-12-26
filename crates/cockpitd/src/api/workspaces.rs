@@ -456,5 +456,14 @@ pub async fn delete_workspace(
         }
     }
 
+    let cache_root = app.whiteboard_cache_dir.clone();
+    let app_lock = Arc::clone(&app);
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(_guard) = app_lock.whiteboard_lock.lock() {
+            crate::whiteboard::delete_workspace_boards(&cache_root, ws_id);
+        }
+    })
+    .await;
+
     Ok(StatusCode::NO_CONTENT)
 }

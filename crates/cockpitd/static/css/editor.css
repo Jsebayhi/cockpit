@@ -1,5 +1,5 @@
     /* Center Editor Stage */
-    .editor-pane { flex: 1; min-width: 0; background: var(--bg); border-right: 1px solid var(--border); }
+    .editor-pane { position: relative; flex: 1; min-width: 0; background: var(--bg); border-right: 1px solid var(--border); }
     .editor-bar {
       height: 36px; background: var(--surface); border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; padding: 0 8px; gap: 6px; flex-shrink: 0;

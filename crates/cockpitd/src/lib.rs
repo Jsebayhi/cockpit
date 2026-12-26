@@ -12,6 +12,7 @@ pub mod paths;
 pub mod plugins;
 pub mod state;
 pub mod ui;
+pub mod whiteboard;
 
 use std::sync::Arc;
 
@@ -145,6 +146,31 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sessions/{id}/navigation-context",
             post(api::link_session_navigation_context),
+        )
+        .route(
+            "/api/v1/sessions/{id}/image-paste",
+            patch(api::update_session_image_paste),
+        )
+        .route(
+            "/api/v1/sessions/{id}/whiteboard",
+            get(api::get_session_whiteboard),
+        )
+        .route(
+            "/api/v1/sessions/{id}/whiteboard/versions",
+            post(api::commit_whiteboard_version)
+                .layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/sessions/{id}/whiteboard/versions/{version}/paste",
+            post(api::paste_whiteboard_version),
+        )
+        .route(
+            "/api/v1/sessions/{id}/whiteboard/versions/{version}/image",
+            get(api::get_whiteboard_version_image),
+        )
+        .route(
+            "/api/v1/sessions/{id}/whiteboard/versions/{version}/doc",
+            get(api::get_whiteboard_version_doc),
         )
         .route(
             "/api/v1/sessions/{id}",

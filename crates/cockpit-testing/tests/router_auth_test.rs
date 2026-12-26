@@ -664,3 +664,225 @@ async fn remote_proxy_allows_safe_cross_site_top_level_pwa_navigation_only(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn whiteboard_api_auth_headers_etag_paste_and_disable_toggle(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use base64_helper::encode_b64;
+    mod base64_helper {
+        pub fn encode_b64(bytes: &[u8]) -> String {
+            const TBL: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b0 = *chunk.first().unwrap_or(&0);
+                let b1 = *chunk.get(1).unwrap_or(&0);
+                let b2 = *chunk.get(2).unwrap_or(&0);
+                out.push(char::from(*TBL.get((b0 >> 2) as usize).unwrap_or(&b'A')));
+                out.push(char::from(
+                    *TBL.get((((b0 & 0x03) << 4) | (b1 >> 4)) as usize)
+                        .unwrap_or(&b'A'),
+                ));
+                if chunk.len() > 1 {
+                    out.push(char::from(
+                        *TBL.get((((b1 & 0x0f) << 2) | (b2 >> 6)) as usize)
+                            .unwrap_or(&b'A'),
+                    ));
+                } else {
+                    out.push('=');
+                }
+                if chunk.len() > 2 {
+                    out.push(char::from(*TBL.get((b2 & 0x3f) as usize).unwrap_or(&b'A')));
+                } else {
+                    out.push('=');
+                }
+            }
+            out
+        }
+    }
+
+    let dir = TempDir::new("cockpit-wb-api")?;
+    let ws_dir = dir.0.join("ws");
+    std::fs::create_dir_all(&ws_dir)?;
+    let client = TestClient::loopback(&dir);
+
+    let (st_ws, ws_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/workspaces",
+            Some(json!({ "name": "wb-ws", "root_path": ws_dir })),
+        )
+        .await?;
+    assert_eq!(st_ws, StatusCode::CREATED);
+    let ws_id = ws_val.get("id").and_then(|v| v.as_str()).ok_or("ws id")?;
+
+    let (st_sess, sess_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/sessions",
+            Some(json!({
+                "workspace_id": ws_id,
+                "name": "agy-wb",
+                "command": "agy",
+                "supports_image_paste": true
+            })),
+        )
+        .await?;
+    assert_eq!(st_sess, StatusCode::CREATED);
+    let sess_id = sess_val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or("session_id")?;
+
+    // Minimal valid 2x2 PNG header (magic + IHDR)
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    png.extend_from_slice(&13_u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&2_u32.to_be_bytes());
+    png.extend_from_slice(&2_u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let png_b64 = encode_b64(&png);
+
+    // 1. Commit v1 with paste=true
+    let (st_commit, commit_val) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard/versions"),
+            Some(json!({
+                "doc": { "version": 1, "paper": "dark", "elements": [] },
+                "png_base64": png_b64,
+                "expected_version": 0,
+                "paste": true
+            })),
+        )
+        .await?;
+    assert_eq!(st_commit, StatusCode::CREATED);
+    assert_eq!(
+        commit_val
+            .get("version")
+            .and_then(|v| v.get("version"))
+            .and_then(|v| v.as_u64()),
+        Some(1)
+    );
+    assert_eq!(
+        commit_val.get("pasted").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+
+    // 2. Fetch image and verify 6 security headers + ETag + 304 Not Modified
+    let img_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/sessions/{sess_id}/whiteboard/versions/1/image"
+        ))
+        .body(Body::empty())?;
+    let (st_img, img_hdrs, _) = client.send(img_req).await?;
+    assert_eq!(st_img, StatusCode::OK);
+    assert_eq!(
+        img_hdrs
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        img_hdrs
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        img_hdrs
+            .get("cross-origin-resource-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    assert_eq!(
+        img_hdrs
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; frame-ancestors 'none'")
+    );
+    assert_eq!(
+        img_hdrs
+            .get(header::X_FRAME_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    let etag = img_hdrs
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("etag")?
+        .to_owned();
+
+    let img_304_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/sessions/{sess_id}/whiteboard/versions/1/image"
+        ))
+        .header(header::IF_NONE_MATCH, etag)
+        .body(Body::empty())?;
+    let (st_304, _, _) = client.send(img_304_req).await?;
+    assert_eq!(st_304, StatusCode::NOT_MODIFIED);
+
+    // 3. Unauthenticated HomeLan request to cached whiteboard image is rejected (401/403)
+    let lan = build_router(Arc::clone(&client.app)).layer(Extension(IngressChannel::HomeLan));
+    let lan_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/sessions/{sess_id}/whiteboard/versions/1/image"
+        ))
+        .body(Body::empty())?;
+    let lan_resp = tower::ServiceExt::oneshot(lan, lan_req).await?;
+    assert!(
+        lan_resp.status() == StatusCode::UNAUTHORIZED || lan_resp.status() == StatusCode::FORBIDDEN
+    );
+
+    // 4. Re-paste v1 does not mint v2
+    let (st_repaste, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard/versions/1/paste"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_repaste, StatusCode::OK);
+    let (st_wb, wb_val) = client
+        .json_req(
+            Method::GET,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_wb, StatusCode::OK);
+    assert_eq!(
+        wb_val.get("latest_version").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+
+    // 5. Disable image paste on live session -> paste=true returns 400
+    let (st_patch, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/image-paste"),
+            Some(json!({ "supports_image_paste": false })),
+        )
+        .await?;
+    assert_eq!(st_patch, StatusCode::NO_CONTENT);
+
+    let (st_dis, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{sess_id}/whiteboard/versions"),
+            Some(json!({
+                "doc": { "version": 1, "paper": "dark", "elements": [] },
+                "png_base64": png_b64,
+                "expected_version": 1,
+                "paste": true
+            })),
+        )
+        .await?;
+    assert_eq!(st_dis, StatusCode::BAD_REQUEST);
+
+    Ok(())
+}

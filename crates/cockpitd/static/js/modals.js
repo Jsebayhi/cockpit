@@ -188,6 +188,7 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
   document.getElementById("dotenv-paste-wrap").style.display = "none";
   document.getElementById("dir-browser").classList.remove("open");
   document.getElementById("chk-sess-mouse").checked = true;
+  document.getElementById("chk-sess-image-paste").checked = false;
   document.getElementById("chk-save-profile").checked = false;
   document.getElementById("save-profile-wrap").style.display = "none";
   syncWizardWorkdirFromWorkspace();
@@ -344,6 +345,7 @@ export function applyPreset(preset) {
   document.getElementById("sess-args").value = (preset.args || []).join(" ");
   document.getElementById("sess-name").value = preset.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   document.getElementById("chk-sess-mouse").checked = preset.mouse_mode !== false;
+  document.getElementById("chk-sess-image-paste").checked = Boolean(preset.supports_image_paste);
   if (preset.default_dir) {
     document.getElementById("sess-workdir").value = preset.default_dir;
   } else {
@@ -722,7 +724,7 @@ export function renderProfilesGrid() {
     const envCount = Object.keys(p.env || {}).length;
     card.innerHTML = `
       <div class="profile-card-info">
-        <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span></div>
+        <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span>${p.supports_image_paste ? ' <span title="Supports image paste (Whiteboard)">🖼️</span>' : ""}</div>
         <div class="profile-card-cmd">${escapeHtml(cmdText)}${p.default_dir ? " • " + escapeHtml(p.default_dir) : ""}${envCount ? ` • ${envCount} env` : ""} • mouse:${p.mouse_mode !== false ? "on" : "off"}</div>
       </div>
       <div style="display:flex;gap:6px;flex-shrink:0">
@@ -752,6 +754,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-args").value = (profile.args || []).join(" ");
     document.getElementById("prof-dir").value = profile.default_dir || "";
     document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
+    document.getElementById("prof-image-paste").checked = Boolean(profile.supports_image_paste);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
   } else {
     document.getElementById("profile-form-title").textContent = "Create New Profile";
@@ -762,6 +765,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-args").value = "";
     document.getElementById("prof-dir").value = "";
     document.getElementById("prof-mouse").checked = true;
+    document.getElementById("prof-image-paste").checked = false;
   }
 }
 
@@ -779,6 +783,7 @@ export async function saveProfileForm() {
     default_dir: document.getElementById("prof-dir").value.trim() || null,
     env: collectEnvRows("prof-env-rows"),
     mouse_mode: document.getElementById("prof-mouse").checked,
+    supports_image_paste: document.getElementById("prof-image-paste").checked,
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -834,6 +839,7 @@ export async function submitSession() {
   const working_dir = document.getElementById("sess-workdir").value.trim() || null;
   const env = collectEnvRows("env-rows");
   const mouse_mode = document.getElementById("chk-sess-mouse").checked;
+  const supports_image_paste = document.getElementById("chk-sess-image-paste").checked;
   const navigation_context_id = document.getElementById("sess-nav-ctx").value || null;
   const clone_from_context_id = !navigation_context_id
     ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
@@ -843,12 +849,12 @@ export async function submitSession() {
     const pname = document.getElementById("save-profile-name").value.trim() || name;
     await api("/api/v1/profiles", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode }),
+      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste }),
     });
   }
   const created = await api("/api/v1/sessions", {
     method: "POST",
-    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, navigation_context_id, clone_from_context_id }),
+    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, navigation_context_id, clone_from_context_id }),
   });
   if (created && created.session_id) {
     setClientSession(created.session_id);

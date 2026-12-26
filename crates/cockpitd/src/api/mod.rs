@@ -7,6 +7,7 @@ pub mod ingress;
 pub mod profiles;
 pub mod sessions;
 pub mod vt_coalescer;
+pub mod whiteboard;
 pub mod workspaces;
 
 use axum::http::StatusCode;
@@ -48,9 +49,14 @@ pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloa
 pub use sessions::{
     create_session, delete_session, discard_recoverable_sessions, dismiss_session_warning,
     get_session_scrollback, rename_session, restore_recoverable_sessions, send_session_input,
-    session_ws, switch_session, CreateSessionRequest, CreateSessionResponse,
-    DiscardRecoveryRequest, RenameSessionRequest, RestoreRecoveryRequest, RestoreRecoveryResponse,
-    ScrollbackQuery, ScrollbackResponse, SessionInputRequest, WsQuery,
+    session_ws, switch_session, update_session_image_paste, CreateSessionRequest,
+    CreateSessionResponse, DiscardRecoveryRequest, RenameSessionRequest, RestoreRecoveryRequest,
+    RestoreRecoveryResponse, ScrollbackQuery, ScrollbackResponse, SessionImagePasteRequest,
+    SessionInputRequest, WsQuery,
+};
+pub use whiteboard::{
+    commit_whiteboard_version, get_session_whiteboard, get_whiteboard_version_doc,
+    get_whiteboard_version_image, paste_whiteboard_version,
 };
 pub use workspaces::{
     add_workspace_root, browse_host_dirs, create_workspace, delete_workspace, get_state,

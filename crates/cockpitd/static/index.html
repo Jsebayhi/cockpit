@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/static/css/layout.css" />
   <link rel="stylesheet" href="/static/css/editor.css" />
   <link rel="stylesheet" href="/static/css/sketchpad.css" />
+  <link rel="stylesheet" href="/static/css/whiteboard.css" />
   <link rel="stylesheet" href="/static/css/terminal.css" />
   <link rel="stylesheet" href="/static/css/modals.css" />
   <link rel="stylesheet" href="/static/css/mobile.css" />
@@ -223,6 +224,92 @@
             <div id="media-viewer-2" class="media-viewer" style="display:none"></div>
           </div>
         </div>
+        <!-- Per-Session Versioned Whiteboard Surface -->
+        <div id="wb-overlay" class="wb-overlay" aria-label="Session Whiteboard">
+          <div class="wb-hdr">
+            <div class="wb-hdr-left">
+              <button type="button" id="wb-btn-close" class="xs-btn" data-action="close-whiteboard" title="Close Whiteboard">✕</button>
+              <span class="wb-title">🎨 Board</span>
+              <button type="button" id="wb-ver-pill" class="xs-btn" data-action="wb-open-mobile-history" title="Version History">v0 ▾</button>
+              <span id="wb-state-pill" class="wb-state-pill">Blank</span>
+            </div>
+            <div class="wb-hdr-right">
+              <button type="button" id="wb-btn-save-ws" class="xs-btn wb-desktop-only" data-action="wb-save-workspace" title="Save copy to workspace sketches/">💾</button>
+              <button type="button" id="wb-btn-clear" class="xs-btn" data-action="wb-clear" title="Start fresh blank canvas (keeps saved versions)">Clear</button>
+              <button type="button" id="wb-btn-validate" class="xs-btn primary" data-action="wb-validate" title="Save version to cache and paste into terminal (Ctrl+Enter)">✓ Paste</button>
+            </div>
+          </div>
+          <div class="wb-toolbar">
+            <button type="button" class="xs-btn wb-tool-btn active" data-wb-tool="pen" title="Free Draw">✏️</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="select" title="Select / Move">↖</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="box" title="Box">▭</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="tube" title="Cylinder / DB">🛢️</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="oval" title="Oval / Circle">◯</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="arrow" title="Arrow">➜</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="text" title="Text Label">T</button>
+            <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="erase" title="Erase">⌫</button>
+            <span class="wb-sep"></span>
+            <button type="button" class="wb-color-dot active" data-wb-color="#e6edf3" style="background:#e6edf3" title="White"></button>
+            <button type="button" class="wb-color-dot" data-wb-color="#1f2328" style="background:#1f2328;border-color:#555" title="Black"></button>
+            <button type="button" class="wb-color-dot" data-wb-color="#58a6ff" style="background:#58a6ff" title="Blue"></button>
+            <button type="button" class="wb-color-dot" data-wb-color="#3fb950" style="background:#3fb950" title="Green"></button>
+            <button type="button" class="wb-color-dot" data-wb-color="#f85149" style="background:#f85149" title="Red"></button>
+            <button type="button" class="wb-color-dot" data-wb-color="#d29922" style="background:#d29922" title="Yellow"></button>
+            <span class="wb-sep"></span>
+            <button type="button" class="xs-btn" data-wb-width="2" title="Thin">S</button>
+            <button type="button" class="xs-btn active" data-wb-width="3" title="Medium">M</button>
+            <button type="button" class="xs-btn" data-wb-width="6" title="Thick">L</button>
+            <span class="wb-sep"></span>
+            <button type="button" class="xs-btn" data-action="wb-undo" title="Undo">↩</button>
+            <button type="button" class="xs-btn" data-action="wb-redo" title="Redo">↪</button>
+            <button type="button" class="xs-btn" data-action="wb-paper" title="Toggle Dark/Light Canvas">🌗</button>
+          </div>
+          <div class="wb-stage">
+            <div id="wb-canvas-host" class="wb-canvas-host"></div>
+            <div id="wb-inspect-bar" class="wb-inspect-bar">
+              <span id="wb-inspect-label" style="font-size:12px;font-weight:600">Inspecting</span>
+              <button type="button" class="xs-btn primary" data-action="wb-repaste">📤 Re-paste</button>
+              <button type="button" class="xs-btn" data-action="wb-edit-from-inspected">✏️ Edit from here</button>
+              <button type="button" class="xs-btn" data-action="wb-back-to-draft">← Draft</button>
+            </div>
+          </div>
+          <div id="wb-history-rail" class="wb-history-rail">
+            <div class="wb-history-hdr">
+              <button type="button" id="wb-hist-toggle" class="xs-btn" data-action="wb-toggle-history">History (0) ▾</button>
+              <span style="font-size:11px;color:var(--muted)">Saved in Cockpit cache (never clutters repo)</span>
+            </div>
+            <div id="wb-history-list" class="wb-history-list"></div>
+          </div>
+          <div class="wb-mob-dock">
+            <div id="wb-pop-shapes" class="wb-popover">
+              <button type="button" class="xs-btn wb-tool-btn active" data-wb-tool="pen">✏️</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="box">▭</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="tube">🛢️</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="oval">◯</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="arrow">➜</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="text">T</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="select">↖</button>
+              <button type="button" class="xs-btn wb-tool-btn" data-wb-tool="erase">⌫</button>
+            </div>
+            <div id="wb-pop-style" class="wb-popover">
+              <button type="button" class="wb-color-dot active" data-wb-color="#e6edf3" style="background:#e6edf3"></button>
+              <button type="button" class="wb-color-dot" data-wb-color="#1f2328" style="background:#1f2328;border-color:#555"></button>
+              <button type="button" class="wb-color-dot" data-wb-color="#58a6ff" style="background:#58a6ff"></button>
+              <button type="button" class="wb-color-dot" data-wb-color="#3fb950" style="background:#3fb950"></button>
+              <button type="button" class="wb-color-dot" data-wb-color="#f85149" style="background:#f85149"></button>
+              <button type="button" class="wb-color-dot" data-wb-color="#d29922" style="background:#d29922"></button>
+              <button type="button" class="xs-btn" data-wb-width="2">S</button>
+              <button type="button" class="xs-btn active" data-wb-width="3">M</button>
+              <button type="button" class="xs-btn" data-wb-width="6">L</button>
+              <button type="button" class="xs-btn" data-action="wb-paper">🌗</button>
+            </div>
+            <button type="button" class="xs-btn wb-tool-btn active" data-wb-tool="pen">✏️</button>
+            <button type="button" class="xs-btn" data-action="wb-toggle-popover" data-arg="shapes">▭ Shapes</button>
+            <button type="button" class="xs-btn" data-action="wb-toggle-popover" data-arg="style">🎨</button>
+            <button type="button" class="xs-btn" data-action="wb-undo">↩</button>
+            <button type="button" class="xs-btn" data-action="wb-redo">↪</button>
+          </div>
+        </div>
       </section>
 
       <div id="resizer-editor-terminal" class="pane-resizer" title="Drag to resize Editor and Terminal (double-click to reset)"></div>
@@ -237,6 +324,7 @@
             <span id="term-ws-path" class="term-path"></span>
           </div>
           <div style="display:flex;gap:6px">
+            <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
             <button class="icon-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
             <button id="btn-kill-session" class="icon-btn danger" data-action="kill-active-session">Kill</button>
           </div>
@@ -248,6 +336,7 @@
         <div id="xterm-wrap">
           <div id="xterm-container"></div>
           <div id="mob-zoom-toast" class="mob-zoom-toast"></div>
+          <button type="button" id="mob-term-float-board" class="mob-term-float-board" data-action="open-whiteboard" title="Whiteboard">🎨</button>
           <button type="button" id="mob-term-float-read" class="mob-term-float-read" data-action="open-mobile-scrollback-reader" title="60fps Scrollback Reader">📖</button>
           <button type="button" id="mob-term-float-more" class="mob-term-float-more" data-action="open-mobile-overflow-sheet" title="Terminal actions">⋯</button>
           <button type="button" id="btn-term-live" class="term-live-pill" data-action="jump-terminal-to-live">↓ Live</button>
@@ -262,6 +351,7 @@
         <div id="mob-kb-dock" class="mob-kb-dock raw-mode">
           <div id="mob-composer-row" class="mob-composer-row">
             <button type="button" id="btn-mob-raw-mode" class="mob-composer-btn" data-action="toggle-mobile-raw-keys" data-arg="true" title="Switch to raw terminal keys">&gt;_</button>
+            <button type="button" id="mob-composer-board" class="mob-composer-btn" style="display:none" data-action="open-whiteboard" title="Draw &amp; paste diagram">🎨</button>
             <textarea id="mob-composer-input" class="mob-composer-input" rows="1" placeholder="Message agent…" autocorrect="on" spellcheck="true" enterkeyhint="send"></textarea>
             <button type="button" id="btn-mob-send" class="mob-composer-btn send" data-action="send-mobile-composer" title="Send (Enter)">⏎</button>
           </div>
@@ -547,6 +637,10 @@
         Enable tmux mouse support (scroll &amp; panes)
       </label>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" id="chk-sess-image-paste" />
+        Supports image pasting (enables Whiteboard)
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" data-change-action="save-profile-toggle" />
         Save configuration as reusable profile preset
       </label>
@@ -595,6 +689,10 @@
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="prof-mouse" checked />
           Enable tmux mouse support
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="prof-image-paste" />
+          Supports image pasting (enables Whiteboard)
         </label>
         <div class="modal-ftr">
           <button data-action="close-profile-form">Cancel</button>

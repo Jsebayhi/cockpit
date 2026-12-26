@@ -77,6 +77,10 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
             "text/css; charset=utf-8",
             include_str!("../static/css/sketchpad.css"),
         ),
+        "css/whiteboard.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/whiteboard.css"),
+        ),
         "css/terminal.css" => (
             "text/css; charset=utf-8",
             include_str!("../static/css/terminal.css"),
@@ -124,6 +128,10 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
         "js/sketchpad.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/sketchpad.js"),
+        ),
+        "js/whiteboard.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/whiteboard.js"),
         ),
         "js/web-tabs.js" => (
             "text/javascript; charset=utf-8",

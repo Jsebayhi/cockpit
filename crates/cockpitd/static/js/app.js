@@ -2,6 +2,24 @@ import { isMobileViewport, store } from "./state.js";
 import { initOverlayDismissal, registerMenuClosers } from "./menus.js";
 import { createNamedNavContext, refreshState, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
 import {
+  backToWhiteboardDraft,
+  clearWhiteboardCanvas,
+  closeWhiteboard,
+  editFromInspectedVersion,
+  isWhiteboardOpen,
+  openMobileVersionSheet,
+  openWhiteboard,
+  repasteVersion,
+  saveWhiteboardToWorkspace,
+  toggleWhiteboard,
+  toggleWhiteboardHistoryRail,
+  toggleWhiteboardPopover,
+  validateAndPasteWhiteboard,
+  whiteboardRedo,
+  whiteboardTogglePaper,
+  whiteboardUndo,
+} from "./whiteboard.js";
+import {
   addEnvRow,
   applyDotenvPaste,
   closeModals,
@@ -375,6 +393,21 @@ const CLICK_ACTIONS = {
   "open-recovery-modal": () => openRecoveryModal(),
   "open-session-wizard": () => openSessionWizard(),
   "open-shortcuts-modal": () => openShortcutsModal(),
+  "open-whiteboard": () => openWhiteboard(),
+  "toggle-whiteboard": () => toggleWhiteboard(),
+  "close-whiteboard": () => closeWhiteboard(),
+  "wb-clear": () => clearWhiteboardCanvas(),
+  "wb-validate": () => validateAndPasteWhiteboard(),
+  "wb-undo": () => whiteboardUndo(),
+  "wb-redo": () => whiteboardRedo(),
+  "wb-paper": () => whiteboardTogglePaper(),
+  "wb-save-workspace": () => saveWhiteboardToWorkspace(),
+  "wb-toggle-history": () => toggleWhiteboardHistoryRail(),
+  "wb-open-mobile-history": () => openMobileVersionSheet(),
+  "wb-repaste": () => repasteVersion(),
+  "wb-edit-from-inspected": () => editFromInspectedVersion(),
+  "wb-back-to-draft": () => backToWhiteboardDraft(),
+  "wb-toggle-popover": (el) => toggleWhiteboardPopover(el.dataset.arg),
   "open-tab-actions-menu": (el, ev) => openTabActionsMenuFromButton(ev, el),
   "open-web-tab-modal": () => openWebTabModal(),
   "open-workspace-modal": () => openWorkspaceModal(),
@@ -424,6 +457,19 @@ document.addEventListener("click", (ev) => {
   if (!el) return;
   const fn = CLICK_ACTIONS[el.dataset.action];
   if (fn) fn(el, ev);
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (!isWhiteboardOpen()) return;
+  if (document.querySelector(".modal-bg.open, #mob-sheet-bg.open")) return;
+  if (ev.target && ev.target.closest && ev.target.closest("#pane-terminal")) return;
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+    ev.preventDefault();
+    validateAndPasteWhiteboard();
+  } else if (ev.key === "Escape") {
+    ev.preventDefault();
+    closeWhiteboard();
+  }
 });
 
 document.addEventListener("change", (ev) => {

@@ -7,6 +7,7 @@ import { escapeHtml, openSessionWizard } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile, savePane2File, toggleEditorSplit, togglePane2MarkdownPreview, toggleScrollSyncLock } from "./split-markdown.js";
 import { sendActiveFilePathToTerminal, switchAdjacentSession } from "./terminal.js";
+import { toggleWhiteboard } from "./whiteboard.js";
 
 
 export function toggleEditorWordWrap() {
@@ -62,6 +63,7 @@ export const KEYBINDING_DEFS = [
   { id: "session.new", label: "New Session", scope: "global", defaultChord: "Alt+N", run: () => openSessionWizard() },
   { id: "session.prev", label: "Previous Session", scope: "everywhere", defaultChord: "Ctrl+PageUp", run: () => switchAdjacentSession(-1) },
   { id: "session.next", label: "Next Session", scope: "everywhere", defaultChord: "Ctrl+PageDown", run: () => switchAdjacentSession(1) },
+  { id: "whiteboard.toggle", label: "Toggle Session Whiteboard", scope: "global", defaultChord: "Alt+Shift+B", run: () => toggleWhiteboard() },
   { id: "panel.files", label: "Toggle Files Panel", scope: "global", defaultChord: "Ctrl+B", run: () => toggleDesktopPane("files") },
   { id: "panel.terminal", label: "Toggle Terminal Panel", scope: "global", defaultChord: "Ctrl+J", run: () => toggleDesktopPane("terminal") },
   { id: "term.copy", label: "Copy Terminal Selection", scope: "terminal", defaultChord: "Ctrl+Shift+C", run: () => copyTerminalSelection() },

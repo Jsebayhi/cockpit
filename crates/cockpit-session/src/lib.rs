@@ -78,6 +78,12 @@ pub trait SessionRuntime {
         text: &str,
     ) -> Result<(), SessionRuntimeError>;
 
+    fn send_bracketed_paste(
+        &mut self,
+        session_id: SessionId,
+        text: &str,
+    ) -> Result<(), SessionRuntimeError>;
+
     fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError>;
 
     fn scroll_history(

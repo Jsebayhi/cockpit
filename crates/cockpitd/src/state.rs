@@ -1,6 +1,7 @@
 //! Shared application state for `cockpitd`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -104,6 +105,10 @@ pub struct AppState {
     pub loopback_port: u16,
     /// Seconds of inactivity after `Working` before a session transitions to `Idle`.
     pub idle_threshold_secs: u64,
+    /// Dedicated XDG cache directory for per-session versioned Whiteboards.
+    pub whiteboard_cache_dir: PathBuf,
+    /// Single-flight lock serializing Whiteboard cache writes and GC.
+    pub whiteboard_lock: Mutex<()>,
 }
 
 fn read_idle_threshold_secs() -> u64 {
@@ -122,6 +127,13 @@ impl AppState {
     ) -> Self {
         let (events_tx, _) = broadcast::channel(128);
         let (lan_session_epoch, _) = watch::channel(0_u64);
+        let whiteboard_cache_dir = crate::paths::whiteboard_cache_dir().unwrap_or_else(|| {
+            store
+                .path()
+                .parent()
+                .map_or_else(|| PathBuf::from("."), PathBuf::from)
+                .join("whiteboards-cache")
+        });
         Self {
             state: Arc::new(Mutex::new(initial_state)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -139,7 +151,16 @@ impl AppState {
             lan_pair_semaphore: Arc::new(tokio::sync::Semaphore::new(2)),
             loopback_port: 7000,
             idle_threshold_secs: read_idle_threshold_secs(),
+            whiteboard_cache_dir,
+            whiteboard_lock: Mutex::new(()),
         }
+    }
+
+    /// Overrides the Whiteboard cache root (used by hermetic integration tests).
+    #[must_use]
+    pub fn with_whiteboard_cache_dir(mut self, dir: PathBuf) -> Self {
+        self.whiteboard_cache_dir = dir;
+        self
     }
 
     /// Broadcasts a JSON-encoded event to all connected SSE clients (best-effort, non-blocking).

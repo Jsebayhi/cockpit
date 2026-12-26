@@ -286,6 +286,70 @@ impl SessionRuntime for TmuxSessionRuntime {
         Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
     }
 
+    fn send_bracketed_paste(
+        &mut self,
+        session_id: SessionId,
+        text: &str,
+    ) -> Result<(), SessionRuntimeError> {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let target = session_id.tmux_name();
+        let buf_name = format!("cockpit-wb-{}", session_id.0.simple());
+        let mut child = self
+            .base_cmd()
+            .args(["load-buffer", "-b", &buf_name, "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| {
+                SessionRuntimeError::Backend(format!("failed to execute tmux load-buffer: {err}"))
+            })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(err) = stdin.write_all(text.as_bytes()) {
+                drop(stdin);
+                let _ = child.wait();
+                return Err(SessionRuntimeError::Backend(format!(
+                    "failed to write tmux buffer stdin: {err}"
+                )));
+            }
+        }
+        let load_out = child.wait_with_output().map_err(|err| {
+            SessionRuntimeError::Backend(format!("failed to wait on tmux load-buffer: {err}"))
+        })?;
+        if !load_out.status.success() {
+            let stderr = String::from_utf8_lossy(&load_out.stderr);
+            return Err(SessionRuntimeError::Backend(stderr.trim().to_owned()));
+        }
+
+        let paste_out = self
+            .base_cmd()
+            .args(["paste-buffer", "-p", "-d", "-b", &buf_name, "-t", &target])
+            .output()
+            .map_err(|err| {
+                let _ = self
+                    .base_cmd()
+                    .args(["delete-buffer", "-b", &buf_name])
+                    .output();
+                SessionRuntimeError::Backend(format!("failed to execute tmux paste-buffer: {err}"))
+            })?;
+
+        if paste_out.status.success() {
+            return Ok(());
+        }
+        let _ = self
+            .base_cmd()
+            .args(["delete-buffer", "-b", &buf_name])
+            .output();
+        let stderr = String::from_utf8_lossy(&paste_out.stderr);
+        if is_session_missing(&stderr) {
+            return Err(SessionRuntimeError::NotFound(session_id));
+        }
+        Err(SessionRuntimeError::Backend(stderr.trim().to_owned()))
+    }
+
     fn send_key(&mut self, session_id: SessionId, key: &str) -> Result<(), SessionRuntimeError> {
         let target = session_id.tmux_name();
         let output = self
