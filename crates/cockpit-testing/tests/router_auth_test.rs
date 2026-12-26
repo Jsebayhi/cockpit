@@ -1184,3 +1184,67 @@ async fn suspend_resume_and_archive_search_lifecycle_enforces_invariants(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn web_push_vapid_subscribe_and_ssrf_guards_work() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("web-push-api")?;
+    let client = TestClient::loopback(&dir);
+
+    let (st_key, key_val) = client
+        .json_req(Method::GET, "/api/v1/push/vapid-key", None)
+        .await?;
+    assert_eq!(st_key, StatusCode::OK);
+    let pub_key = key_val
+        .get("public_key")
+        .and_then(|v| v.as_str())
+        .ok_or("missing public_key")?;
+    assert!(!pub_key.is_empty());
+
+    // Valid 65-byte p256dh + 16-byte auth in base64url (no padding)
+    let p256dh =
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let auth = "AAAAAAAAAAAAAAAAAAAAAA";
+
+    let (st_bad, _) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/push/subscribe",
+            Some(json!({
+                "endpoint": "https://127.0.0.1/push",
+                "keys": { "p256dh": p256dh, "auth": auth }
+            })),
+        )
+        .await?;
+    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+
+    let (st_sub, _) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/push/subscribe",
+            Some(json!({
+                "endpoint": "https://fcm.googleapis.com/fcm/send/sample-sub",
+                "keys": { "p256dh": p256dh, "auth": auth }
+            })),
+        )
+        .await?;
+    assert_eq!(st_sub, StatusCode::NO_CONTENT);
+
+    let (_, key_val2) = client
+        .json_req(Method::GET, "/api/v1/push/vapid-key", None)
+        .await?;
+    assert_eq!(
+        key_val2.get("subscribed_count").and_then(|v| v.as_u64()),
+        Some(1)
+    );
+
+    let (st_unsub, _) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/push/unsubscribe",
+            Some(json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/sample-sub" })),
+        )
+        .await?;
+    assert_eq!(st_unsub, StatusCode::NO_CONTENT);
+
+    Ok(())
+}

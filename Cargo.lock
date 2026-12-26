@@ -272,6 +272,7 @@ version = "0.30.11"
 dependencies = [
  "argon2",
  "axum",
+ "base64",
  "blake3",
  "cockpit-core",
  "cockpit-ingress",
@@ -280,7 +281,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rcgen",
+ "ring",
  "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

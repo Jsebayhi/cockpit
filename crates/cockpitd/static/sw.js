@@ -6,6 +6,31 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+self.addEventListener("push", (event) => {
+  event.waitUntil(
+    (async () => {
+      let data = {};
+      try {
+        data = event.data ? event.data.json() : {};
+      } catch (_) {
+        data = { title: "Cockpit", body: event.data ? event.data.text() : "" };
+      }
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const hasVisibleClient = clients.some((c) => c.visibilityState === "visible" && c.focused);
+      if (hasVisibleClient && data.session_id) {
+        return;
+      }
+      const title = data.title || "Cockpit";
+      const opts = {
+        body: data.body || "",
+        tag: data.tag || "cockpit-push",
+        data: { sessionId: data.session_id || null },
+      };
+      await self.registration.showNotification(title, opts);
+    })()
+  );
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const sessionId = event.notification.data && event.notification.data.sessionId;

@@ -6,6 +6,7 @@ pub mod contexts;
 pub mod files;
 pub mod ingress;
 pub mod profiles;
+pub mod push;
 pub mod sessions;
 pub mod vt_coalescer;
 pub mod whiteboard;
@@ -51,6 +52,10 @@ pub use ingress::{
     UpdateLanPasswordRequest,
 };
 pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloadRequest};
+pub use push::{
+    get_vapid_key, subscribe_push, test_push, unsubscribe_push, UnsubscribePushRequest,
+    VapidKeyResponse,
+};
 pub use sessions::{
     archive_session, create_session, delete_session, discard_recoverable_sessions,
     dismiss_session_warning, get_session_scrollback, rename_session, restore_recoverable_sessions,

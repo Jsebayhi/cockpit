@@ -219,28 +219,32 @@ def test_suspend_resume_and_archive_search_lifecycle(ensure_demo_workspace: str,
     expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
     expect(page.locator("#btn-open-suspended")).not_to_be_visible()
 
-    # Archive active session
-    page.locator("#btn-archive-session").click()
-    expect(page.locator("#btn-open-archive")).to_contain_text("Archive (1)")
+    accept_dialog = lambda d: d.accept()
+    page.on("dialog", accept_dialog)
+    try:
+        # Archive active session
+        page.locator("#btn-archive-session").click()
+        expect(page.locator("#btn-open-archive")).to_contain_text("Archive (1)")
 
-    # Search Archive and Resume
-    page.locator("#btn-open-archive").click()
-    expect(page.locator("#archive-modal")).to_be_visible()
-    page.fill("#archive-search-input", "lifecycle-demo")
-    arc_row = page.locator("#archive-results .archive-row", has_text="lifecycle-demo")
-    expect(arc_row).to_be_visible()
-    arc_row.locator("button", has_text="Resume").click()
-    expect(page.locator("#archive-modal")).not_to_be_visible()
-    expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
+        # Search Archive and Resume
+        page.locator("#btn-open-archive").click()
+        expect(page.locator("#archive-modal")).to_be_visible()
+        page.fill("#archive-search-input", "lifecycle-demo")
+        arc_row = page.locator("#archive-results .archive-row", has_text="lifecycle-demo")
+        expect(arc_row).to_be_visible()
+        arc_row.locator("button", has_text="Resume").click()
+        expect(page.locator("#archive-modal")).not_to_be_visible()
+        expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
 
-    # Archive again and delete permanently
-    page.locator("#btn-archive-session").click()
-    page.locator("#btn-open-archive").click()
-    page.fill("#archive-search-input", "lifecycle-demo")
-    page.once("dialog", lambda d: d.accept())
-    page.locator("#archive-results .archive-row", has_text="lifecycle-demo").locator("button[title='Delete permanently']").click()
-    expect(page.locator("#archive-results .archive-row", has_text="lifecycle-demo")).to_have_count(0)
-    page.locator("#archive-modal .icon-btn").click()
+        # Archive again and delete permanently
+        page.locator("#btn-archive-session").click()
+        page.locator("#btn-open-archive").click()
+        page.fill("#archive-search-input", "lifecycle-demo")
+        page.locator("#archive-results .archive-row", has_text="lifecycle-demo").locator("button[title='Delete permanently']").click()
+        expect(page.locator("#archive-results .archive-row", has_text="lifecycle-demo")).to_have_count(0)
+        page.locator("#archive-modal .icon-btn").click()
+    finally:
+        page.remove_listener("dialog", accept_dialog)
 
 
 def test_session_wizard_rich_options_and_folder_browser(ensure_demo_workspace: str, page: Page) -> None:

@@ -533,10 +533,60 @@ export function updateNotifyToggleUi() {
   for (const id of ["btn-notify-toggle", "mob-btn-notify-toggle"]) {
     const btn = document.getElementById(id);
     if (!btn) continue;
-    btn.textContent = icon;
+    btn.textContent = id === "mob-btn-notify-toggle" ? `${icon} All` : icon;
     btn.title = label;
     btn.classList.toggle("active", enabled);
   }
+  syncWebPushSubscription(enabled);
+}
+
+let lastSyncedPushState = null;
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function syncWebPushSubscription(enabled) {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  if (typeof Notification === "undefined") return;
+  if (enabled && Notification.permission !== "granted") return;
+  if (lastSyncedPushState === enabled) return;
+  lastSyncedPushState = enabled;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    if (!enabled) {
+      if (existing) {
+        const endpoint = existing.endpoint;
+        await existing.unsubscribe().catch(() => {});
+        await api("/api/v1/push/unsubscribe", { method: "POST", body: JSON.stringify({ endpoint }) }).catch(() => {});
+      }
+      return;
+    }
+    let sub = existing;
+    if (!sub) {
+      const { public_key: publicKey } = await api("/api/v1/push/vapid-key");
+      if (!publicKey) return;
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+    }
+    const json = sub.toJSON();
+    if (json && json.endpoint && json.keys && json.keys.p256dh && json.keys.auth) {
+      await api("/api/v1/push/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ endpoint: json.endpoint, keys: json.keys }),
+      });
+    }
+  } catch (_) {}
 }
 
 export async function toggleIdleNotifications() {
@@ -545,6 +595,7 @@ export async function toggleIdleNotifications() {
     try {
       const perm = await Notification.requestPermission();
       if (perm === "granted") {
+        lastSyncedPushState = null;
         updateNotifyToggleUi();
         return;
       }
@@ -559,6 +610,7 @@ export async function toggleIdleNotifications() {
       await Notification.requestPermission();
     } catch (_) {}
   }
+  lastSyncedPushState = null;
   updateNotifyToggleUi();
 }
 

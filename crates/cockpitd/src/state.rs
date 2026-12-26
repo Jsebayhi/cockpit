@@ -111,6 +111,8 @@ pub struct AppState {
     pub whiteboard_lock: Mutex<()>,
     /// Decoupled persisted archive store (`archives.json`).
     pub archives: Arc<Mutex<crate::archive::ArchiveStore>>,
+    /// Persisted VAPID keypair + Web Push subscriptions (`vapid.json`, `push_subscriptions.json`).
+    pub push: Arc<Mutex<crate::push::PushStore>>,
 }
 
 fn read_idle_threshold_secs() -> u64 {
@@ -136,14 +138,14 @@ impl AppState {
                 .map_or_else(|| PathBuf::from("."), PathBuf::from)
                 .join("whiteboards-cache")
         });
-        let archives_path = store
+        let state_dir = store
             .path()
             .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("archives.json");
+            .map_or_else(|| PathBuf::from("."), PathBuf::from);
         let archives = Arc::new(Mutex::new(crate::archive::ArchiveStore::load(
-            archives_path,
+            state_dir.join("archives.json"),
         )));
+        let push = Arc::new(Mutex::new(crate::push::PushStore::load(state_dir)));
         Self {
             state: Arc::new(Mutex::new(initial_state)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -164,6 +166,7 @@ impl AppState {
             whiteboard_cache_dir,
             whiteboard_lock: Mutex::new(()),
             archives,
+            push,
         }
     }
 
@@ -239,6 +242,13 @@ impl AppState {
                 "should_notify": should_notify,
             });
             self.emit_event(payload.to_string());
+            if should_notify {
+                let push_store = Arc::clone(&self.push);
+                tokio::spawn(async move {
+                    crate::push::dispatch_attention_push(push_store, session_id, name, attention)
+                        .await;
+                });
+            }
             return Ok(Some(previous));
         }
         Ok(None)

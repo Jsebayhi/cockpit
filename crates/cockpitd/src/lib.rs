@@ -11,6 +11,7 @@ pub mod lan;
 pub mod monitor;
 pub mod paths;
 pub mod plugins;
+pub mod push;
 pub mod state;
 pub mod ui;
 pub mod whiteboard;
@@ -125,6 +126,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             "/api/v1/workspaces/{id}/fs",
             delete(api::delete_workspace_path),
         )
+        .route("/api/v1/push/vapid-key", get(api::get_vapid_key))
+        .route("/api/v1/push/subscribe", post(api::subscribe_push))
+        .route("/api/v1/push/unsubscribe", post(api::unsubscribe_push))
+        .route("/api/v1/push/test", post(api::test_push))
         .route("/api/v1/profiles", post(api::create_profile))
         .route(
             "/api/v1/profiles/{id}",
