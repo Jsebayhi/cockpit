@@ -274,4 +274,15 @@
       padding: 6px 10px; border-radius: 8px; border: 1px solid #23863666; background: #23863626;
       color: #3fb950; font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0;
     }
+    .mob-row-actions { display: flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
+    .mob-quick-btn {
+      min-width: 40px; min-height: 44px; padding: 0; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    }
+    .mob-quick-btn.muted { opacity: 0.55; background: #f8514912; border: 1px dashed #f851494d; }
+    .mob-quick-btn.unconfigured { opacity: 0.32; border-style: dashed; }
+    .mob-sheet-row-title { display: flex; align-items: center; gap: 4px; min-width: 0; }
+    .mob-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .mob-sheet-row-title > :not(.mob-row-name) { flex-shrink: 0; }
 

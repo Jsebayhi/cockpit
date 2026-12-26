@@ -200,7 +200,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
   const bellCls = notifyEnabled ? "xs-btn active" : "xs-btn";
   openMobileSheet(
     "Sessions & Workspaces",
-    `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="${bellCls}" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
+    `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="${bellCls}" data-action="toggle-idle-notifications" title="Toggle global notifications">${bellIcon} All</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
     (body) => {
       const sessions = store.appState.sessions || [];
       const suspSessions = store.appState.suspended_sessions || [];
@@ -247,6 +247,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
           for (const s of sessions) {
             const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
             const isAct = activeSess && activeSess.id === s.id;
+            const cmdBin = ((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop();
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
             const row = document.createElement("button");
@@ -255,8 +256,8 @@ export function openMobileSessionsSheet(tabOverride = null) {
             row.innerHTML = `
               <span class="dot ${s.alive ? "ok" : "err"}"></span>
               <span class="mob-sheet-row-main">
-                <span class="mob-sheet-row-title">${escapeHtml(s.name)}${sessionAttentionBadgeHtml(s)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
-                <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")}</span>
+                <span class="mob-sheet-row-title"><span class="mob-row-name">${escapeHtml(s.name)}</span>${sessionAttentionBadgeHtml(s)}${s.label ? `<span>· ${escapeHtml(s.label)}</span>` : ""}</span>
+                <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(cmdBin)}</span>
               </span>`;
             row.onclick = async () => {
               await flushUnsavedEditorChanges();
@@ -266,14 +267,67 @@ export function openMobileSessionsSheet(tabOverride = null) {
               setMobilePane("terminal");
               await refreshState();
             };
+
+            const actions = document.createElement("div");
+            actions.className = "mob-row-actions";
+
+            const isArmed = (s.notify_on || []).length > 0;
+            const muteBtn = document.createElement("button");
+            muteBtn.type = "button";
+            muteBtn.className = "mob-quick-btn" + (isArmed ? "" : " muted");
+            muteBtn.textContent = isArmed ? "🔔" : "🔕";
+            muteBtn.title = isArmed ? "Mute alerts for this session" : "Unmute alerts for this session";
+            muteBtn.onclick = async () => {
+              const nextNotify = isArmed ? [] : ["needs_input", "idle"];
+              await api(`/api/v1/sessions/${s.id}/settings`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  supports_image_paste: Boolean(s.supports_image_paste),
+                  image_paste_mode: s.image_paste_mode || "auto",
+                  notify_on: nextNotify,
+                  ...(s.agent || {}),
+                }),
+              });
+              await refreshState();
+              openMobileSessionsSheet("active");
+            };
+
+            const suspBtn = document.createElement("button");
+            suspBtn.type = "button";
+            suspBtn.className = "mob-quick-btn" + (s.can_suspend ? "" : " unconfigured");
+            suspBtn.textContent = "🌙";
+            suspBtn.title = s.can_suspend ? "Suspend session" : "Set Resume Argv to enable Suspend";
+            suspBtn.onclick = async () => {
+              if (!s.can_suspend) {
+                setClientSession(s.id);
+                closeMobileSheet();
+                await refreshState();
+                openSessionSettingsModal(true);
+                return;
+              }
+              if (s.attention === "working") {
+                openMobileConfirmSheet(`Suspend "${s.name}" while working?`, `Suspend "${s.name}"`, async () => {
+                  await suspendSessionById(s.id);
+                  openMobileSessionsSheet("active");
+                });
+              } else {
+                await suspendSessionById(s.id);
+                openMobileSessionsSheet("active");
+              }
+            };
+
             const more = document.createElement("button");
             more.type = "button";
-            more.className = "mob-sess-more-btn";
+            more.className = "mob-quick-btn";
             more.textContent = "⋯";
             more.title = "Session lifecycle actions";
             more.onclick = () => openMobileRowLifecycleSheet(s);
+
+            actions.appendChild(muteBtn);
+            actions.appendChild(suspBtn);
+            actions.appendChild(more);
             wrap.appendChild(row);
-            wrap.appendChild(more);
+            wrap.appendChild(actions);
             body.appendChild(wrap);
           }
         }
@@ -332,13 +386,32 @@ export function openMobileSessionsSheet(tabOverride = null) {
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
             };
+            const actions = document.createElement("div");
+            actions.className = "mob-row-actions";
             const resBtn = document.createElement("button");
             resBtn.type = "button";
             resBtn.className = "mob-resume-pill";
             resBtn.textContent = "▶ Resume";
             resBtn.onclick = () => { closeMobileSheet(); resumeSuspendedSession(s.id); };
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "mob-quick-btn";
+            more.textContent = "⋯";
+            more.title = "Suspended session actions";
+            more.onclick = () => {
+              openMobileSheet(s.name, "", (inner) => {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "mob-sheet-row";
+                b.innerHTML = '<span>📦</span><span class="mob-sheet-row-title">Move to Archive</span>';
+                b.onclick = () => { closeMobileSheet(); archiveSessionById(s.id, s.name, true); };
+                inner.appendChild(b);
+              });
+            };
+            actions.appendChild(resBtn);
+            actions.appendChild(more);
             wrap.appendChild(row);
-            wrap.appendChild(resBtn);
+            wrap.appendChild(actions);
             body.appendChild(wrap);
           }
         }
