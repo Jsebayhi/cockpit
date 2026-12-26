@@ -5,7 +5,7 @@ import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
 import { focusTabInCurrentContext } from "./media-viewer.js";
-import { escapeHtml, openProfilesModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { escapeHtml, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
 import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, setMobileDockExpanded, syncMobileKeyboardCursorOffset } from "./terminal.js";
@@ -459,6 +459,7 @@ export function openMobileOverflowSheet() {
         () => toggleSessionImagePaste(activeSess.id, !activeSess.supports_image_paste)
       );
       addBtn("📖", "60fps Scrollback Reader (1000 lines)", () => openMobileScrollbackReader());
+      addBtn("⚙️", "Session Settings (Agent & Paste)", () => openSessionSettingsModal());
       addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
       addBtn("✏️", `Rename "${activeSess.name}"`, () => renameActiveSession());
       addBtn("🗑️", `Kill "${activeSess.name}"`, () => {

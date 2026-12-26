@@ -71,7 +71,6 @@ pub async fn get_state(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    let adapters = crate::adapters::load_adapters();
 
     let (
         workspaces,
@@ -99,17 +98,8 @@ pub async fn get_state(
                 .recoverable_sessions()
                 .iter()
                 .map(|rec| {
-                    let (can_resume, will_start_fresh) =
-                        crate::adapters::classify_recoverable(rec, &adapters);
-                    let start_argv: Vec<String> = if !rec.argv.is_empty() {
-                        rec.argv.clone()
-                    } else if rec.command.trim().is_empty() || rec.command.trim() == "shell" {
-                        Vec::new()
-                    } else {
-                        rec.command.split_whitespace().map(str::to_owned).collect()
-                    };
-                    let adapter = crate::adapters::resolve_adapter(&start_argv, &adapters);
-                    let restore_command = crate::adapters::preview_restore_command(rec, adapter);
+                    let (can_resume, will_start_fresh) = crate::adapters::classify_recoverable(rec);
+                    let restore_command = crate::adapters::preview_restore_command(rec);
                     RecoverableSessionView {
                         session: rec.clone(),
                         can_resume,

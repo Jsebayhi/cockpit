@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::ApiError;
-use crate::adapters::{load_adapters, resolve_adapter};
 use crate::state::AppState;
 use crate::whiteboard::{self, BoardVersionEntry, WhiteboardError};
 
@@ -73,23 +72,17 @@ struct SessionWhiteboardInfo {
     workspace_id: WorkspaceId,
     supports_image_paste: bool,
     image_paste_mode: ImagePasteMode,
-    argv: Vec<String>,
 }
 
 fn resolve_effective_mode(info: &SessionWhiteboardInfo) -> ImagePasteMode {
     if !info.supports_image_paste || info.image_paste_mode == ImagePasteMode::Disabled {
         return ImagePasteMode::Disabled;
     }
-    if info.image_paste_mode != ImagePasteMode::Auto {
-        return info.image_paste_mode;
+    match info.image_paste_mode {
+        ImagePasteMode::AtPath => ImagePasteMode::AtPath,
+        ImagePasteMode::Auto | ImagePasteMode::BracketedPath => ImagePasteMode::BracketedPath,
+        ImagePasteMode::Disabled => ImagePasteMode::Disabled,
     }
-    let adapters = load_adapters();
-    if let Some(ad) = resolve_adapter(&info.argv, &adapters) {
-        if let Some(mode) = ad.image_paste_mode {
-            return mode;
-        }
-    }
-    ImagePasteMode::BracketedPath
 }
 
 async fn lookup_session_info(
@@ -102,7 +95,6 @@ async fn lookup_session_info(
                 workspace_id: meta.workspace_id,
                 supports_image_paste: meta.supports_image_paste,
                 image_paste_mode: meta.image_paste_mode,
-                argv: meta.argv.clone(),
             });
         }
         Err(ApiError::from(DomainError::SessionNotFound {

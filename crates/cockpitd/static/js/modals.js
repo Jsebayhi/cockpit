@@ -1,5 +1,5 @@
 import { pluginLogsCache, store } from "./state.js";
-import { api, countSessionsForContext, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
+import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
@@ -8,6 +8,48 @@ export function folderBasename(rawPath) {
   if (!cleaned) return "";
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return parts.length > 0 ? parts[parts.length - 1] : cleaned;
+}
+
+function splitTokens(raw) {
+  return (raw || "").trim().split(/\s+/).filter(Boolean);
+}
+
+function joinTokens(arr) {
+  return (arr || []).join(" ");
+}
+
+function splitLines(raw) {
+  return (raw || "").split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function joinLines(arr) {
+  return (arr || []).join("\n");
+}
+
+function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
+  const a = agent || {};
+  if (includeStartExtra) {
+    document.getElementById(`${prefix}-start-extra`).value = joinTokens(a.start_extra_argv);
+  }
+  document.getElementById(`${prefix}-resume`).value = joinTokens(a.resume_argv);
+  document.getElementById(`${prefix}-fd-globs`).value = joinLines(a.detect_fd_globs);
+  document.getElementById(`${prefix}-needs-input-cues`).value = joinLines(a.needs_input_title_cues);
+  document.getElementById(`${prefix}-working-cues`).value = joinLines(a.working_title_cues);
+  document.getElementById(`${prefix}-ready-cues`).value = joinLines(a.ready_title_cues);
+}
+
+function readAgentBehaviorFields(prefix, includeStartExtra = true) {
+  const out = {
+    resume_argv: splitTokens(document.getElementById(`${prefix}-resume`).value),
+    detect_fd_globs: splitLines(document.getElementById(`${prefix}-fd-globs`).value),
+    needs_input_title_cues: splitLines(document.getElementById(`${prefix}-needs-input-cues`).value),
+    working_title_cues: splitLines(document.getElementById(`${prefix}-working-cues`).value),
+    ready_title_cues: splitLines(document.getElementById(`${prefix}-ready-cues`).value),
+  };
+  if (includeStartExtra) {
+    out.start_extra_argv = splitTokens(document.getElementById(`${prefix}-start-extra`).value);
+  }
+  return out;
 }
 
 export function syncWsNameFromPath() {
@@ -189,6 +231,7 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
   document.getElementById("dir-browser").classList.remove("open");
   document.getElementById("chk-sess-mouse").checked = true;
   document.getElementById("chk-sess-image-paste").checked = false;
+  document.getElementById("sess-image-paste-mode").value = "auto";
   document.getElementById("chk-save-profile").checked = false;
   document.getElementById("save-profile-wrap").style.display = "none";
   syncWizardWorkdirFromWorkspace();
@@ -199,6 +242,7 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
   } else {
     document.getElementById("sess-cmd").value = "";
     document.getElementById("sess-name").value = "shell";
+    writeAgentBehaviorFields("sess-agent", null);
   }
   document.getElementById("sess-modal").classList.add("open");
 }
@@ -346,6 +390,8 @@ export function applyPreset(preset) {
   document.getElementById("sess-name").value = preset.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   document.getElementById("chk-sess-mouse").checked = preset.mouse_mode !== false;
   document.getElementById("chk-sess-image-paste").checked = Boolean(preset.supports_image_paste);
+  document.getElementById("sess-image-paste-mode").value = preset.image_paste_mode || "auto";
+  writeAgentBehaviorFields("sess-agent", preset.agent);
   if (preset.default_dir) {
     document.getElementById("sess-workdir").value = preset.default_dir;
   } else {
@@ -755,6 +801,8 @@ export function openProfileForm(profile) {
     document.getElementById("prof-dir").value = profile.default_dir || "";
     document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
     document.getElementById("prof-image-paste").checked = Boolean(profile.supports_image_paste);
+    document.getElementById("prof-image-paste-mode").value = profile.image_paste_mode || "auto";
+    writeAgentBehaviorFields("prof-agent", profile.agent);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
   } else {
     document.getElementById("profile-form-title").textContent = "Create New Profile";
@@ -766,6 +814,8 @@ export function openProfileForm(profile) {
     document.getElementById("prof-dir").value = "";
     document.getElementById("prof-mouse").checked = true;
     document.getElementById("prof-image-paste").checked = false;
+    document.getElementById("prof-image-paste-mode").value = "auto";
+    writeAgentBehaviorFields("prof-agent", null);
   }
 }
 
@@ -784,6 +834,8 @@ export async function saveProfileForm() {
     env: collectEnvRows("prof-env-rows"),
     mouse_mode: document.getElementById("prof-mouse").checked,
     supports_image_paste: document.getElementById("prof-image-paste").checked,
+    image_paste_mode: document.getElementById("prof-image-paste-mode").value || "auto",
+    agent: readAgentBehaviorFields("prof-agent"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -840,6 +892,8 @@ export async function submitSession() {
   const env = collectEnvRows("env-rows");
   const mouse_mode = document.getElementById("chk-sess-mouse").checked;
   const supports_image_paste = document.getElementById("chk-sess-image-paste").checked;
+  const image_paste_mode = document.getElementById("sess-image-paste-mode").value || "auto";
+  const agent = readAgentBehaviorFields("sess-agent");
   const navigation_context_id = document.getElementById("sess-nav-ctx").value || null;
   const clone_from_context_id = !navigation_context_id
     ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
@@ -849,12 +903,12 @@ export async function submitSession() {
     const pname = document.getElementById("save-profile-name").value.trim() || name;
     await api("/api/v1/profiles", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste }),
+      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent }),
     });
   }
   const created = await api("/api/v1/sessions", {
     method: "POST",
-    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, navigation_context_id, clone_from_context_id }),
+    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, navigation_context_id, clone_from_context_id }),
   });
   if (created && created.session_id) {
     setClientSession(created.session_id);
@@ -862,6 +916,33 @@ export async function submitSession() {
   closeModals();
   await refreshState();
   setMobilePane("terminal");
+}
+
+export function openSessionSettingsModal() {
+  const sess = getActiveSession();
+  if (!sess) return;
+  document.getElementById("live-sess-id").value = sess.id;
+  document.getElementById("session-settings-title").textContent = `⚙️ Session Settings: ${sess.name}`;
+  document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
+  document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
+  writeAgentBehaviorFields("live-sess", sess.agent, false);
+  document.getElementById("session-settings-modal").classList.add("open");
+}
+
+export async function saveSessionSettings() {
+  const sessId = document.getElementById("live-sess-id").value;
+  if (!sessId) return;
+  const agent = readAgentBehaviorFields("live-sess", false);
+  await api(`/api/v1/sessions/${sessId}/settings`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      supports_image_paste: document.getElementById("live-sess-image-paste").checked,
+      image_paste_mode: document.getElementById("live-sess-image-paste-mode").value || "auto",
+      ...agent,
+    }),
+  });
+  closeModals();
+  await refreshState();
 }
 
 export function escapeHtml(s) {

@@ -919,3 +919,102 @@ async fn whiteboard_api_auth_headers_etag_paste_and_disable_toggle(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("session-settings")?;
+    let ws_dir = dir.0.join("ws");
+    std::fs::create_dir_all(&ws_dir)?;
+    let client = TestClient::loopback(&dir);
+
+    let (st_ws, ws_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/workspaces",
+            Some(json!({ "name": "demo", "root_path": ws_dir })),
+        )
+        .await?;
+    assert_eq!(st_ws, StatusCode::CREATED);
+    let ws_id = ws_val.get("id").and_then(|v| v.as_str()).ok_or("ws_id")?;
+
+    let (st_sess, sess_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/sessions",
+            Some(json!({
+                "workspace_id": ws_id,
+                "name": "custom-agent",
+                "command": "bash",
+                "args": [],
+                "mouse_mode": true
+            })),
+        )
+        .await?;
+    assert_eq!(st_sess, StatusCode::CREATED);
+    let sess_id = sess_val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or("session_id")?;
+
+    let (st_patch, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/settings"),
+            Some(json!({
+                "supports_image_paste": true,
+                "image_paste_mode": "at_path",
+                "resume_argv": ["my-agent", "--resume", "{session_id}"],
+                "detect_fd_globs": ["*/.my-agent/{session_id}*"],
+                "needs_input_title_cues": ["INPUT"],
+                "working_title_cues": ["WORK"],
+                "ready_title_cues": ["DONE"]
+            })),
+        )
+        .await?;
+    assert_eq!(st_patch, StatusCode::NO_CONTENT);
+
+    let (st_state, state_val) = client.json_req(Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(st_state, StatusCode::OK);
+    let sess = state_val
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(sess_id))
+        })
+        .ok_or("session missing in state")?;
+    assert_eq!(
+        sess.get("supports_image_paste").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(
+        sess.get("image_paste_mode").and_then(|v| v.as_str()),
+        Some("at_path")
+    );
+    assert_eq!(
+        sess.pointer("/agent/resume_argv/0")
+            .and_then(|v| v.as_str()),
+        Some("my-agent")
+    );
+    assert_eq!(
+        sess.pointer("/agent/ready_title_cues/0")
+            .and_then(|v| v.as_str()),
+        Some("DONE")
+    );
+
+    let missing_id = uuid::Uuid::new_v4();
+    let (st_missing, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{missing_id}/settings"),
+            Some(json!({
+                "supports_image_paste": false,
+                "image_paste_mode": "disabled"
+            })),
+        )
+        .await?;
+    assert_eq!(st_missing, StatusCode::NOT_FOUND);
+
+    Ok(())
+}

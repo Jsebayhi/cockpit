@@ -560,6 +560,9 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let store = AtomicStateStore::from_xdg_state_home()?;
     let mut initial_state = store.load()?;
     let mut seeded = initial_state.seed_default_profiles_if_needed();
+    if initial_state.migrate_legacy_agent_configs() {
+        seeded = true;
+    }
     if initial_state.seed_default_browsing_contexts_if_needed() {
         seeded = true;
     }

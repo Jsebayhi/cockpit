@@ -278,6 +278,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         mouse_mode: true,
         supports_image_paste: true,
         image_paste_mode: cockpit_core::ImagePasteMode::Auto,
+        agent: cockpit_core::AgentBehavior::default(),
     };
     let pid = profile.id;
     state.add_profile(profile);
@@ -293,6 +294,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         mouse_mode: false,
         supports_image_paste: false,
         image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
+        agent: cockpit_core::AgentBehavior::default(),
     };
     assert!(state.update_profile(updated_profile.clone()));
     assert_eq!(state.profiles().first(), Some(&updated_profile));
@@ -312,6 +314,61 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     .to_string();
     let legacy_profile: SessionProfile = serde_json::from_str(&legacy_profile_json)?;
     assert_eq!(legacy_profile.icon, "⚡");
+
+    // Verify legacy agent migration & live runtime settings update
+    let mut mig_state = CockpitState::new();
+    let ws_obj = Workspace::new("m", "/tmp/m")?;
+    let ws_m = ws_obj.id();
+    mig_state.add_workspace(ws_obj)?;
+    let ctx_m = mig_state.create_navigation_context("ctx", ws_m)?;
+    let sid_m = SessionId::new();
+    mig_state.register_session_in_context(sid_m, ws_m, ctx_m, "agy-old", "agy")?;
+    mig_state.add_profile(SessionProfile {
+        id: ProfileId::new(),
+        name: "Gem".to_owned(),
+        icon: "✨".to_owned(),
+        command: "gemini".to_owned(),
+        args: vec![],
+        default_dir: None,
+        env: HashMap::new(),
+        mouse_mode: true,
+        supports_image_paste: false,
+        image_paste_mode: cockpit_core::ImagePasteMode::Auto,
+        agent: cockpit_core::AgentBehavior::default(),
+    });
+    assert!(mig_state.migrate_legacy_agent_configs());
+    assert!(!mig_state.migrate_legacy_agent_configs());
+    assert_eq!(
+        mig_state.sessions().first().map(|s| &s.agent),
+        Some(&cockpit_core::AgentBehavior::agy())
+    );
+    assert_eq!(
+        mig_state.profiles().first().map(|p| &p.agent),
+        Some(&cockpit_core::AgentBehavior::gemini())
+    );
+    mig_state.update_session_runtime_settings(
+        sid_m,
+        cockpit_core::SessionRuntimeSettings {
+            supports_image_paste: false,
+            image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
+            resume_argv: vec!["custom".to_owned()],
+            detect_fd_globs: vec!["*/x.lock".to_owned()],
+            needs_input_title_cues: vec!["ASK".to_owned()],
+            working_title_cues: vec!["RUN".to_owned()],
+            ready_title_cues: vec!["DONE".to_owned()],
+        },
+    )?;
+    assert_eq!(
+        mig_state.sessions().first().map(|s| s.supports_image_paste),
+        Some(false)
+    );
+    assert_eq!(
+        mig_state
+            .sessions()
+            .first()
+            .map(|s| s.agent.resume_argv.as_slice()),
+        Some(&["custom".to_owned()][..])
+    );
     assert!(legacy_profile.mouse_mode);
     assert!(legacy_profile.args.is_empty());
     assert!(legacy_profile.default_dir.is_none());

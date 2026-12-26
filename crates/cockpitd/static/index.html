@@ -327,6 +327,7 @@
           </div>
           <div style="display:flex;gap:6px">
             <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
+            <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings">⚙️</button>
             <button class="icon-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
             <button id="btn-kill-session" class="icon-btn danger" data-action="kill-active-session">Kill</button>
           </div>
@@ -645,6 +646,26 @@
         <input type="checkbox" id="chk-sess-image-paste" />
         Supports image pasting (enables Whiteboard)
       </label>
+      <div class="field">
+        <label>Image Paste Mode</label>
+        <select id="sess-image-paste-mode">
+          <option value="auto">Auto (infer from command)</option>
+          <option value="bracketed_path">Bracketed Path (agy)</option>
+          <option value="at_path">@Path (gemini)</option>
+          <option value="disabled">Disabled</option>
+        </select>
+      </div>
+      <details id="sess-agent-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Agent Behavior (Resume &amp; Notifications)</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <div class="field"><label>Start Extra Args (space-separated)</label><input id="sess-agent-start-extra" placeholder="e.g. --continue" /></div>
+          <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="sess-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
+          <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="sess-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+          <div class="field"><label>Needs Input Title Cues</label><textarea id="sess-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
+          <div class="field"><label>Working Title Cues</label><textarea id="sess-agent-working-cues" rows="2" placeholder="Working"></textarea></div>
+          <div class="field"><label>Ready Title Cues</label><textarea id="sess-agent-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+        </div>
+      </details>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" data-change-action="save-profile-toggle" />
         Save configuration as reusable profile preset
@@ -699,6 +720,26 @@
           <input type="checkbox" id="prof-image-paste" />
           Supports image pasting (enables Whiteboard)
         </label>
+        <div class="field">
+          <label>Image Paste Mode</label>
+          <select id="prof-image-paste-mode">
+            <option value="auto">Auto (infer from command)</option>
+            <option value="bracketed_path">Bracketed Path (agy)</option>
+            <option value="at_path">@Path (gemini)</option>
+            <option value="disabled">Disabled</option>
+          </select>
+        </div>
+        <details id="prof-agent-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Agent Behavior (Resume &amp; Notifications)</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            <div class="field"><label>Start Extra Args (space-separated)</label><input id="prof-agent-start-extra" placeholder="e.g. --continue" /></div>
+            <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="prof-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
+            <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="prof-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+            <div class="field"><label>Needs Input Title Cues</label><textarea id="prof-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
+            <div class="field"><label>Working Title Cues</label><textarea id="prof-agent-working-cues" rows="2" placeholder="Working"></textarea></div>
+            <div class="field"><label>Ready Title Cues</label><textarea id="prof-agent-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+          </div>
+        </details>
         <div class="modal-ftr">
           <button data-action="close-profile-form">Cancel</button>
           <button id="btn-save-profile" class="primary" data-action="save-profile-form">Save Profile</button>
@@ -742,6 +783,39 @@
     <div class="quick-open-card">
       <input id="quick-open-input" class="quick-open-input" placeholder="Quick Open file by name or path (Ctrl+P)…" autocomplete="off" />
       <div id="quick-open-list" class="quick-open-list"></div>
+    </div>
+  </div>
+
+  <!-- Live Session Settings Modal -->
+  <div id="session-settings-modal" class="modal-bg" data-action="backdrop-close-modals">
+    <div class="modal" style="max-width:520px">
+      <div class="modal-hdr">
+        <span id="session-settings-title">⚙️ Session Settings</span>
+        <button type="button" class="icon-btn" data-action="close-modals">✕</button>
+      </div>
+      <input type="hidden" id="live-sess-id" />
+      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+        <input type="checkbox" id="live-sess-image-paste" />
+        Supports image pasting (enables Whiteboard)
+      </label>
+      <div class="field">
+        <label>Image Paste Mode</label>
+        <select id="live-sess-image-paste-mode">
+          <option value="auto">Auto (infer from command)</option>
+          <option value="bracketed_path">Bracketed Path (agy)</option>
+          <option value="at_path">@Path (gemini)</option>
+          <option value="disabled">Disabled</option>
+        </select>
+      </div>
+      <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="live-sess-resume" placeholder="e.g. agy --resume {session_id}" /></div>
+      <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+      <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
+      <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
+      <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+      <div class="modal-ftr">
+        <button type="button" data-action="close-modals">Cancel</button>
+        <button type="button" id="btn-save-session-settings" class="primary" data-action="save-session-settings">Save Settings</button>
+      </div>
     </div>
   </div>
 

@@ -25,6 +25,75 @@ pub enum ImagePasteMode {
     Disabled,
 }
 
+/// Per-profile / per-session declarative agent lifecycle & notification behavior.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentBehavior {
+    #[serde(default)]
+    pub start_extra_argv: Vec<String>,
+    #[serde(default)]
+    pub resume_argv: Vec<String>,
+    #[serde(default)]
+    pub detect_fd_globs: Vec<String>,
+    #[serde(default)]
+    pub needs_input_title_cues: Vec<String>,
+    #[serde(default)]
+    pub working_title_cues: Vec<String>,
+    #[serde(default)]
+    pub ready_title_cues: Vec<String>,
+}
+
+impl AgentBehavior {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.start_extra_argv.is_empty()
+            && self.resume_argv.is_empty()
+            && self.detect_fd_globs.is_empty()
+            && self.needs_input_title_cues.is_empty()
+            && self.working_title_cues.is_empty()
+            && self.ready_title_cues.is_empty()
+    }
+
+    #[must_use]
+    pub fn agy() -> Self {
+        Self {
+            start_extra_argv: Vec::new(),
+            resume_argv: vec![
+                "agy".to_owned(),
+                "--resume".to_owned(),
+                "{session_id}".to_owned(),
+            ],
+            detect_fd_globs: vec![
+                "*/presence/{session_id}.lock".to_owned(),
+                "*/conversations/{session_id}.db".to_owned(),
+            ],
+            needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
+            working_title_cues: Vec::new(),
+            ready_title_cues: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn gemini() -> Self {
+        Self {
+            start_extra_argv: vec![
+                "--session-id".to_owned(),
+                "{session_id}".to_owned(),
+                "--include-directories".to_owned(),
+                "{whiteboard_cache_dir}".to_owned(),
+            ],
+            resume_argv: vec![
+                "gemini".to_owned(),
+                "--resume".to_owned(),
+                "{session_id}".to_owned(),
+            ],
+            detect_fd_globs: Vec::new(),
+            needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
+            working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
+            ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
+        }
+    }
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -45,6 +114,20 @@ pub struct SessionProfile {
     pub supports_image_paste: bool,
     #[serde(default)]
     pub image_paste_mode: ImagePasteMode,
+    #[serde(default)]
+    pub agent: AgentBehavior,
+}
+
+/// Live-editable runtime settings for a running session (excluding startup-only `start_extra_argv`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRuntimeSettings {
+    pub supports_image_paste: bool,
+    pub image_paste_mode: ImagePasteMode,
+    pub resume_argv: Vec<String>,
+    pub detect_fd_globs: Vec<String>,
+    pub needs_input_title_cues: Vec<String>,
+    pub working_title_cues: Vec<String>,
+    pub ready_title_cues: Vec<String>,
 }
 
 /// Head-Chef supervision state for an Execution Session.
@@ -77,6 +160,8 @@ pub struct SessionMetadata {
     #[serde(default)]
     pub image_paste_mode: ImagePasteMode,
     #[serde(default)]
+    pub agent: AgentBehavior,
+    #[serde(default)]
     pub argv: Vec<String>,
     #[serde(default)]
     pub working_dir: Option<String>,
@@ -105,6 +190,8 @@ pub struct RecoverableSession {
     #[serde(default)]
     pub image_paste_mode: ImagePasteMode,
     #[serde(default)]
+    pub agent: AgentBehavior,
+    #[serde(default)]
     pub working_dir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
@@ -125,6 +212,7 @@ impl From<&SessionMetadata> for RecoverableSession {
             mouse_mode: meta.mouse_mode,
             supports_image_paste: meta.supports_image_paste,
             image_paste_mode: meta.image_paste_mode,
+            agent: meta.agent.clone(),
             working_dir: meta.working_dir.clone(),
             env: meta.env.clone(),
             resume_id: meta.resume_id.clone(),

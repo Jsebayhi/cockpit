@@ -152,6 +152,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             patch(api::update_session_image_paste),
         )
         .route(
+            "/api/v1/sessions/{id}/settings",
+            patch(api::update_session_settings),
+        )
+        .route(
             "/api/v1/sessions/{id}/whiteboard",
             get(api::get_session_whiteboard),
         )

@@ -429,6 +429,7 @@ impl CockpitState {
                     mouse_mode: true,
                     supports_image_paste: false,
                     image_paste_mode: crate::ImagePasteMode::Disabled,
+                    agent: crate::AgentBehavior::default(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -440,7 +441,8 @@ impl CockpitState {
                     env: HashMap::new(),
                     mouse_mode: true,
                     supports_image_paste: true,
-                    image_paste_mode: crate::ImagePasteMode::Auto,
+                    image_paste_mode: crate::ImagePasteMode::BracketedPath,
+                    agent: crate::AgentBehavior::agy(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -452,7 +454,8 @@ impl CockpitState {
                     env: HashMap::new(),
                     mouse_mode: true,
                     supports_image_paste: true,
-                    image_paste_mode: crate::ImagePasteMode::Auto,
+                    image_paste_mode: crate::ImagePasteMode::AtPath,
+                    agent: crate::AgentBehavior::gemini(),
                 },
             ]);
         }
@@ -701,6 +704,7 @@ impl CockpitState {
             mouse_mode: true,
             supports_image_paste: false,
             image_paste_mode: crate::ImagePasteMode::Auto,
+            agent: crate::AgentBehavior::default(),
             argv: Vec::new(),
             working_dir: None,
             env: HashMap::new(),
@@ -767,6 +771,131 @@ impl CockpitState {
         meta.supports_image_paste = supports_image_paste;
         meta.image_paste_mode = image_paste_mode;
         Ok(())
+    }
+
+    pub fn set_session_agent_behavior(
+        &mut self,
+        session_id: SessionId,
+        agent: crate::AgentBehavior,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.agent = agent;
+        Ok(())
+    }
+
+    pub fn update_session_runtime_settings(
+        &mut self,
+        session_id: SessionId,
+        settings: crate::SessionRuntimeSettings,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.supports_image_paste = settings.supports_image_paste;
+        meta.image_paste_mode = settings.image_paste_mode;
+        meta.agent.resume_argv = settings.resume_argv;
+        meta.agent.detect_fd_globs = settings.detect_fd_globs;
+        meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
+        meta.agent.working_title_cues = settings.working_title_cues;
+        meta.agent.ready_title_cues = settings.ready_title_cues;
+        Ok(())
+    }
+
+    /// One-shot migration backfilling legacy `agy` and `gemini` profiles, live sessions,
+    /// and recoverable sessions that predate profile-fused `AgentBehavior`.
+    pub fn migrate_legacy_agent_configs(&mut self) -> bool {
+        fn bin_name(command: &str, argv: &[String]) -> String {
+            let first = argv
+                .first()
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(command)
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            first.rsplit('/').next().unwrap_or(first).to_owned()
+        }
+
+        let mut changed = false;
+        for prof in &mut self.profiles {
+            let bin = bin_name(&prof.command, &[]);
+            if prof.agent.is_empty() {
+                if bin == "agy" {
+                    prof.agent = crate::AgentBehavior::agy();
+                    prof.supports_image_paste = true;
+                    prof.image_paste_mode = crate::ImagePasteMode::BracketedPath;
+                    changed = true;
+                } else if bin == "gemini" {
+                    prof.agent = crate::AgentBehavior::gemini();
+                    prof.supports_image_paste = true;
+                    prof.image_paste_mode = crate::ImagePasteMode::AtPath;
+                    changed = true;
+                }
+            }
+            if prof.supports_image_paste && prof.image_paste_mode == crate::ImagePasteMode::Auto {
+                prof.image_paste_mode = if bin == "gemini" {
+                    crate::ImagePasteMode::AtPath
+                } else {
+                    crate::ImagePasteMode::BracketedPath
+                };
+                changed = true;
+            }
+        }
+        for sess in &mut self.sessions {
+            let bin = bin_name(&sess.command, &sess.argv);
+            if sess.agent.is_empty() {
+                if bin == "agy" {
+                    sess.agent = crate::AgentBehavior::agy();
+                    sess.supports_image_paste = true;
+                    sess.image_paste_mode = crate::ImagePasteMode::BracketedPath;
+                    changed = true;
+                } else if bin == "gemini" {
+                    sess.agent = crate::AgentBehavior::gemini();
+                    sess.supports_image_paste = true;
+                    sess.image_paste_mode = crate::ImagePasteMode::AtPath;
+                    changed = true;
+                }
+            }
+            if sess.supports_image_paste && sess.image_paste_mode == crate::ImagePasteMode::Auto {
+                sess.image_paste_mode = if bin == "gemini" {
+                    crate::ImagePasteMode::AtPath
+                } else {
+                    crate::ImagePasteMode::BracketedPath
+                };
+                changed = true;
+            }
+        }
+        for rec in &mut self.recoverable_sessions {
+            let bin = bin_name(&rec.command, &rec.argv);
+            if rec.agent.is_empty() {
+                if bin == "agy" {
+                    rec.agent = crate::AgentBehavior::agy();
+                    rec.supports_image_paste = true;
+                    rec.image_paste_mode = crate::ImagePasteMode::BracketedPath;
+                    changed = true;
+                } else if bin == "gemini" {
+                    rec.agent = crate::AgentBehavior::gemini();
+                    rec.supports_image_paste = true;
+                    rec.image_paste_mode = crate::ImagePasteMode::AtPath;
+                    changed = true;
+                }
+            }
+            if rec.supports_image_paste && rec.image_paste_mode == crate::ImagePasteMode::Auto {
+                rec.image_paste_mode = if bin == "gemini" {
+                    crate::ImagePasteMode::AtPath
+                } else {
+                    crate::ImagePasteMode::BracketedPath
+                };
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn set_session_launch_metadata(

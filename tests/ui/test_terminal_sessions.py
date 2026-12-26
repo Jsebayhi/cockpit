@@ -142,6 +142,56 @@ def test_profile_full_crud_and_wizard_application(ensure_demo_workspace: str, pa
     expect(page.locator("#profiles-grid .profile-card", has_text="Custom Agy v2")).to_have_count(0)
 
 
+def test_profile_agent_behavior_and_live_session_settings_modal(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify AgentBehavior configuration on Profiles, Wizard application, and live Session Settings modal."""
+    page.locator("#btn-profiles-modal").click()
+    expect(page.locator("#profiles-modal")).to_be_visible()
+
+    page.locator("#btn-new-profile").click()
+    page.fill("#prof-name", "Agent Wrapper")
+    page.fill("#prof-cmd", "bash")
+    page.select_option("#prof-image-paste-mode", "at_path")
+    page.locator("#prof-agent-details summary").click()
+    page.fill("#prof-agent-resume", "wrapper --resume {session_id}")
+    page.fill("#prof-agent-ready-cues", "DONE")
+    page.locator("#btn-save-profile").click()
+
+    wrapper_card = page.locator("#profiles-grid .profile-card", has_text="Agent Wrapper")
+    expect(wrapper_card).to_be_visible()
+    wrapper_card.locator('[data-edit="1"]').click()
+    expect(page.locator("#prof-image-paste-mode")).to_have_value("at_path")
+    expect(page.locator("#prof-agent-resume")).to_have_value("wrapper --resume {session_id}")
+    expect(page.locator("#prof-agent-ready-cues")).to_have_value("DONE")
+    page.locator("#profiles-modal .icon-btn").click()
+
+    # Launch session from the custom profile and verify wizard inherited agent behavior
+    page.locator("#btn-new-session").click()
+    page.locator("#preset-pills .preset-pill", has_text="Agent Wrapper").click()
+    expect(page.locator("#sess-image-paste-mode")).to_have_value("at_path")
+    page.locator("#sess-agent-details summary").click()
+    expect(page.locator("#sess-agent-resume")).to_have_value("wrapper --resume {session_id}")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#sess-modal")).not_to_be_visible()
+
+    # Open live Session Settings modal, mutate runtime settings, save, and verify reload persistence
+    page.locator("#btn-session-settings").click()
+    expect(page.locator("#session-settings-modal")).to_be_visible()
+    expect(page.locator("#live-sess-resume")).to_have_value("wrapper --resume {session_id}")
+    page.check("#live-sess-image-paste")
+    page.select_option("#live-sess-image-paste-mode", "bracketed_path")
+    page.fill("#live-sess-ready-cues", "READY")
+    page.locator("#btn-save-session-settings").click()
+    expect(page.locator("#session-settings-modal")).not_to_be_visible()
+
+    page.reload()
+    page.locator("#btn-session-settings").click()
+    expect(page.locator("#session-settings-modal")).to_be_visible()
+    expect(page.locator("#live-sess-image-paste")).to_be_checked()
+    expect(page.locator("#live-sess-image-paste-mode")).to_have_value("bracketed_path")
+    expect(page.locator("#live-sess-ready-cues")).to_have_value("READY")
+    page.locator("#session-settings-modal .icon-btn").click()
+
+
 def test_session_wizard_rich_options_and_folder_browser(ensure_demo_workspace: str, page: Page) -> None:
     """Verify host folder browser, .env paste, task label, and args in Session Launch Wizard."""
     page.locator("#btn-new-session").click()
@@ -492,6 +542,7 @@ def test_reboot_recovery_checklist_and_fresh_warning(make_context, sample_worksp
                         "working_dir": str(sample_workspace),
                         "env": {},
                         "resume_id": None,
+                        "agent": {"resume_argv": [str(mock_agent), "--resume", "{session_id}"]},
                     },
                     {
                         "id": s2,

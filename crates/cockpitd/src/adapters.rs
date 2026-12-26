@@ -1,197 +1,39 @@
-//! Declarative Tool Adapters (`~/.config/cockpit/agents/*.json` + built-in defaults)
-//! and zero-fork native `/proc/<pid>/fd` session-ID detection.
+//! Per-session declarative `AgentBehavior` helpers: launch argv expansion,
+//! restore command building, zero-fork `/proc/<pid>/fd` session-ID detection, and title cue matching.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
-use cockpit_core::{ImagePasteMode, RecoverableSession};
-use serde::{Deserialize, Serialize};
+use cockpit_core::{AgentBehavior, RecoverableSession};
 use uuid::Uuid;
 
-use crate::paths::cockpit_config_dir;
-
-/// Declarative per-CLI adapter describing launch ID injection, resume argv, FD detection, and title cues.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentAdapter {
-    pub name: String,
-    pub match_bin: Vec<String>,
-    #[serde(default)]
-    pub start_extra_argv: Vec<String>,
-    #[serde(default)]
-    pub resume_argv: Vec<String>,
-    #[serde(default)]
-    pub detect_fd_glob: Option<String>,
-    #[serde(default)]
-    pub detect_fd_globs: Vec<String>,
-    #[serde(default)]
-    pub needs_input_title_cues: Vec<String>,
-    #[serde(default)]
-    pub working_title_cues: Vec<String>,
-    #[serde(default)]
-    pub ready_title_cues: Vec<String>,
-    #[serde(default)]
-    pub image_paste_mode: Option<ImagePasteMode>,
-}
-
-impl AgentAdapter {
-    /// Returns deduplicated FD glob patterns ordered by priority (`detect_fd_glob` first).
-    #[must_use]
-    pub fn fd_patterns(&self) -> Vec<String> {
-        let mut patterns = Vec::new();
-        if let Some(primary) = self.detect_fd_glob.as_deref().filter(|s| !s.is_empty()) {
-            patterns.push(primary.to_owned());
-        }
-        for pat in &self.detect_fd_globs {
-            if !pat.is_empty() && !patterns.iter().any(|existing| existing == pat) {
-                patterns.push(pat.clone());
-            }
-        }
-        patterns
-    }
-}
-
-/// Built-in adapters for common CLI agents (overridable by `~/.config/cockpit/agents/*.json`).
+/// Returns `true` when `title` matches any configured `NeedsInput` cue for `behavior`.
 #[must_use]
-pub fn builtin_adapters() -> Vec<AgentAdapter> {
-    vec![
-        AgentAdapter {
-            name: "agy".to_owned(),
-            match_bin: vec!["agy".to_owned()],
-            start_extra_argv: Vec::new(),
-            resume_argv: vec![
-                "agy".to_owned(),
-                "--resume".to_owned(),
-                "{session_id}".to_owned(),
-            ],
-            detect_fd_glob: Some("*/presence/{session_id}.lock".to_owned()),
-            detect_fd_globs: vec!["*/conversations/{session_id}.db".to_owned()],
-            needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
-            working_title_cues: Vec::new(),
-            ready_title_cues: Vec::new(),
-            image_paste_mode: Some(ImagePasteMode::BracketedPath),
-        },
-        AgentAdapter {
-            name: "gemini".to_owned(),
-            match_bin: vec!["gemini".to_owned()],
-            start_extra_argv: vec![
-                "--session-id".to_owned(),
-                "{session_id}".to_owned(),
-                "--include-directories".to_owned(),
-                "{whiteboard_cache_dir}".to_owned(),
-            ],
-            resume_argv: vec![
-                "gemini".to_owned(),
-                "--resume".to_owned(),
-                "{session_id}".to_owned(),
-            ],
-            detect_fd_glob: None,
-            detect_fd_globs: Vec::new(),
-            needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
-            working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
-            ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
-            image_paste_mode: Some(ImagePasteMode::AtPath),
-        },
-    ]
-}
-
-/// Loads built-in adapters merged with any valid `*.json` overrides in `dir`.
-#[must_use]
-pub fn load_adapters_from_dir(dir: &Path) -> Vec<AgentAdapter> {
-    let mut adapters = builtin_adapters();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return adapters;
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
-        .collect();
-    files.sort();
-
-    for path in files {
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
-        match serde_json::from_str::<AgentAdapter>(&raw) {
-            Ok(custom) => {
-                if let Some(slot) = adapters.iter_mut().find(|a| a.name == custom.name) {
-                    *slot = custom;
-                } else {
-                    adapters.push(custom);
-                }
-            }
-            Err(err) => {
-                tracing::warn!("Ignoring invalid agent adapter '{}': {err}", path.display());
-            }
-        }
-    }
-    adapters
-}
-
-/// Loads adapters from `$XDG_CONFIG_HOME/cockpit/agents/*.json` merged over built-ins.
-#[must_use]
-pub fn load_adapters() -> Vec<AgentAdapter> {
-    match cockpit_config_dir() {
-        Some(dir) => load_adapters_from_dir(&dir.join("agents")),
-        None => builtin_adapters(),
-    }
-}
-
-/// Resolves the matching adapter for a command's `argv` by inspecting `argv[0]`'s binary basename.
-#[must_use]
-pub fn resolve_adapter<'a>(
-    argv: &[String],
-    adapters: &'a [AgentAdapter],
-) -> Option<&'a AgentAdapter> {
-    let first = argv.first()?.trim();
-    if first.is_empty() {
-        return None;
-    }
-    let bin = first.rsplit('/').next().unwrap_or(first);
-    adapters
+pub fn matches_needs_input_title(title: &str, behavior: &AgentBehavior) -> bool {
+    behavior
+        .needs_input_title_cues
         .iter()
-        .find(|a| a.match_bin.iter().any(|m| m == bin))
+        .any(|cue| !cue.is_empty() && title.contains(cue))
 }
 
-/// Returns `true` when `title` matches any configured `NeedsInput` cue for `adapter`
-/// (falling back to generic cues when no adapter is matched).
+/// Returns `true` when `title` matches any configured `Idle`/ready cue for `behavior`.
 #[must_use]
-pub fn matches_needs_input_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
-    match adapter {
-        Some(ad) => ad
-            .needs_input_title_cues
-            .iter()
-            .any(|cue| !cue.is_empty() && title.contains(cue)),
-        None => title.contains("Action Required") || title.contains('✋'),
-    }
+pub fn matches_ready_title(title: &str, behavior: &AgentBehavior) -> bool {
+    behavior
+        .ready_title_cues
+        .iter()
+        .any(|cue| !cue.is_empty() && title.contains(cue))
 }
 
-/// Returns `true` when `title` matches any configured `Idle`/ready cue for `adapter`
-/// (falling back to generic cues when no adapter is matched).
+/// Returns `true` when `title` matches any configured `Working` cue for `behavior`.
 #[must_use]
-pub fn matches_ready_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
-    match adapter {
-        Some(ad) => ad
-            .ready_title_cues
-            .iter()
-            .any(|cue| !cue.is_empty() && title.contains(cue)),
-        None => title.contains('◇') || title.starts_with("Ready ("),
-    }
-}
-
-/// Returns `true` when `title` matches any configured `Working` cue for `adapter`
-/// (falling back to generic cues when no adapter is matched).
-#[must_use]
-pub fn matches_working_title(title: &str, adapter: Option<&AgentAdapter>) -> bool {
-    match adapter {
-        Some(ad) => ad
-            .working_title_cues
-            .iter()
-            .any(|cue| !cue.is_empty() && title.contains(cue)),
-        None => title.contains('✦') || title.contains("Working…"),
-    }
+pub fn matches_working_title(title: &str, behavior: &AgentBehavior) -> bool {
+    behavior
+        .working_title_cues
+        .iter()
+        .any(|cue| !cue.is_empty() && title.contains(cue))
 }
 
 /// Validates that a captured or injected resume ID is safe for argv interpolation (no leading `-`, no shell metachars).
@@ -205,38 +47,35 @@ pub fn is_safe_resume_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Expands `adapter.start_extra_argv` (if any) when launching a fresh session.
+/// Expands `behavior.start_extra_argv` (if any) when launching a fresh session.
 #[must_use]
 pub fn prepare_launch_argv(
     raw_argv: &[String],
-    adapter: Option<&AgentAdapter>,
+    behavior: &AgentBehavior,
 ) -> (Vec<String>, Option<String>) {
     prepare_launch_argv_with_cache(
         raw_argv,
-        adapter,
+        behavior,
         crate::paths::whiteboard_cache_dir().as_deref(),
     )
 }
 
-/// Expands `adapter.start_extra_argv` with optional `{whiteboard_cache_dir}` substitution.
+/// Expands `behavior.start_extra_argv` with optional `{whiteboard_cache_dir}` substitution.
 #[must_use]
 pub fn prepare_launch_argv_with_cache(
     raw_argv: &[String],
-    adapter: Option<&AgentAdapter>,
+    behavior: &AgentBehavior,
     whiteboard_cache_dir: Option<&Path>,
 ) -> (Vec<String>, Option<String>) {
     let mut out = raw_argv.to_vec();
-    let Some(ad) = adapter else {
-        return (out, None);
-    };
-    if ad.start_extra_argv.is_empty() {
+    if behavior.start_extra_argv.is_empty() {
         return (out, None);
     }
     let already_has_id_flag = out
         .iter()
         .any(|a| a == "--session-id" || a == "--resume" || a == "-r");
     let uses_placeholder = !already_has_id_flag
-        && ad
+        && behavior
             .start_extra_argv
             .iter()
             .any(|a| a.contains("{session_id}"));
@@ -247,11 +86,11 @@ pub fn prepare_launch_argv_with_cache(
     };
     let cache_dir_str = whiteboard_cache_dir.and_then(|p| p.to_str());
     let mut idx = 0_usize;
-    while idx < ad.start_extra_argv.len() {
-        let Some(extra) = ad.start_extra_argv.get(idx) else {
+    while idx < behavior.start_extra_argv.len() {
+        let Some(extra) = behavior.start_extra_argv.get(idx) else {
             break;
         };
-        let next_opt = ad.start_extra_argv.get(idx.saturating_add(1));
+        let next_opt = behavior.start_extra_argv.get(idx.saturating_add(1));
         if already_has_id_flag && next_opt.is_some_and(|n| n.contains("{session_id}")) {
             idx = idx.saturating_add(2);
             continue;
@@ -407,25 +246,27 @@ pub fn parse_command_line(raw: &str) -> Vec<String> {
 #[must_use]
 pub fn build_restore_argv(
     rec: &RecoverableSession,
-    adapter: Option<&AgentAdapter>,
+    whiteboard_cache_dir: Option<&Path>,
 ) -> (Vec<String>, Option<String>, Option<String>) {
     let start_argv = base_start_argv(rec);
-    let Some(ad) = adapter else {
-        return (start_argv, None, None);
-    };
-    if ad.resume_argv.is_empty() {
-        return prepare_launch_argv(&start_argv, Some(ad)).pipe_with_warning(None);
+    let behavior = &rec.agent;
+    if behavior.resume_argv.is_empty() {
+        return prepare_launch_argv_with_cache(&start_argv, behavior, whiteboard_cache_dir)
+            .pipe_with_warning(None);
     }
 
-    let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
+    let needs_id = behavior
+        .resume_argv
+        .iter()
+        .any(|a| a.contains("{session_id}"));
     if !needs_id {
-        let mut resumed = ad.resume_argv.clone();
+        let mut resumed = behavior.resume_argv.clone();
         preserve_extra_launch_flags(&start_argv, &mut resumed);
         return (resumed, None, None);
     }
 
     if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
-        let mut resumed: Vec<String> = ad
+        let mut resumed: Vec<String> = behavior
             .resume_argv
             .iter()
             .map(|a| a.replace("{session_id}", id))
@@ -435,12 +276,14 @@ pub fn build_restore_argv(
         if !clean_start.is_empty() {
             preserve_extra_launch_flags(&start_argv, &mut clean_start);
         }
-        let (fresh, _) = prepare_launch_argv(&clean_start, Some(ad));
+        let (fresh, _) =
+            prepare_launch_argv_with_cache(&clean_start, behavior, whiteboard_cache_dir);
         let wrapped = wrap_resume_with_fresh_fallback(&resumed, &fresh);
         return (wrapped, None, None);
     }
 
-    let (fresh, new_id) = prepare_launch_argv(&start_argv, Some(ad));
+    let (fresh, new_id) =
+        prepare_launch_argv_with_cache(&start_argv, behavior, whiteboard_cache_dir);
     (
         fresh,
         new_id,
@@ -450,28 +293,31 @@ pub fn build_restore_argv(
 
 /// Returns the human-readable command preview that will run when restoring `rec`.
 #[must_use]
-pub fn preview_restore_command(rec: &RecoverableSession, adapter: Option<&AgentAdapter>) -> String {
+pub fn preview_restore_command(rec: &RecoverableSession) -> String {
     let start_argv = base_start_argv(rec);
-    let preview_argv = match adapter {
-        Some(ad) if !ad.resume_argv.is_empty() => {
-            let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
-            if !needs_id {
-                let mut resumed = ad.resume_argv.clone();
-                preserve_extra_launch_flags(&start_argv, &mut resumed);
-                resumed
-            } else if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
-                let mut resumed: Vec<String> = ad
-                    .resume_argv
-                    .iter()
-                    .map(|a| a.replace("{session_id}", id))
-                    .collect();
-                preserve_extra_launch_flags(&start_argv, &mut resumed);
-                resumed
-            } else {
-                start_argv
-            }
+    let behavior = &rec.agent;
+    let preview_argv = if !behavior.resume_argv.is_empty() {
+        let needs_id = behavior
+            .resume_argv
+            .iter()
+            .any(|a| a.contains("{session_id}"));
+        if !needs_id {
+            let mut resumed = behavior.resume_argv.clone();
+            preserve_extra_launch_flags(&start_argv, &mut resumed);
+            resumed
+        } else if let Some(id) = rec.resume_id.as_deref().filter(|id| is_safe_resume_id(id)) {
+            let mut resumed: Vec<String> = behavior
+                .resume_argv
+                .iter()
+                .map(|a| a.replace("{session_id}", id))
+                .collect();
+            preserve_extra_launch_flags(&start_argv, &mut resumed);
+            resumed
+        } else {
+            start_argv
         }
-        _ => start_argv,
+    } else {
+        start_argv
     };
     format_command_preview(&preview_argv)
 }
@@ -494,15 +340,15 @@ impl TupleExt for (Vec<String>, Option<String>) {
 
 /// Returns whether a recoverable session can resume a saved conversation vs. starting fresh.
 #[must_use]
-pub fn classify_recoverable(rec: &RecoverableSession, adapters: &[AgentAdapter]) -> (bool, bool) {
-    let start_argv = base_start_argv(rec);
-    let Some(ad) = resolve_adapter(&start_argv, adapters) else {
-        return (false, false);
-    };
-    if ad.resume_argv.is_empty() {
+pub fn classify_recoverable(rec: &RecoverableSession) -> (bool, bool) {
+    if rec.agent.resume_argv.is_empty() {
         return (false, false);
     }
-    let needs_id = ad.resume_argv.iter().any(|a| a.contains("{session_id}"));
+    let needs_id = rec
+        .agent
+        .resume_argv
+        .iter()
+        .any(|a| a.contains("{session_id}"));
     if !needs_id {
         return (true, false);
     }
@@ -612,8 +458,10 @@ fn detect_fd_glob_in_proc(proc_root: &Path, pane_pid: u32, pattern: &str) -> Opt
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
-    use cockpit_core::{NavigationContextId, SessionId, WorkspaceId};
+    use cockpit_core::{ImagePasteMode, NavigationContextId, SessionId, WorkspaceId};
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -632,7 +480,11 @@ mod tests {
         }
     }
 
-    fn sample_rec(argv: Vec<&str>, resume_id: Option<&str>) -> RecoverableSession {
+    fn sample_rec(
+        argv: Vec<&str>,
+        resume_id: Option<&str>,
+        agent: AgentBehavior,
+    ) -> RecoverableSession {
         RecoverableSession {
             id: SessionId::new(),
             workspace_id: WorkspaceId::new(),
@@ -643,7 +495,8 @@ mod tests {
             argv: argv.into_iter().map(str::to_owned).collect(),
             mouse_mode: true,
             supports_image_paste: true,
-            image_paste_mode: ImagePasteMode::Auto,
+            image_paste_mode: ImagePasteMode::BracketedPath,
+            agent,
             working_dir: None,
             env: std::collections::HashMap::new(),
             resume_id: resume_id.map(str::to_owned),
@@ -651,47 +504,34 @@ mod tests {
     }
 
     #[test]
-    fn adapter_resolution_and_argv_builders_preserve_quotes_and_fallback(
+    fn agent_behavior_and_argv_builders_preserve_quotes_and_fallback(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let adapters = builtin_adapters();
-        let agy_argv = vec![
-            "/usr/local/bin/agy".to_owned(),
-            "--model".to_owned(),
-            "pro".to_owned(),
-        ];
-        let agy_ad = resolve_adapter(&agy_argv, &adapters).ok_or("agy adapter")?;
-        assert_eq!(agy_ad.name, "agy");
+        let agy_b = AgentBehavior::agy();
         assert!(matches_needs_input_title(
             "⚑ 1 needs you · Antigravity CLI · Task",
-            Some(agy_ad)
+            &agy_b
         ));
-        assert!(!matches_ready_title("◇ Ready", Some(agy_ad)));
+        assert!(!matches_ready_title("◇ Ready", &agy_b));
 
         let gem_argv = vec![
             "gemini".to_owned(),
             "-p".to_owned(),
             "fix bug with spaces".to_owned(),
         ];
-        let gem_ad = resolve_adapter(&gem_argv, &adapters).ok_or("gemini adapter")?;
-        assert!(matches_needs_input_title(
-            "✋ Action Required",
-            Some(gem_ad)
-        ));
-        assert!(matches_ready_title("◇  Ready (repo)", Some(gem_ad)));
-        assert!(matches_needs_input_title("✋ Action Required", None));
-        assert!(matches_ready_title("Ready (repo)", None));
-        let (launched_no_cache, gen_id) =
-            prepare_launch_argv_with_cache(&gem_argv, Some(gem_ad), None);
+        let gem_b = AgentBehavior::gemini();
+        assert!(matches_needs_input_title("✋ Action Required", &gem_b));
+        assert!(matches_ready_title("◇  Ready (repo)", &gem_b));
+        let empty_b = AgentBehavior::default();
+        assert!(!matches_needs_input_title("✋ Action Required", &empty_b));
+        assert!(!matches_ready_title("Ready (repo)", &empty_b));
+        let (launched_no_cache, gen_id) = prepare_launch_argv_with_cache(&gem_argv, &gem_b, None);
         let sid = gen_id.ok_or("generated uuid")?;
         assert_eq!(
             launched_no_cache,
             vec!["gemini", "-p", "fix bug with spaces", "--session-id", &sid]
         );
-        let (launched_with_cache, gen_id_2) = prepare_launch_argv_with_cache(
-            &gem_argv,
-            Some(gem_ad),
-            Some(Path::new("/tmp/wb-cache")),
-        );
+        let (launched_with_cache, gen_id_2) =
+            prepare_launch_argv_with_cache(&gem_argv, &gem_b, Some(Path::new("/tmp/wb-cache")));
         let sid_2 = gen_id_2.ok_or("generated uuid 2")?;
         assert_eq!(
             launched_with_cache,
@@ -707,16 +547,16 @@ mod tests {
         );
 
         // Resumed session wraps resume_argv + fresh_argv safely.
-        let rec_ok = sample_rec(vec!["agy"], Some("conv-uuid-123"));
-        let (restored, new_id, warn) = build_restore_argv(&rec_ok, Some(agy_ad));
+        let rec_ok = sample_rec(vec!["agy"], Some("conv-uuid-123"), agy_b.clone());
+        let (restored, new_id, warn) = build_restore_argv(&rec_ok, None);
         assert_eq!(new_id, None);
         assert_eq!(warn, None);
         assert_eq!(restored.first().map(String::as_str), Some("bash"));
         assert!(restored.contains(&"conv-uuid-123".to_owned()));
 
         // Missing resume_id falls back to fresh start + warning.
-        let rec_missing = sample_rec(vec!["agy"], None);
-        let (fresh, _, warn_missing) = build_restore_argv(&rec_missing, Some(agy_ad));
+        let rec_missing = sample_rec(vec!["agy"], None, agy_b);
+        let (fresh, _, warn_missing) = build_restore_argv(&rec_missing, None);
         assert_eq!(fresh, vec!["agy"]);
         assert!(warn_missing.is_some());
 
@@ -728,29 +568,24 @@ mod tests {
     }
 
     #[test]
-    fn load_adapters_from_dir_overrides_builtin_and_detect_fd_glob_picks_newest(
+    fn custom_behavior_cues_and_detect_fd_glob_pick_newest(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = TestDir::new("cockpit-adapters-test")?;
-        let custom_json = serde_json::json!({
-            "name": "agy",
-            "match_bin": ["agy"],
-            "resume_argv": ["agy", "--conversation", "{session_id}"],
-            "detect_fd_glob": "*/presence/{session_id}.lock",
-            "needs_input_title_cues": ["", "NEEDS_USER"],
-            "ready_title_cues": ["", "READY_NOW"]
-        });
-        fs::write(dir.path().join("agy.json"), custom_json.to_string())?;
-        let loaded = load_adapters_from_dir(dir.path());
-        let agy = loaded.iter().find(|a| a.name == "agy").ok_or("agy")?;
-        assert_eq!(
-            agy.resume_argv,
-            vec!["agy", "--conversation", "{session_id}"]
-        );
-        // Empty cues must be ignored while configured cues match.
-        assert!(!matches_needs_input_title("normal title", Some(agy)));
-        assert!(matches_needs_input_title("cli: NEEDS_USER", Some(agy)));
-        assert!(!matches_ready_title("normal title", Some(agy)));
-        assert!(matches_ready_title("cli: READY_NOW", Some(agy)));
+        let custom = AgentBehavior {
+            resume_argv: vec![
+                "agy".to_owned(),
+                "--conversation".to_owned(),
+                "{session_id}".to_owned(),
+            ],
+            detect_fd_globs: vec!["*/presence/{session_id}.lock".to_owned()],
+            needs_input_title_cues: vec!["".to_owned(), "NEEDS_USER".to_owned()],
+            ready_title_cues: vec!["".to_owned(), "READY_NOW".to_owned()],
+            ..AgentBehavior::default()
+        };
+        assert!(!matches_needs_input_title("normal title", &custom));
+        assert!(matches_needs_input_title("cli: NEEDS_USER", &custom));
+        assert!(!matches_ready_title("normal title", &custom));
+        assert!(matches_ready_title("cli: READY_NOW", &custom));
 
         // Simulate /proc/<pid>/fd and /proc/<child>/fd with two lockfiles
         let proc_dir = dir.path().join("proc");
@@ -811,8 +646,6 @@ mod tests {
         }
 
         // Verify extra launch flags are preserved on resume and stripped of stale session IDs
-        let builtins = builtin_adapters();
-        let gem = resolve_adapter(&["gemini".to_owned()], &builtins).ok_or("gemini")?;
         let rec = RecoverableSession {
             id: cockpit_core::SessionId::new(),
             workspace_id: cockpit_core::WorkspaceId::new(),
@@ -833,14 +666,15 @@ mod tests {
             resume_id: Some("12345678-1234-1234-1234-1234567890ab".to_owned()),
             mouse_mode: true,
             supports_image_paste: true,
-            image_paste_mode: ImagePasteMode::Auto,
+            image_paste_mode: ImagePasteMode::AtPath,
+            agent: AgentBehavior::gemini(),
         };
-        let preview = preview_restore_command(&rec, Some(gem));
+        let preview = preview_restore_command(&rec);
         assert_eq!(
             preview,
             "gemini --resume 12345678-1234-1234-1234-1234567890ab --model gemini-2.5-pro --yolo"
         );
-        let (wrapped, _, _) = build_restore_argv(&rec, Some(gem));
+        let (wrapped, _, _) = build_restore_argv(&rec, None);
         assert!(wrapped.contains(&"--model".to_owned()));
         assert!(wrapped.contains(&"--yolo".to_owned()));
         assert!(!wrapped.contains(&"old-id".to_owned()));

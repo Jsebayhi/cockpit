@@ -527,6 +527,7 @@ async fn reboot_recovery_restore_discard_and_dismiss_warning_work(
         std::collections::HashMap::new(),
         None,
     )?;
+    initial.set_session_agent_behavior(s_agy, cockpit_core::AgentBehavior::agy())?;
 
     let s_bash = SessionId::new();
     initial.register_session(s_bash, ws_id, "bash-task", "bash")?;
