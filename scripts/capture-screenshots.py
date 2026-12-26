@@ -159,6 +159,7 @@ def main() -> None:
                 "command": "bash",
                 "args": ["--norc", "-c", demo_script],
                 "mouse_mode": True,
+                "supports_image_paste": True,
             },
         )
         api_post(
@@ -190,12 +191,39 @@ def main() -> None:
                 pg.wait_for_timeout(1500)
                 pg.screenshot(path=str(ASSETS_DIR / "desktop-studio.png"))
 
-                # 2. Sketchpad screenshot
-                pg.locator('#file-tree .tree-node[data-path="docs"]').click()
-                pg.locator('#file-tree .tree-node[data-path="docs/architecture.sketch.json"]').wait_for(state="visible", timeout=10000)
-                pg.locator('#file-tree .tree-node[data-path="docs/architecture.sketch.json"]').click()
-                pg.wait_for_timeout(1000)
-                pg.screenshot(path=str(ASSETS_DIR / "sketchpad.png"))
+                # 2. Session Whiteboard screenshot (docked over editor with v1/v2 history + pasted PNG path in terminal)
+                pg.locator("#btn-whiteboard").click()
+                pg.locator("#wb-overlay").wait_for(state="visible", timeout=5000)
+                cbox = pg.locator("#wb-canvas-host canvas").bounding_box()
+                assert cbox is not None
+                pg.locator('.wb-toolbar [data-wb-tool="box"]').click()
+                pg.mouse.move(cbox["x"] + 90, cbox["y"] + 80)
+                pg.mouse.down()
+                pg.mouse.move(cbox["x"] + 230, cbox["y"] + 160, steps=4)
+                pg.mouse.up()
+                pg.locator("#wb-btn-validate").click()
+                pg.locator("#wb-overlay").wait_for(state="hidden", timeout=5000)
+
+                pg.locator("#btn-whiteboard").click()
+                pg.locator("#wb-overlay").wait_for(state="visible", timeout=5000)
+                pg.locator('.wb-toolbar [data-wb-tool="arrow"]').click()
+                pg.mouse.move(cbox["x"] + 230, cbox["y"] + 120)
+                pg.mouse.down()
+                pg.mouse.move(cbox["x"] + 340, cbox["y"] + 120, steps=4)
+                pg.mouse.up()
+                pg.locator('.wb-toolbar [data-wb-tool="box"]').click()
+                pg.mouse.move(cbox["x"] + 350, cbox["y"] + 80)
+                pg.mouse.down()
+                pg.mouse.move(cbox["x"] + 490, cbox["y"] + 160, steps=4)
+                pg.mouse.up()
+                pg.locator("#wb-btn-validate").click()
+                pg.locator("#wb-overlay").wait_for(state="hidden", timeout=5000)
+
+                pg.locator("#btn-whiteboard").click()
+                pg.locator("#wb-overlay").wait_for(state="visible", timeout=5000)
+                pg.locator("#wb-hist-toggle").click()
+                pg.wait_for_timeout(800)
+                pg.screenshot(path=str(ASSETS_DIR / "whiteboard.png"))
                 ctx.close()
 
                 # 3. Mobile PWA screenshot

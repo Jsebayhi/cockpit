@@ -10,7 +10,7 @@
 
 Running three AI coding agents in parallel is easy. Keeping track of which files, specs, browser tabs, and prompts belong to which agent is the real bottleneck.
 
-**In Cockpit, switching sessions switches your entire context.** Jump from one agent to another and your open files, split panes, notes, and web tabs follow you—without a heavy IDE getting in the way (no LSP, no debugger, no extension marketplace, no Git GUI).
+**In Cockpit, switching sessions switches your entire context.** Jump from one agent to another and your open files, split panes, whiteboards, and web tabs follow you—without a heavy IDE getting in the way (no LSP, no debugger, no extension marketplace, no Git GUI).
 
 ## Quick Start (Linux)
 
@@ -48,13 +48,14 @@ Add a workspace folder and click **`+ New Session`**.
 
 ## What You Get
 
-- **Context-Aware Sessions (`NavigationContext`):** Each session attaches to its own open files, split panes, folder tree, and web tabs—switch agents and your workspace follows, or share named contexts across sessions.
+- **Context-Aware Sessions (`NavigationContext`):** Each session binds to its own files, splits, folder tree, and web tabs—switch agents and your workspace follows, or share named contexts.
+- **Session Whiteboard & Visual Prompting:** Sketch diagrams, UI tweaks, or freehand notes per session—from desktop, graphics tablet, or phone—and paste directly into your active CLI agent prompt with versioned history and zero repo clutter.
 - **Attention Alerts & Notifications:** Know at a glance when an agent is `Working`, `Idle`, or `NeedsInput`, with desktop and mobile notifications so you only look up when needed.
 - **Reboot Recovery & Resume:** Restore sessions onto their original contexts after a reboot or restart, preserving custom launch flags with inspectable, editable restore commands.
 - **Safe Co-Editing Alongside Agents:** Open files refresh automatically when an agent edits them on disk—or show a non-destructive Reload/Keep banner if you have unsaved changes.
-- **Editor, Viewers & Multi-Root Files:** Monaco editor with split view, synced Markdown preview, inline image/SVG/PDF viewers, Quick Open, drag-and-drop file management, and click-to-open `file:line` terminal links.
+- **Editor & Viewers:** Monaco with split view, synced Markdown preview, inline image/SVG/PDF viewers, Quick Open, and click-to-open `file:line` links.
 - **Authenticated Web Tabs (`BrowsingContext`):** Open docs, slides, or dashboards inside Cockpit using isolated browser profiles—sign in once, use from any device.
-- **Zero-Interruption Upgrades & Multi-Device Access:** Running agent sessions survive daemon restarts and upgrades untouched. Open Cockpit simultaneously on desktop, LAN, and phone—each browser keeps its own independent view.
+- **Independent Multi-Device Views:** Open Cockpit simultaneously on desktop, LAN, and phone—each browser keeps its own active session and layout.
 - **Default-Deny Networking:** Localhost-only by default, with opt-in password-protected Home LAN HTTPS (pinned to your router) and an isolated userspace Tailscale plugin.
 
 ## Core Domain Model
@@ -86,10 +87,10 @@ Cockpit is built around four decoupled primitives:
 
 ## Visual Tour
 
-### Built-In Sketchpad & Image Annotator
-Sketch diagrams (boxes, cylinders, ovals, arrows, or tablet pen freehand) or annotate any screenshot, save `.png` + `.sketch.json`, and drop the file path straight into your active agent prompt.
+### Session Whiteboard & Diagramming
+When a quick sketch beats three paragraphs of prompt text, open a session's whiteboard from desktop, tablet, or phone, draw, and paste straight into your active agent terminal—no throwaway files in `git status`. Browse versioned snapshots (`v1`, `v2`, …) to rewind and iterate, export to your repo only when worth keeping, or open any workspace screenshot in the same canvas to annotate it (`.png` + `.sketch.json`).
 
-![Cockpit Sketchpad](docs/assets/sketchpad.png)
+![Cockpit Session Whiteboard](docs/assets/whiteboard.png)
 
 ### Mobile PWA
 Installable phone interface with a bottom dock, terminal key bar (`Esc`, `Tab`, `^C`, arrows, sticky `Ctrl`), optional prompt composer, smooth scrollback, and clean reconnects.

@@ -42,6 +42,7 @@ Run these in order:
 ## 4. How to Explain Cockpit to the User
 
 - **Core model (`Workspace` -> `NavigationContext` -> `Session` & `BrowsingContext`):** Each agent session attaches to a `NavigationContext` (open files, splits, web tabs). Switching agents switches the full context.
+- **Session Whiteboard:** Each session has a built-in versioned whiteboard (desktop, tablet, or phone) that pastes drawings directly into the active CLI agent prompt without cluttering the Git working tree.
 - **Standalone desktop window:** In Chrome, Brave, or Edge, click the **"Install Cockpit"** icon in the address bar once to get a dedicated frameless window and dock icon. Closing the window leaves `cockpitd` and all running agents alive in the background.
 - **Security:** `cockpitd` binds strictly to `127.0.0.1:7000` by default. Home LAN HTTPS (Argon2id password + router-MAC pinning) and the Tailscale remote plugin (`plugins/tailscale/README.md`) are opt-in.
 
