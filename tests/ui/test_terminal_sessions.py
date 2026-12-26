@@ -173,12 +173,14 @@ def test_profile_agent_behavior_and_live_session_settings_modal(ensure_demo_work
     page.locator("#btn-submit-session").click()
     expect(page.locator("#sess-modal")).not_to_be_visible()
 
-    # Open live Session Settings modal, mutate runtime settings, save, and verify reload persistence
+    # Open live Session Settings modal, mutate runtime settings + notify triggers, save, and verify reload persistence
     page.locator("#btn-session-settings").click()
     expect(page.locator("#session-settings-modal")).to_be_visible()
+    page.locator("#live-sess-notify-chips .notify-chip", has_text="Working").click()
     expect(page.locator("#live-sess-resume")).to_have_value("wrapper --resume {session_id}")
     page.check("#live-sess-image-paste")
     page.select_option("#live-sess-image-paste-mode", "bracketed_path")
+    page.locator("#live-sess-advanced-details summary").click()
     page.fill("#live-sess-ready-cues", "READY")
     page.locator("#btn-save-session-settings").click()
     expect(page.locator("#session-settings-modal")).not_to_be_visible()
@@ -186,10 +188,59 @@ def test_profile_agent_behavior_and_live_session_settings_modal(ensure_demo_work
     page.reload()
     page.locator("#btn-session-settings").click()
     expect(page.locator("#session-settings-modal")).to_be_visible()
+    expect(page.locator("#live-sess-notify-chips .notify-chip", has_text="Working")).to_have_class(re.compile("active"))
     expect(page.locator("#live-sess-image-paste")).to_be_checked()
     expect(page.locator("#live-sess-image-paste-mode")).to_have_value("bracketed_path")
+    page.locator("#live-sess-advanced-details summary").click()
     expect(page.locator("#live-sess-ready-cues")).to_have_value("READY")
     page.locator("#session-settings-modal .icon-btn").click()
+
+
+def test_suspend_resume_and_archive_search_lifecycle(ensure_demo_workspace: str, page: Page) -> None:
+    """Verify Suspend -> Suspended Popover -> Resume and Archive -> Search -> Resume -> Delete."""
+    page.locator("#btn-new-session").click()
+    page.fill("#sess-name", "lifecycle-demo")
+    page.fill("#sess-cmd", "bash --norc")
+    page.locator("#sess-agent-details summary").click()
+    page.fill("#sess-agent-resume", "bash --norc")
+    page.locator("#btn-submit-session").click()
+    expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
+
+    # Suspend active session
+    expect(page.locator("#btn-suspend-session")).to_be_enabled()
+    page.locator("#btn-suspend-session").click()
+    expect(page.locator("#btn-open-suspended")).to_be_visible()
+    expect(page.locator("#btn-open-suspended")).to_contain_text("1")
+
+    # Resume from Suspended Popover
+    page.locator("#btn-open-suspended").click()
+    expect(page.locator("#suspended-popover")).to_be_visible()
+    page.locator("#suspended-popover .suspended-row", has_text="lifecycle-demo").locator("button", has_text="Resume").click()
+    expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
+    expect(page.locator("#btn-open-suspended")).not_to_be_visible()
+
+    # Archive active session
+    page.locator("#btn-archive-session").click()
+    expect(page.locator("#btn-open-archive")).to_contain_text("Archive (1)")
+
+    # Search Archive and Resume
+    page.locator("#btn-open-archive").click()
+    expect(page.locator("#archive-modal")).to_be_visible()
+    page.fill("#archive-search-input", "lifecycle-demo")
+    arc_row = page.locator("#archive-results .archive-row", has_text="lifecycle-demo")
+    expect(arc_row).to_be_visible()
+    arc_row.locator("button", has_text="Resume").click()
+    expect(page.locator("#archive-modal")).not_to_be_visible()
+    expect(page.locator("#active-session-label")).to_have_text("lifecycle-demo")
+
+    # Archive again and delete permanently
+    page.locator("#btn-archive-session").click()
+    page.locator("#btn-open-archive").click()
+    page.fill("#archive-search-input", "lifecycle-demo")
+    page.once("dialog", lambda d: d.accept())
+    page.locator("#archive-results .archive-row", has_text="lifecycle-demo").locator("button[title='Delete permanently']").click()
+    expect(page.locator("#archive-results .archive-row", has_text="lifecycle-demo")).to_have_count(0)
+    page.locator("#archive-modal .icon-btn").click()
 
 
 def test_session_wizard_rich_options_and_folder_browser(ensure_demo_workspace: str, page: Page) -> None:

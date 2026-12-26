@@ -109,6 +109,8 @@ pub struct AppState {
     pub whiteboard_cache_dir: PathBuf,
     /// Single-flight lock serializing Whiteboard cache writes and GC.
     pub whiteboard_lock: Mutex<()>,
+    /// Decoupled persisted archive store (`archives.json`).
+    pub archives: Arc<Mutex<crate::archive::ArchiveStore>>,
 }
 
 fn read_idle_threshold_secs() -> u64 {
@@ -134,6 +136,14 @@ impl AppState {
                 .map_or_else(|| PathBuf::from("."), PathBuf::from)
                 .join("whiteboards-cache")
         });
+        let archives_path = store
+            .path()
+            .parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+            .join("archives.json");
+        let archives = Arc::new(Mutex::new(crate::archive::ArchiveStore::load(
+            archives_path,
+        )));
         Self {
             state: Arc::new(Mutex::new(initial_state)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -153,6 +163,7 @@ impl AppState {
             idle_threshold_secs: read_idle_threshold_secs(),
             whiteboard_cache_dir,
             whiteboard_lock: Mutex::new(()),
+            archives,
         }
     }
 
@@ -181,14 +192,14 @@ impl AppState {
         attention: AttentionState,
     ) -> Result<Option<AttentionState>, StateMutateError<cockpit_core::DomainError>> {
         let state = Arc::clone(&self.state);
-        let transition: Option<(WorkspaceId, String, AttentionState)> =
+        let transition: Option<(WorkspaceId, String, AttentionState, bool)> =
             tokio::task::spawn_blocking(move || {
                 let mut guard = state.lock().map_err(|_| StateMutateError::LockPoisoned)?;
-                let Some((workspace_id, name)) = guard
+                let Some((workspace_id, name, notify_on)) = guard
                     .sessions()
                     .iter()
                     .find(|s| s.id == session_id)
-                    .map(|s| (s.workspace_id, s.name.clone()))
+                    .map(|s| (s.workspace_id, s.name.clone(), s.notify_on.clone()))
                 else {
                     return Err(StateMutateError::Action(
                         cockpit_core::DomainError::SessionNotFound {
@@ -199,12 +210,25 @@ impl AppState {
                 Ok(guard
                     .set_session_attention(session_id, attention)
                     .map_err(StateMutateError::Action)?
-                    .map(|previous| (workspace_id, name, previous)))
+                    .map(|previous| {
+                        let should_notify = match attention {
+                            AttentionState::NeedsInput => {
+                                notify_on.contains(&AttentionState::NeedsInput)
+                            }
+                            AttentionState::Idle => {
+                                previous == AttentionState::Working
+                                    && notify_on.contains(&AttentionState::Idle)
+                            }
+                            AttentionState::Working => notify_on.contains(&AttentionState::Working),
+                            AttentionState::ReadyForReview | AttentionState::Errored => false,
+                        };
+                        (workspace_id, name, previous, should_notify)
+                    }))
             })
             .await
             .map_err(|_| StateMutateError::LockPoisoned)??;
 
-        if let Some((workspace_id, name, previous)) = transition {
+        if let Some((workspace_id, name, previous, should_notify)) = transition {
             let payload = serde_json::json!({
                 "type": "session_attention",
                 "session_id": session_id,
@@ -212,6 +236,7 @@ impl AppState {
                 "name": name,
                 "attention": attention,
                 "previous": previous,
+                "should_notify": should_notify,
             });
             self.emit_event(payload.to_string());
             return Ok(Some(previous));

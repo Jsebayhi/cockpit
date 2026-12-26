@@ -10,7 +10,8 @@ use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
     BrowsingContext, BrowsingContextId, DomainError, NavigationContext, RecoverableSession,
-    SessionId, SessionMetadata, SessionProfile, TabId, TabKind, Workspace, WorkspaceId,
+    ResumeReadiness, SessionId, SessionMetadata, SessionProfile, TabId, TabKind, Workspace,
+    WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,12 +26,24 @@ pub struct SessionStatusView {
     pub alive: bool,
     pub navigation: Option<NavigationContext>,
     pub restore_warning: Option<String>,
+    pub resume_readiness: ResumeReadiness,
+    pub can_suspend: bool,
 }
 
 #[derive(Serialize)]
 pub struct RecoverableSessionView {
     #[serde(flatten)]
     pub session: RecoverableSession,
+    pub can_resume: bool,
+    pub will_start_fresh: bool,
+    pub restore_command: String,
+}
+
+#[derive(Serialize)]
+pub struct SuspendedSessionView {
+    #[serde(flatten)]
+    pub session: RecoverableSession,
+    pub suspended_at: u64,
     pub can_resume: bool,
     pub will_start_fresh: bool,
     pub restore_command: String,
@@ -50,6 +63,8 @@ pub struct StateSnapshotResponse {
     pub navigation_contexts: Vec<NavigationContext>,
     pub browsing_contexts: Vec<BrowsingContext>,
     pub recoverable_sessions: Vec<RecoverableSessionView>,
+    pub suspended_sessions: Vec<SuspendedSessionView>,
+    pub archive_count: usize,
 }
 
 pub async fn get_state(
@@ -80,18 +95,25 @@ pub async fn get_state(
         active_session,
         sessions,
         recoverable_sessions,
+        suspended_sessions,
     ) = app
         .read_state_async(move |guard| {
             let sessions = guard
                 .sessions()
                 .iter()
-                .map(|meta| SessionStatusView {
-                    metadata: meta.clone(),
-                    alive: live_names.contains(&meta.tmux_target),
-                    navigation: guard
-                        .navigation_context(meta.navigation_context_id)
-                        .cloned(),
-                    restore_warning: warnings_snapshot.get(&meta.id).cloned(),
+                .map(|meta| {
+                    let readiness =
+                        crate::adapters::resume_readiness(&meta.agent, meta.resume_id.as_deref());
+                    SessionStatusView {
+                        metadata: meta.clone(),
+                        alive: live_names.contains(&meta.tmux_target),
+                        navigation: guard
+                            .navigation_context(meta.navigation_context_id)
+                            .cloned(),
+                        restore_warning: warnings_snapshot.get(&meta.id).cloned(),
+                        resume_readiness: readiness,
+                        can_suspend: readiness == ResumeReadiness::Ready,
+                    }
                 })
                 .collect();
             let recoverable_sessions = guard
@@ -108,6 +130,22 @@ pub async fn get_state(
                     }
                 })
                 .collect();
+            let suspended_sessions = guard
+                .suspended_sessions()
+                .iter()
+                .map(|susp| {
+                    let (can_resume, will_start_fresh) =
+                        crate::adapters::classify_recoverable(&susp.session);
+                    let restore_command = crate::adapters::preview_restore_command(&susp.session);
+                    SuspendedSessionView {
+                        session: susp.session.clone(),
+                        suspended_at: susp.suspended_at,
+                        can_resume,
+                        will_start_fresh,
+                        restore_command,
+                    }
+                })
+                .collect();
             (
                 guard.workspaces().to_vec(),
                 guard.profiles().to_vec(),
@@ -116,10 +154,12 @@ pub async fn get_state(
                 guard.registry().active_session(),
                 sessions,
                 recoverable_sessions,
+                suspended_sessions,
             )
         })
         .await?;
 
+    let archive_count = app.archives.lock().map(|g| g.count()).unwrap_or(0);
     let auth = app.auth_snapshot();
     let lan_enabled = app.lan_active.load(Ordering::SeqCst);
     Ok(Json(StateSnapshotResponse {
@@ -135,6 +175,8 @@ pub async fn get_state(
         navigation_contexts,
         browsing_contexts,
         recoverable_sessions,
+        suspended_sessions,
+        archive_count,
     }))
 }
 

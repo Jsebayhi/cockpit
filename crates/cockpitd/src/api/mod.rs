@@ -1,5 +1,6 @@
 //! REST and WebSocket API handlers for `cockpitd`.
 
+pub mod archives;
 pub mod auth;
 pub mod contexts;
 pub mod files;
@@ -20,6 +21,10 @@ use serde::{Deserialize, Serialize};
 use crate::files::FileApiError;
 use crate::state::{RuntimeTaskError, StateLockError, StateMutateError};
 
+pub use archives::{
+    delete_archived_session, list_archives, resume_archived_session, ArchiveSearchQuery,
+    ArchiveSearchResponse, ResumeSessionResponse,
+};
 pub use auth::{
     check_channel_auth, check_same_origin, check_tailscale_auth, enforce_channel_auth,
     pair_lan_client, PairLanRequest,
@@ -47,12 +52,13 @@ pub use ingress::{
 };
 pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloadRequest};
 pub use sessions::{
-    create_session, delete_session, discard_recoverable_sessions, dismiss_session_warning,
-    get_session_scrollback, rename_session, restore_recoverable_sessions, send_session_input,
-    session_ws, switch_session, update_session_image_paste, update_session_settings,
-    CreateSessionRequest, CreateSessionResponse, DiscardRecoveryRequest, RenameSessionRequest,
-    RestoreRecoveryRequest, RestoreRecoveryResponse, ScrollbackQuery, ScrollbackResponse,
-    SessionImagePasteRequest, SessionInputRequest, SessionRuntimeSettingsRequest, WsQuery,
+    archive_session, create_session, delete_session, discard_recoverable_sessions,
+    dismiss_session_warning, get_session_scrollback, rename_session, restore_recoverable_sessions,
+    resume_session, send_session_input, session_ws, suspend_session, switch_session,
+    update_session_image_paste, update_session_settings, CreateSessionRequest,
+    CreateSessionResponse, DiscardRecoveryRequest, RenameSessionRequest, RestoreRecoveryRequest,
+    RestoreRecoveryResponse, ScrollbackQuery, ScrollbackResponse, SessionImagePasteRequest,
+    SessionInputRequest, SessionRuntimeSettingsRequest, WsQuery,
 };
 pub use whiteboard::{
     commit_whiteboard_version, get_session_whiteboard, get_whiteboard_version_doc,

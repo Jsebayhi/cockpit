@@ -5,7 +5,7 @@ import { syncEditorToCurrentNav } from "./media-viewer.js";
 import { openMobileSessionsSheet, updateMobileChrome } from "./mobile.js";
 import { escapeHtml, openSessionWizard, refreshPlugins } from "./modals.js";
 import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
-import { connectWs, notifySessionAttention, renderSessionBar } from "./terminal.js";
+import { connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
 import { onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
 
 // --- API & State ---
@@ -432,9 +432,11 @@ export async function refreshState() {
       connectWs(activeSess.id);
       onActiveSessionChanged(activeSess.id);
       refreshWhiteboardMetaForActiveSession();
+      updateSessionHeaderControls();
     } else {
       onActiveSessionChanged(null);
       updateWhiteboardButton();
+      updateSessionHeaderControls();
       if (warnBar) warnBar.style.display = "none";
       document.getElementById("term-empty").classList.remove("hidden");
       document.getElementById("active-session-label").textContent = "No session selected";

@@ -256,3 +256,22 @@
       .modal-bg.open { align-items: flex-end; }
       .row-2 { grid-template-columns: 1fr; }
     }
+
+    /* Mobile Sessions Sheet Segments & Row Actions */
+    .mob-seg-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+    .mob-seg-tab {
+      flex: 1; min-height: 36px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .mob-seg-tab.active { background: #1f6feb26; border-color: #388bfd; color: var(--text); }
+    .mob-sess-row-wrap { display: flex; align-items: stretch; gap: 6px; }
+    .mob-sess-row-wrap .mob-sheet-row { flex: 1; min-width: 0; }
+    .mob-sess-more-btn {
+      min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-size: 16px; cursor: pointer; flex-shrink: 0;
+    }
+    .mob-resume-pill {
+      padding: 6px 10px; border-radius: 8px; border: 1px solid #23863666; background: #23863626;
+      color: #3fb950; font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0;
+    }
+

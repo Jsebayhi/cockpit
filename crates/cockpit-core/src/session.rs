@@ -94,6 +94,12 @@ impl AgentBehavior {
     }
 }
 
+/// Default notification triggers for newly created profiles and sessions.
+#[must_use]
+pub fn default_notify_on() -> Vec<AttentionState> {
+    vec![AttentionState::NeedsInput, AttentionState::Idle]
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -116,6 +122,8 @@ pub struct SessionProfile {
     pub image_paste_mode: ImagePasteMode,
     #[serde(default)]
     pub agent: AgentBehavior,
+    #[serde(default = "default_notify_on")]
+    pub notify_on: Vec<AttentionState>,
 }
 
 /// Live-editable runtime settings for a running session (excluding startup-only `start_extra_argv`).
@@ -128,6 +136,7 @@ pub struct SessionRuntimeSettings {
     pub needs_input_title_cues: Vec<String>,
     pub working_title_cues: Vec<String>,
     pub ready_title_cues: Vec<String>,
+    pub notify_on: Vec<AttentionState>,
 }
 
 /// Head-Chef supervision state for an Execution Session.
@@ -169,6 +178,8 @@ pub struct SessionMetadata {
     pub env: HashMap<String, String>,
     #[serde(default, alias = "agent_session_id")]
     pub resume_id: Option<String>,
+    #[serde(default = "default_notify_on")]
+    pub notify_on: Vec<AttentionState>,
 }
 
 /// Persisted snapshot of a session interrupted by a host reboot, awaiting user restore or discard.
@@ -197,6 +208,8 @@ pub struct RecoverableSession {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub resume_id: Option<String>,
+    #[serde(default = "default_notify_on")]
+    pub notify_on: Vec<AttentionState>,
 }
 
 impl From<&SessionMetadata> for RecoverableSession {
@@ -216,8 +229,47 @@ impl From<&SessionMetadata> for RecoverableSession {
             working_dir: meta.working_dir.clone(),
             env: meta.env.clone(),
             resume_id: meta.resume_id.clone(),
+            notify_on: meta.notify_on.clone(),
         }
     }
+}
+
+/// Readiness of a live session to be safely suspended and resumed later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeReadiness {
+    Ready,
+    MissingResumeId,
+    NoResumeCommand,
+}
+
+/// User-suspended session with preserved `NavigationContext` and whiteboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuspendedSession {
+    #[serde(flatten)]
+    pub session: RecoverableSession,
+    #[serde(default)]
+    pub suspended_at: u64,
+}
+
+/// Lifecycle state from which a session was archived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivedFrom {
+    Live,
+    Suspended,
+}
+
+/// Archived session stored outside `CockpitState` in `archives.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchivedSession {
+    #[serde(flatten)]
+    pub session: RecoverableSession,
+    pub workspace_name: String,
+    #[serde(default)]
+    pub navigation_context_name: Option<String>,
+    pub archived_at: u64,
+    pub archived_from: ArchivedFrom,
 }
 
 /// Tracks the currently focused Execution Session.

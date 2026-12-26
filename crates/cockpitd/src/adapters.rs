@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
-use cockpit_core::{AgentBehavior, RecoverableSession};
+use cockpit_core::{AgentBehavior, RecoverableSession, ResumeReadiness};
 use uuid::Uuid;
 
 /// Returns `true` when `title` matches any configured `NeedsInput` cue for `behavior`.
@@ -338,22 +338,30 @@ impl TupleExt for (Vec<String>, Option<String>) {
     }
 }
 
-/// Returns whether a recoverable session can resume a saved conversation vs. starting fresh.
+/// Evaluates whether a session with `behavior` and `resume_id` can be safely suspended & resumed.
 #[must_use]
-pub fn classify_recoverable(rec: &RecoverableSession) -> (bool, bool) {
-    if rec.agent.resume_argv.is_empty() {
-        return (false, false);
+pub fn resume_readiness(behavior: &AgentBehavior, resume_id: Option<&str>) -> ResumeReadiness {
+    if behavior.resume_argv.is_empty() {
+        return ResumeReadiness::NoResumeCommand;
     }
-    let needs_id = rec
-        .agent
+    let needs_id = behavior
         .resume_argv
         .iter()
         .any(|a| a.contains("{session_id}"));
-    if !needs_id {
-        return (true, false);
+    if needs_id && !resume_id.is_some_and(is_safe_resume_id) {
+        return ResumeReadiness::MissingResumeId;
     }
-    let has_valid = rec.resume_id.as_deref().is_some_and(is_safe_resume_id);
-    (has_valid, !has_valid)
+    ResumeReadiness::Ready
+}
+
+/// Returns whether a recoverable session can resume a saved conversation vs. starting fresh.
+#[must_use]
+pub fn classify_recoverable(rec: &RecoverableSession) -> (bool, bool) {
+    match resume_readiness(&rec.agent, rec.resume_id.as_deref()) {
+        ResumeReadiness::NoResumeCommand => (false, false),
+        ResumeReadiness::MissingResumeId => (false, true),
+        ResumeReadiness::Ready => (true, false),
+    }
 }
 
 fn parse_fd_pattern(pattern: &str) -> Option<(&str, &str)> {
@@ -500,6 +508,7 @@ mod tests {
             working_dir: None,
             env: std::collections::HashMap::new(),
             resume_id: resume_id.map(str::to_owned),
+            notify_on: cockpit_core::default_notify_on(),
         }
     }
 
@@ -668,7 +677,20 @@ mod tests {
             supports_image_paste: true,
             image_paste_mode: ImagePasteMode::AtPath,
             agent: AgentBehavior::gemini(),
+            notify_on: cockpit_core::default_notify_on(),
         };
+        assert_eq!(
+            resume_readiness(&rec.agent, rec.resume_id.as_deref()),
+            ResumeReadiness::Ready
+        );
+        assert_eq!(
+            resume_readiness(&rec.agent, None),
+            ResumeReadiness::MissingResumeId
+        );
+        assert_eq!(
+            resume_readiness(&AgentBehavior::default(), None),
+            ResumeReadiness::NoResumeCommand
+        );
         let preview = preview_restore_command(&rec);
         assert_eq!(
             preview,

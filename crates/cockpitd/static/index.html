@@ -325,11 +325,20 @@
             <span id="term-task-label" class="term-label-pill" style="display:none"></span>
             <span id="term-ws-path" class="term-path"></span>
           </div>
-          <div style="display:flex;gap:6px">
+          <div style="display:flex;gap:6px;align-items:center">
             <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
-            <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings">⚙️</button>
+            <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings (Alerts &amp; Agent)">⚙️</button>
             <button class="icon-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
-            <button id="btn-kill-session" class="icon-btn danger" data-action="kill-active-session">Kill</button>
+            <span class="term-hdr-divider"></span>
+            <button type="button" id="btn-suspend-session" class="icon-btn" data-action="suspend-active-session" title="Suspend session (frees RAM)">⏸ Suspend</button>
+            <div class="term-split-wrap">
+              <button type="button" id="btn-archive-session" class="icon-btn" data-action="archive-active-session" title="Stop &amp; move session to Archive">⏹ Archive</button>
+              <button type="button" id="btn-archive-menu" class="icon-btn" data-action="toggle-archive-menu" title="More options">▾</button>
+              <div id="term-archive-menu" class="term-split-menu">
+                <button type="button" class="term-split-item" data-action="archive-active-session">⏹ Stop &amp; Archive</button>
+                <button type="button" class="term-split-item danger" data-action="kill-active-session">☠ Force Kill (Skip Archive)</button>
+              </div>
+            </div>
           </div>
         </div>
         <div id="term-restore-warning" class="term-restore-warning" style="display:none">
@@ -379,6 +388,8 @@
     <footer class="session-bar">
       <div id="session-bar-pills" class="session-pills"></div>
       <button type="button" id="btn-open-recovery" class="xs-btn recovery-pill" style="display:none;flex-shrink:0" data-action="open-recovery-modal"></button>
+      <button type="button" id="btn-open-suspended" class="xs-btn suspended-pill" style="display:none;flex-shrink:0" data-action="toggle-suspended-popover" title="View suspended sessions">⏸ 0</button>
+      <button type="button" id="btn-open-archive" class="xs-btn" style="flex-shrink:0" data-action="open-archive-modal" title="Search Archived &amp; All Sessions (Alt+Shift+A)">📦 Archive</button>
       <button id="btn-new-session" class="primary xs-btn" style="flex-shrink:0" data-action="open-session-wizard">+ New Session</button>
       <div class="session-meta">
         <button type="button" id="btn-shortcuts-toggle" class="xs-btn keys-pill enabled" data-action="toggle-shortcuts-enabled" title="Toggle Cockpit keyboard shortcuts (Alt+Shift+K)">
@@ -389,6 +400,15 @@
         <span id="term-dims">80 × 24</span>
       </div>
     </footer>
+
+    <!-- Upward-anchored Suspended Sessions Popover -->
+    <div id="suspended-popover" class="suspended-popover">
+      <div class="suspended-popover-hdr">
+        <span>⏸ Suspended Sessions</span>
+        <button type="button" class="xs-btn" data-action="open-archive-modal">Search all &amp; Archive →</button>
+      </div>
+      <div id="suspended-popover-list" class="suspended-popover-list"></div>
+    </div>
 
     <!-- Modal: Open Web Tab & Manage Browsing Contexts -->
     <div id="web-tab-modal" class="modal-bg" data-action="backdrop-close-web-tab-modal">
@@ -658,6 +678,7 @@
       <details id="sess-agent-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
         <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Agent Behavior (Resume &amp; Notifications)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <div id="sess-notify-chips"></div>
           <div class="field"><label>Start Extra Args (space-separated)</label><input id="sess-agent-start-extra" placeholder="e.g. --continue" /></div>
           <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="sess-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
           <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="sess-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
@@ -732,6 +753,7 @@
         <details id="prof-agent-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
           <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Agent Behavior (Resume &amp; Notifications)</summary>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            <div id="prof-notify-chips"></div>
             <div class="field"><label>Start Extra Args (space-separated)</label><input id="prof-agent-start-extra" placeholder="e.g. --continue" /></div>
             <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="prof-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
             <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="prof-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
@@ -794,6 +816,7 @@
         <button type="button" class="icon-btn" data-action="close-modals">✕</button>
       </div>
       <input type="hidden" id="live-sess-id" />
+      <div id="live-sess-notify-chips"></div>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="live-sess-image-paste" />
         Supports image pasting (enables Whiteboard)
@@ -808,14 +831,37 @@
         </select>
       </div>
       <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="live-sess-resume" placeholder="e.g. agy --resume {session_id}" /></div>
-      <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
-      <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
-      <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
-      <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+      <details id="live-sess-advanced-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced Agent Detection (FD &amp; Cues)</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+          <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
+          <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
+          <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+        </div>
+      </details>
       <div class="modal-ftr">
         <button type="button" data-action="close-modals">Cancel</button>
         <button type="button" id="btn-save-session-settings" class="primary" data-action="save-session-settings">Save Settings</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Unified Session & Archive Search Palette -->
+  <div id="archive-modal" class="modal-bg quick-open-modal" data-action="backdrop-close-modals">
+    <div class="quick-open-card" style="max-width:720px;width:92%">
+      <div style="display:flex;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border)">
+        <input id="archive-search-input" class="quick-open-input" style="border-bottom:none;padding:4px 0;flex:1" placeholder="Search archived, suspended, or live sessions (name, label, workspace, cmd)…" autocomplete="off" data-input-action="archive-search" />
+        <select id="archive-ws-filter" style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:12px" data-change-action="archive-search"></select>
+        <button type="button" class="icon-btn" data-action="close-modals">✕</button>
+      </div>
+      <div id="archive-scope-tabs" class="archive-scope-tabs">
+        <button type="button" class="archive-scope-tab active" data-action="archive-scope" data-arg="archived">📦 Archived</button>
+        <button type="button" class="archive-scope-tab" data-action="archive-scope" data-arg="suspended">⏸ Suspended</button>
+        <button type="button" class="archive-scope-tab" data-action="archive-scope" data-arg="live">🟢 Live</button>
+        <button type="button" class="archive-scope-tab" data-action="archive-scope" data-arg="all">All</button>
+      </div>
+      <div id="archive-results" class="quick-open-list" style="max-height:58vh"></div>
     </div>
   </div>
 

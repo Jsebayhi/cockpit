@@ -5,10 +5,10 @@ import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
 import { focusTabInCurrentContext } from "./media-viewer.js";
-import { escapeHtml, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { escapeHtml, openArchiveModal, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
-import { fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, sessionAttentionBadgeHtml, setMobileDockExpanded, syncMobileKeyboardCursorOffset } from "./terminal.js";
+import { archiveSessionById, fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, resumeSuspendedSession, sessionAttentionBadgeHtml, setMobileDockExpanded, suspendSessionById, syncMobileKeyboardCursorOffset } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -164,7 +164,37 @@ export function openMobileContextSheet() {
   else openMobileSessionsSheet();
 }
 
-export function openMobileSessionsSheet() {
+let mobSessionsTab = "active";
+
+function openMobileRowLifecycleSheet(s) {
+  openMobileSheet(s.name, "", (body) => {
+    const addBtn = (icon, label, sub, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mob-sheet-row";
+      b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${escapeHtml(label)}</span>${sub ? `<span class="mob-sheet-row-sub">${escapeHtml(sub)}</span>` : ""}</span>`;
+      b.onclick = () => { closeMobileSheet(); onClick(); };
+      body.appendChild(b);
+    };
+    addBtn("🌙", s.can_suspend ? "Suspend (free RAM)" : "Suspend (needs Resume Argv)", s.can_suspend ? "Stops tmux · resume anytime" : "Set Resume Argv in Settings ›", async () => {
+      if (s.can_suspend) await suspendSessionById(s.id);
+      else {
+        setClientSession(s.id);
+        await refreshState();
+        openSessionSettingsModal(true);
+      }
+    });
+    addBtn("📦", "Archive Session", "Stops process · searchable in Archive", () => archiveSessionById(s.id, s.name, false, s.attention));
+    addBtn("⚙️", "Session Settings", "Alerts, Resume Argv & Paste", async () => {
+      setClientSession(s.id);
+      await refreshState();
+      openSessionSettingsModal(false);
+    });
+  });
+}
+
+export function openMobileSessionsSheet(tabOverride = null) {
+  if (tabOverride) mobSessionsTab = tabOverride;
   const notifyEnabled = isIdleNotificationsEnabled();
   const bellIcon = notifyEnabled ? "🔔" : "🔕";
   const bellCls = notifyEnabled ? "xs-btn active" : "xs-btn";
@@ -173,8 +203,27 @@ export function openMobileSessionsSheet() {
     `<div style="display:flex;align-items:center;gap:6px"><button type="button" id="mob-btn-notify-toggle" class="${bellCls}" data-action="toggle-idle-notifications" title="Toggle idle session notifications">${bellIcon}</button><button type="button" class="xs-btn primary" data-action="mob-sheet-new-session">+ New Session</button></div>`,
     (body) => {
       const sessions = store.appState.sessions || [];
+      const suspSessions = store.appState.suspended_sessions || [];
       const recSessions = store.appState.recoverable_sessions || [];
-      if (recSessions.length > 0) {
+      const arcCount = store.appState.archive_count || 0;
+
+      const tabs = document.createElement("div");
+      tabs.className = "mob-seg-tabs";
+      for (const [id, label] of [
+        ["active", `Active (${sessions.length})`],
+        ["suspended", `Suspended (${suspSessions.length})`],
+        ["archive", `📦 Archive${arcCount > 0 ? ` (${arcCount})` : ""}`],
+      ]) {
+        const t = document.createElement("button");
+        t.type = "button";
+        t.className = "mob-seg-tab" + (mobSessionsTab === id ? " active" : "");
+        t.textContent = label;
+        t.onclick = () => openMobileSessionsSheet(id);
+        tabs.appendChild(t);
+      }
+      body.appendChild(tabs);
+
+      if (recSessions.length > 0 && mobSessionsTab === "active") {
         const recBanner = document.createElement("button");
         recBanner.type = "button";
         recBanner.className = "mob-sheet-row";
@@ -186,62 +235,168 @@ export function openMobileSessionsSheet() {
         };
         body.appendChild(recBanner);
       }
-      const activeSess = getActiveSession();
-      if (sessions.length === 0) {
-        const empty = document.createElement("div");
-        empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
-        empty.textContent = "No active sessions yet. Tap + New Session to launch one.";
-        body.appendChild(empty);
-      } else {
-        for (const s of sessions) {
-          const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
-          const isAct = activeSess && activeSess.id === s.id;
-          const row = document.createElement("button");
-          row.type = "button";
-          row.className = "mob-sheet-row" + (isAct ? " active" : "");
-          row.innerHTML = `
-            <span class="dot ${s.alive ? "ok" : "err"}"></span>
-            <span class="mob-sheet-row-main">
-              <span class="mob-sheet-row-title">${escapeHtml(s.name)}${sessionAttentionBadgeHtml(s)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
-              <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")}</span>
-            </span>`;
-          row.onclick = async () => {
-            await flushUnsavedEditorChanges();
-            setClientSession(s.id);
-            saveNavCtxId(s.workspace_id, s.navigation_context_id);
-            closeMobileSheet();
-            setMobilePane("terminal");
-            await refreshState();
-          };
-          body.appendChild(row);
+
+      if (mobSessionsTab === "active") {
+        const activeSess = getActiveSession();
+        if (sessions.length === 0) {
+          const empty = document.createElement("div");
+          empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
+          empty.textContent = "No active sessions yet. Tap + New Session to launch one.";
+          body.appendChild(empty);
+        } else {
+          for (const s of sessions) {
+            const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+            const isAct = activeSess && activeSess.id === s.id;
+            const wrap = document.createElement("div");
+            wrap.className = "mob-sess-row-wrap";
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "mob-sheet-row" + (isAct ? " active" : "");
+            row.innerHTML = `
+              <span class="dot ${s.alive ? "ok" : "err"}"></span>
+              <span class="mob-sheet-row-main">
+                <span class="mob-sheet-row-title">${escapeHtml(s.name)}${sessionAttentionBadgeHtml(s)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span>
+                <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")}</span>
+              </span>`;
+            row.onclick = async () => {
+              await flushUnsavedEditorChanges();
+              setClientSession(s.id);
+              saveNavCtxId(s.workspace_id, s.navigation_context_id);
+              closeMobileSheet();
+              setMobilePane("terminal");
+              await refreshState();
+            };
+            const more = document.createElement("button");
+            more.type = "button";
+            more.className = "mob-sess-more-btn";
+            more.textContent = "⋯";
+            more.title = "Session lifecycle actions";
+            more.onclick = () => openMobileRowLifecycleSheet(s);
+            wrap.appendChild(row);
+            wrap.appendChild(more);
+            body.appendChild(wrap);
+          }
         }
-      }
 
-      const sec = document.createElement("div");
-      sec.className = "mob-sheet-section";
-      sec.textContent = "Workspaces";
-      body.appendChild(sec);
+        const sec = document.createElement("div");
+        sec.className = "mob-sheet-section";
+        sec.textContent = "Workspaces";
+        body.appendChild(sec);
 
-      const chips = document.createElement("div");
-      chips.className = "mob-chip-row";
-      for (const w of (store.appState.workspaces || [])) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "mob-chip" + (w.id === store.selectedWorkspaceId ? " active" : "");
-        chip.textContent = `📁 ${w.name}`;
-        chip.onclick = async () => {
-          closeMobileSheet();
-          await selectWorkspace(w.id);
+        const chips = document.createElement("div");
+        chips.className = "mob-chip-row";
+        for (const w of (store.appState.workspaces || [])) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "mob-chip" + (w.id === store.selectedWorkspaceId ? " active" : "");
+          chip.textContent = `📁 ${w.name}`;
+          chip.onclick = async () => {
+            closeMobileSheet();
+            await selectWorkspace(w.id);
+          };
+          chips.appendChild(chip);
+        }
+        const addWs = document.createElement("button");
+        addWs.type = "button";
+        addWs.className = "mob-chip";
+        addWs.textContent = "+ Workspace";
+        addWs.onclick = () => { closeMobileSheet(); openWorkspaceModal(); };
+        chips.appendChild(addWs);
+        body.appendChild(chips);
+      } else if (mobSessionsTab === "suspended") {
+        if (suspSessions.length === 0) {
+          const empty = document.createElement("div");
+          empty.style.cssText = "padding:14px 8px;color:var(--muted);font-size:13px;text-align:center";
+          empty.textContent = "No suspended sessions.";
+          body.appendChild(empty);
+        } else {
+          for (const s of suspSessions) {
+            const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+            const wrap = document.createElement("div");
+            wrap.className = "mob-sess-row-wrap";
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "mob-sheet-row";
+            row.innerHTML = `<span class="dot"></span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${escapeHtml(s.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(s.command || "shell")}</span></span>`;
+            row.onclick = () => {
+              openMobileSheet(s.name, "", (inner) => {
+                const addOpt = (icon, label, fn) => {
+                  const b = document.createElement("button");
+                  b.type = "button";
+                  b.className = "mob-sheet-row";
+                  b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-title">${escapeHtml(label)}</span>`;
+                  b.onclick = () => { closeMobileSheet(); fn(); };
+                  inner.appendChild(b);
+                };
+                addOpt("▶", "Resume Session", () => resumeSuspendedSession(s.id));
+                addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
+              });
+            };
+            const resBtn = document.createElement("button");
+            resBtn.type = "button";
+            resBtn.className = "mob-resume-pill";
+            resBtn.textContent = "▶ Resume";
+            resBtn.onclick = () => { closeMobileSheet(); resumeSuspendedSession(s.id); };
+            wrap.appendChild(row);
+            wrap.appendChild(resBtn);
+            body.appendChild(wrap);
+          }
+        }
+      } else {
+        const searchInput = document.createElement("input");
+        searchInput.placeholder = "🔍 Search archived sessions...";
+        searchInput.style.cssText = "width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px;margin-bottom:8px";
+        const resultsBox = document.createElement("div");
+        resultsBox.style.cssText = "display:flex;flex-direction:column;gap:6px";
+        const loadMobArchives = async () => {
+          const q = searchInput.value.trim();
+          const qs = new URLSearchParams({ limit: "40" });
+          if (q) qs.set("q", q);
+          try {
+            const data = await api(`/api/v1/archives?${qs.toString()}`);
+            resultsBox.innerHTML = "";
+            if (!data.archives || data.archives.length === 0) {
+              resultsBox.innerHTML = '<div style="padding:14px 8px;color:var(--muted);font-size:13px;text-align:center">No archived sessions found.</div>';
+              return;
+            }
+            for (const a of data.archives) {
+              const r = document.createElement("button");
+              r.type = "button";
+              r.className = "mob-sheet-row";
+              r.innerHTML = `<span>📦</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${escapeHtml(a.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(a.command || "shell")}</span></span>`;
+              r.onclick = () => {
+                openMobileSheet(a.name, "", (inner) => {
+                  const addOpt = (icon, label, fn, danger = false) => {
+                    const b = document.createElement("button");
+                    b.type = "button";
+                    b.className = "mob-sheet-row" + (danger ? " danger" : "");
+                    b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-title">${escapeHtml(label)}</span>`;
+                    b.onclick = () => { closeMobileSheet(); fn(); };
+                    inner.appendChild(b);
+                  };
+                  addOpt("▶", "Resume Session", async () => {
+                    const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
+                    if (res && res.session_id) setClientSession(res.session_id);
+                    setMobilePane("terminal");
+                    await refreshState();
+                  });
+                  addOpt("🗑️", "Delete Permanently", () => {
+                    openMobileConfirmSheet(`Delete "${a.name}" permanently?`, "Confirm Delete", async () => {
+                      await api(`/api/v1/archives/${a.id}`, { method: "DELETE" });
+                      await refreshState();
+                    });
+                  }, true);
+                });
+              };
+              resultsBox.appendChild(r);
+            }
+          } catch (_) {}
         };
-        chips.appendChild(chip);
+        searchInput.oninput = () => loadMobArchives();
+        body.appendChild(searchInput);
+        body.appendChild(resultsBox);
+        loadMobArchives();
       }
-      const addWs = document.createElement("button");
-      addWs.type = "button";
-      addWs.className = "mob-chip";
-      addWs.textContent = "+ Workspace";
-      addWs.onclick = () => { closeMobileSheet(); openWorkspaceModal(); };
-      chips.appendChild(addWs);
-      body.appendChild(chips);
     }
   );
 }
@@ -459,15 +614,33 @@ export function openMobileOverflowSheet() {
         () => toggleSessionImagePaste(activeSess.id, !activeSess.supports_image_paste)
       );
       addBtn("📖", "60fps Scrollback Reader (1000 lines)", () => openMobileScrollbackReader());
-      addBtn("⚙️", "Session Settings (Agent & Paste)", () => openSessionSettingsModal());
+      addBtn("⚙️", "Session Settings (Alerts & Agent)", () => openSessionSettingsModal());
       addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
       addBtn("✏️", `Rename "${activeSess.name}"`, () => renameActiveSession());
-      addBtn("🗑️", `Kill "${activeSess.name}"`, () => {
-        openMobileConfirmSheet(`Kill session "${activeSess.name}"?`, `Confirm Kill "${activeSess.name}"`, async () => {
-          await api(`/api/v1/sessions/${activeSess.id}`, { method: "DELETE" });
-          await refreshState();
-        });
-      }, true);
+
+      const lcSec = document.createElement("div");
+      lcSec.className = "mob-sheet-section";
+      lcSec.textContent = "Session Lifecycle";
+      body.appendChild(lcSec);
+
+      const suspRow = document.createElement("button");
+      suspRow.type = "button";
+      suspRow.className = "mob-sheet-row";
+      if (!activeSess.can_suspend) suspRow.style.opacity = "0.7";
+      const suspSub = activeSess.can_suspend
+        ? "Stops tmux · frees RAM"
+        : (activeSess.resume_readiness === "missing_resume_id"
+          ? "Waiting for session ID..."
+          : "Set Resume Argv to enable ›");
+      suspRow.innerHTML = `<span>🌙</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">Suspend "${escapeHtml(activeSess.name)}"</span><span class="mob-sheet-row-sub">${escapeHtml(suspSub)}</span></span>`;
+      suspRow.onclick = () => {
+        closeMobileSheet();
+        if (activeSess.can_suspend) suspendSessionById(activeSess.id);
+        else openSessionSettingsModal(true);
+      };
+      body.appendChild(suspRow);
+
+      addBtn("📦", `Archive "${activeSess.name}"`, () => archiveSessionById(activeSess.id, activeSess.name, false, activeSess.attention));
     }
     if (store.currentMobilePane === "files") {
       addBtn("📄", "New File", () => openInlineCreate("file", ""));
@@ -476,6 +649,7 @@ export function openMobileOverflowSheet() {
       addBtn("⊟", "Collapse All Folders", () => collapseAllDirs());
     }
     addBtn("⚡", "New Session", () => openSessionWizard());
+    addBtn("📦", "Search Archive", () => openArchiveModal("archived"));
     addBtn("⚙️", "Manage Profiles", () => openProfilesModal());
     const ver = document.createElement("div");
     ver.style.cssText = "padding:8px 4px 2px 4px;font-size:11px;color:var(--muted);text-align:center";

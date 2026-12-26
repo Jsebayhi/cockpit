@@ -279,6 +279,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         supports_image_paste: true,
         image_paste_mode: cockpit_core::ImagePasteMode::Auto,
         agent: cockpit_core::AgentBehavior::default(),
+        notify_on: cockpit_core::default_notify_on(),
     };
     let pid = profile.id;
     state.add_profile(profile);
@@ -295,6 +296,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         supports_image_paste: false,
         image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
         agent: cockpit_core::AgentBehavior::default(),
+        notify_on: cockpit_core::default_notify_on(),
     };
     assert!(state.update_profile(updated_profile.clone()));
     assert_eq!(state.profiles().first(), Some(&updated_profile));
@@ -335,6 +337,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         supports_image_paste: false,
         image_paste_mode: cockpit_core::ImagePasteMode::Auto,
         agent: cockpit_core::AgentBehavior::default(),
+        notify_on: cockpit_core::default_notify_on(),
     });
     assert!(mig_state.migrate_legacy_agent_configs());
     assert!(!mig_state.migrate_legacy_agent_configs());
@@ -356,8 +359,24 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             needs_input_title_cues: vec!["ASK".to_owned()],
             working_title_cues: vec!["RUN".to_owned()],
             ready_title_cues: vec!["DONE".to_owned()],
+            notify_on: vec![
+                cockpit_core::AttentionState::NeedsInput,
+                cockpit_core::AttentionState::Working,
+            ],
         },
     )?;
+    mig_state.set_session_notify_on(
+        sid_m,
+        vec![
+            cockpit_core::AttentionState::Idle,
+            cockpit_core::AttentionState::Idle,
+        ],
+    )?;
+    assert_eq!(
+        mig_state.sessions().first().map(|s| s.notify_on.as_slice()),
+        Some(&[cockpit_core::AttentionState::Idle][..])
+    );
+
     assert_eq!(
         mig_state.sessions().first().map(|s| s.supports_image_paste),
         Some(false)
@@ -369,6 +388,94 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             .map(|s| s.agent.resume_argv.as_slice()),
         Some(&["custom".to_owned()][..])
     );
+
+    // Verify suspend/resume/gc_empty_context_if_unused invariants
+    let suspended = mig_state.suspend_session(sid_m, 12345)?;
+    assert_eq!(suspended.suspended_at, 12345);
+    assert!(mig_state.sessions().is_empty());
+    assert_eq!(mig_state.suspended_sessions().len(), 1);
+    assert!(matches!(
+        mig_state.delete_navigation_context(ctx_m),
+        Err(DomainError::NavigationContextInUse { .. })
+    ));
+    let taken = mig_state
+        .take_suspended_session(sid_m)
+        .ok_or("missing suspended")?;
+    mig_state.restore_suspended_session(taken);
+    assert_eq!(mig_state.suspended_sessions().len(), 1);
+    assert!(mig_state.remove_suspended_session(sid_m).is_some());
+    assert!(mig_state.gc_empty_context_if_unused(ctx_m));
+    assert!(!mig_state.gc_empty_context_if_unused(ctx_m));
+    assert!(matches!(
+        mig_state.set_session_notify_on(SessionId::new(), vec![]),
+        Err(DomainError::SessionNotFound { .. })
+    ));
+    assert!(matches!(
+        mig_state.suspend_session(SessionId::new(), 0),
+        Err(DomainError::SessionNotFound { .. })
+    ));
+
+    // Verify active_session fallback when suspending one of two live sessions + remove_workspace
+    let s_a = SessionId::new();
+    let s_b = SessionId::new();
+    mig_state.register_session(s_a, ws_m, "a", "bash")?;
+    mig_state.register_session(s_b, ws_m, "b", "bash")?;
+    let susp_b = mig_state.suspend_session(s_b, 999)?;
+    assert_eq!(mig_state.registry().active_session(), Some(s_a));
+    assert!(!mig_state.gc_empty_context_if_unused(susp_b.session.navigation_context_id));
+    let susp_json = serde_json::to_string(&mig_state)?;
+    let _parsed_susp: CockpitState = serde_json::from_str(&susp_json)?;
+    mig_state.remove_workspace(ws_m)?;
+    assert!(mig_state.suspended_sessions().is_empty());
+
+    // Verify TryFrom<RawCockpitState> suspended_sessions invariant checks
+    let mut bad_base = CockpitState::new();
+    let bw1 = Workspace::new("bw1", "/tmp/bw1")?;
+    let bw2 = Workspace::new("bw2", "/tmp/bw2")?;
+    let bw1_id = bw1.id();
+    let bw2_id = bw2.id();
+    bad_base.add_workspace(bw1)?;
+    bad_base.add_workspace(bw2)?;
+    let c1 = bad_base
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == bw1_id)
+        .ok_or("c1")?
+        .id();
+    let c2 = bad_base
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == bw2_id)
+        .ok_or("c2")?
+        .id();
+    let bad_val = serde_json::to_value(&bad_base)?;
+    let dup_id = SessionId::new();
+    let make_susp = |id: SessionId, ws: WorkspaceId, ctx: NavigationContextId| {
+        serde_json::json!({
+            "id": id,
+            "workspace_id": ws,
+            "navigation_context_id": ctx,
+            "name": "s",
+            "command": "bash",
+            "suspended_at": 1
+        })
+    };
+    for payload in [
+        serde_json::json!([make_susp(dup_id, bw1_id, c1), make_susp(dup_id, bw1_id, c1)]),
+        serde_json::json!([make_susp(SessionId::new(), WorkspaceId::new(), c1)]),
+        serde_json::json!([make_susp(
+            SessionId::new(),
+            bw1_id,
+            NavigationContextId::new()
+        )]),
+        serde_json::json!([make_susp(SessionId::new(), bw1_id, c2)]),
+    ] {
+        let mut candidate = bad_val.clone();
+        if let Some(obj) = candidate.as_object_mut() {
+            obj.insert("suspended_sessions".to_owned(), payload);
+        }
+        assert!(serde_json::from_value::<CockpitState>(candidate).is_err());
+    }
     assert!(legacy_profile.mouse_mode);
     assert!(legacy_profile.args.is_empty());
     assert!(legacy_profile.default_dir.is_none());

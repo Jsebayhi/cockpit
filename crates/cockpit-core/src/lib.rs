@@ -22,8 +22,9 @@ pub use ids::{
 pub use navigation::{NavigationContext, Tab, TabKind};
 pub use plugin::{PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile};
 pub use session::{
-    AgentBehavior, AttentionState, ImagePasteMode, RecoverableSession, SessionMetadata,
-    SessionProfile, SessionRegistry, SessionRuntimeSettings,
+    default_notify_on, AgentBehavior, ArchivedFrom, ArchivedSession, AttentionState,
+    ImagePasteMode, RecoverableSession, ResumeReadiness, SessionMetadata, SessionProfile,
+    SessionRegistry, SessionRuntimeSettings, SuspendedSession,
 };
 pub use state::{CockpitState, STATE_SCHEMA_VERSION};
 pub use viewport::{ViewportGeometry, ViewportLease};

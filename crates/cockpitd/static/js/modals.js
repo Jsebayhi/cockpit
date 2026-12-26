@@ -1,6 +1,7 @@
 import { pluginLogsCache, store } from "./state.js";
-import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, setClientSession } from "./api.js";
+import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
+import { archiveSessionById, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -8,6 +9,90 @@ export function folderBasename(rawPath) {
   if (!cleaned) return "";
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return parts.length > 0 ? parts[parts.length - 1] : cleaned;
+}
+
+const DEFAULT_NOTIFY_ON = ["needs_input", "idle"];
+const NOTIFY_TRIGGER_DEFS = [
+  { id: "needs_input", label: "Needs input" },
+  { id: "idle", label: "Idle" },
+  { id: "working", label: "Working" },
+];
+
+export function renderNotifyTriggerChips(containerId, selectedStates) {
+  const host = document.getElementById(containerId);
+  if (!host) return;
+  const activeSet = new Set(Array.isArray(selectedStates) ? selectedStates : DEFAULT_NOTIFY_ON);
+  host.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "notify-chip-wrap";
+
+  if (!isIdleNotificationsEnabled()) {
+    const warn = document.createElement("div");
+    warn.className = "notify-muted-banner";
+    warn.innerHTML = '<span>🔕 Global alerts are muted</span>';
+    const unmute = document.createElement("button");
+    unmute.type = "button";
+    unmute.className = "xs-btn";
+    unmute.textContent = "Unmute";
+    unmute.onclick = async () => {
+      await toggleIdleNotifications();
+      renderNotifyTriggerChips(containerId, readNotifyTriggerChips(containerId));
+    };
+    warn.appendChild(unmute);
+    wrap.appendChild(warn);
+  }
+
+  const hdr = document.createElement("div");
+  hdr.className = "notify-chip-hdr";
+  hdr.innerHTML = '<label style="margin:0;font-size:12px">Notify me when this session is:</label>';
+  const presets = document.createElement("div");
+  presets.className = "notify-presets";
+  const defBtn = document.createElement("button");
+  defBtn.type = "button";
+  defBtn.className = "notify-preset-link";
+  defBtn.textContent = "Default";
+  defBtn.onclick = () => renderNotifyTriggerChips(containerId, DEFAULT_NOTIFY_ON);
+  const muteBtn = document.createElement("button");
+  muteBtn.type = "button";
+  muteBtn.className = "notify-preset-link";
+  muteBtn.textContent = "Mute";
+  muteBtn.onclick = () => renderNotifyTriggerChips(containerId, []);
+  presets.appendChild(defBtn);
+  presets.appendChild(muteBtn);
+  hdr.appendChild(presets);
+  wrap.appendChild(hdr);
+
+  const bar = document.createElement("div");
+  bar.className = "notify-chip-bar";
+  for (const def of NOTIFY_TRIGGER_DEFS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isOn = activeSet.has(def.id);
+    btn.className = "notify-chip" + (isOn ? " active" : "");
+    btn.dataset.state = def.id;
+    btn.setAttribute("role", "switch");
+    btn.setAttribute("aria-checked", isOn ? "true" : "false");
+    btn.textContent = `${isOn ? "✓ " : ""}${def.label}`;
+    btn.onclick = () => {
+      const nextOn = !btn.classList.contains("active");
+      btn.classList.toggle("active", nextOn);
+      btn.setAttribute("aria-checked", nextOn ? "true" : "false");
+      btn.textContent = `${nextOn ? "✓ " : ""}${def.label}`;
+    };
+    bar.appendChild(btn);
+  }
+  wrap.appendChild(bar);
+  host.appendChild(wrap);
+}
+
+export function readNotifyTriggerChips(containerId) {
+  const host = document.getElementById(containerId);
+  if (!host) return [...DEFAULT_NOTIFY_ON];
+  const selected = [];
+  host.querySelectorAll(".notify-chip.active").forEach((btn) => {
+    if (btn.dataset.state) selected.push(btn.dataset.state);
+  });
+  return selected;
 }
 
 function splitTokens(raw) {
@@ -243,6 +328,7 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
     document.getElementById("sess-cmd").value = "";
     document.getElementById("sess-name").value = "shell";
     writeAgentBehaviorFields("sess-agent", null);
+    renderNotifyTriggerChips("sess-notify-chips", DEFAULT_NOTIFY_ON);
   }
   document.getElementById("sess-modal").classList.add("open");
 }
@@ -392,6 +478,7 @@ export function applyPreset(preset) {
   document.getElementById("chk-sess-image-paste").checked = Boolean(preset.supports_image_paste);
   document.getElementById("sess-image-paste-mode").value = preset.image_paste_mode || "auto";
   writeAgentBehaviorFields("sess-agent", preset.agent);
+  renderNotifyTriggerChips("sess-notify-chips", preset.notify_on || DEFAULT_NOTIFY_ON);
   if (preset.default_dir) {
     document.getElementById("sess-workdir").value = preset.default_dir;
   } else {
@@ -803,6 +890,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-image-paste").checked = Boolean(profile.supports_image_paste);
     document.getElementById("prof-image-paste-mode").value = profile.image_paste_mode || "auto";
     writeAgentBehaviorFields("prof-agent", profile.agent);
+    renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
   } else {
     document.getElementById("profile-form-title").textContent = "Create New Profile";
@@ -816,6 +904,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-image-paste").checked = false;
     document.getElementById("prof-image-paste-mode").value = "auto";
     writeAgentBehaviorFields("prof-agent", null);
+    renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
   }
 }
 
@@ -836,6 +925,7 @@ export async function saveProfileForm() {
     supports_image_paste: document.getElementById("prof-image-paste").checked,
     image_paste_mode: document.getElementById("prof-image-paste-mode").value || "auto",
     agent: readAgentBehaviorFields("prof-agent"),
+    notify_on: readNotifyTriggerChips("prof-notify-chips"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -894,6 +984,7 @@ export async function submitSession() {
   const supports_image_paste = document.getElementById("chk-sess-image-paste").checked;
   const image_paste_mode = document.getElementById("sess-image-paste-mode").value || "auto";
   const agent = readAgentBehaviorFields("sess-agent");
+  const notify_on = readNotifyTriggerChips("sess-notify-chips");
   const navigation_context_id = document.getElementById("sess-nav-ctx").value || null;
   const clone_from_context_id = !navigation_context_id
     ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
@@ -903,12 +994,12 @@ export async function submitSession() {
     const pname = document.getElementById("save-profile-name").value.trim() || name;
     await api("/api/v1/profiles", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent }),
+      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
     });
   }
   const created = await api("/api/v1/sessions", {
     method: "POST",
-    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, navigation_context_id, clone_from_context_id }),
+    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
   });
   if (created && created.session_id) {
     setClientSession(created.session_id);
@@ -918,31 +1009,214 @@ export async function submitSession() {
   setMobilePane("terminal");
 }
 
-export function openSessionSettingsModal() {
+export function openSessionSettingsModal(focusResume = false) {
   const sess = getActiveSession();
   if (!sess) return;
   document.getElementById("live-sess-id").value = sess.id;
   document.getElementById("session-settings-title").textContent = `⚙️ Session Settings: ${sess.name}`;
+  renderNotifyTriggerChips("live-sess-notify-chips", sess.notify_on || DEFAULT_NOTIFY_ON);
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
   writeAgentBehaviorFields("live-sess", sess.agent, false);
   document.getElementById("session-settings-modal").classList.add("open");
+  if (focusResume) {
+    setTimeout(() => document.getElementById("live-sess-resume")?.focus(), 40);
+  }
 }
 
 export async function saveSessionSettings() {
   const sessId = document.getElementById("live-sess-id").value;
   if (!sessId) return;
   const agent = readAgentBehaviorFields("live-sess", false);
+  const notify_on = readNotifyTriggerChips("live-sess-notify-chips");
   await api(`/api/v1/sessions/${sessId}/settings`, {
     method: "PATCH",
     body: JSON.stringify({
       supports_image_paste: document.getElementById("live-sess-image-paste").checked,
       image_paste_mode: document.getElementById("live-sess-image-paste-mode").value || "auto",
+      notify_on,
       ...agent,
     }),
   });
   closeModals();
   await refreshState();
+}
+
+let archiveModalScope = "archived";
+
+export function openArchiveModal(initialScope = "archived") {
+  archiveModalScope = initialScope || "archived";
+  const modal = document.getElementById("archive-modal");
+  if (!modal) return;
+  const wsSel = document.getElementById("archive-ws-filter");
+  if (wsSel) {
+    const prev = wsSel.value;
+    wsSel.innerHTML = '<option value="">All Workspaces</option>';
+    for (const w of store.appState.workspaces || []) {
+      const opt = document.createElement("option");
+      opt.value = w.id;
+      opt.textContent = w.name;
+      if (prev && prev === w.id) opt.selected = true;
+      wsSel.appendChild(opt);
+    }
+  }
+  document.querySelectorAll("#archive-scope-tabs .archive-scope-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.arg === archiveModalScope);
+  });
+  const input = document.getElementById("archive-search-input");
+  if (input) input.value = "";
+  modal.classList.add("open");
+  setTimeout(() => input?.focus(), 40);
+  renderArchiveResults();
+}
+
+export function setArchiveScope(scope) {
+  archiveModalScope = scope || "archived";
+  document.querySelectorAll("#archive-scope-tabs .archive-scope-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.arg === archiveModalScope);
+  });
+  renderArchiveResults();
+}
+
+function matchesLocalTokens(fields, q) {
+  const tokens = (q || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const hay = fields.filter(Boolean).join(" ").toLowerCase();
+  return tokens.every((t) => hay.includes(t));
+}
+
+export async function renderArchiveResults() {
+  const listEl = document.getElementById("archive-results");
+  if (!listEl) return;
+  const q = document.getElementById("archive-search-input")?.value.trim() || "";
+  const wsId = document.getElementById("archive-ws-filter")?.value || "";
+  listEl.innerHTML = '<div style="padding:14px;color:var(--muted);font-size:12.5px">Loading…</div>';
+
+  const rows = [];
+  if (archiveModalScope === "archived" || archiveModalScope === "all") {
+    const qs = new URLSearchParams();
+    if (q) qs.set("q", q);
+    if (wsId) qs.set("workspace_id", wsId);
+    qs.set("limit", "50");
+    try {
+      const data = await api(`/api/v1/archives?${qs.toString()}`);
+      for (const item of data.archives || []) {
+        rows.push({ kind: "archived", item });
+      }
+    } catch (_) {}
+  }
+  if (archiveModalScope === "suspended" || archiveModalScope === "all") {
+    for (const s of store.appState.suspended_sessions || []) {
+      if (wsId && s.workspace_id !== wsId) continue;
+      const ws = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+      if (matchesLocalTokens([s.name, s.label, s.command, s.working_dir, ws?.name], q)) {
+        rows.push({ kind: "suspended", item: s, wsName: ws ? ws.name : "Workspace" });
+      }
+    }
+  }
+  if (archiveModalScope === "live" || archiveModalScope === "all") {
+    for (const s of store.appState.sessions || []) {
+      if (wsId && s.workspace_id !== wsId) continue;
+      const ws = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+      if (matchesLocalTokens([s.name, s.label, s.command, s.working_dir, ws?.name], q)) {
+        rows.push({ kind: "live", item: s, wsName: ws ? ws.name : "Workspace" });
+      }
+    }
+  }
+
+  listEl.innerHTML = "";
+  if (rows.length === 0) {
+    listEl.innerHTML = '<div style="padding:18px;color:var(--muted);font-size:12.5px;text-align:center">No matching sessions found.</div>';
+    return;
+  }
+
+  for (const r of rows) {
+    const row = document.createElement("div");
+    row.className = "archive-row";
+    const main = document.createElement("div");
+    main.className = "archive-row-main";
+    const acts = document.createElement("div");
+    acts.className = "archive-row-actions";
+
+    if (r.kind === "archived") {
+      const a = r.item;
+      const dateStr = a.archived_at ? new Date(a.archived_at * 1000).toLocaleDateString() : "";
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">📦 Archived</span><strong>${escapeHtml(a.name)}</strong>${a.label ? `<span class="ctx-badge">${escapeHtml(a.label)}</span>` : ""}<span style="font-size:11px;color:var(--muted)">${escapeHtml(dateStr)}</span></div><div class="archive-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(a.command || "shell")}</div>`;
+      const resBtn = document.createElement("button");
+      resBtn.type = "button";
+      resBtn.className = "xs-btn primary";
+      resBtn.textContent = "▶ Resume";
+      resBtn.onclick = async () => {
+        const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
+        if (res && res.session_id) setClientSession(res.session_id);
+        closeModals();
+        await refreshState();
+        setMobilePane("terminal");
+      };
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "xs-btn danger";
+      delBtn.textContent = "🗑️";
+      delBtn.title = "Delete permanently";
+      delBtn.onclick = async () => {
+        if (!confirm(`Delete archived session '${a.name}' permanently?`)) return;
+        await api(`/api/v1/archives/${a.id}`, { method: "DELETE" });
+        await refreshState();
+        await renderArchiveResults();
+      };
+      acts.appendChild(resBtn);
+      acts.appendChild(delBtn);
+    } else if (r.kind === "suspended") {
+      const s = r.item;
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">⏸ Suspended</span><strong>${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(s.command || "shell")}</div>`;
+      const resBtn = document.createElement("button");
+      resBtn.type = "button";
+      resBtn.className = "xs-btn primary";
+      resBtn.textContent = "▶ Resume";
+      resBtn.onclick = async () => { closeModals(); await resumeSuspendedSession(s.id); };
+      const arcBtn = document.createElement("button");
+      arcBtn.type = "button";
+      arcBtn.className = "xs-btn";
+      arcBtn.textContent = "⏹ Archive";
+      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, true); await renderArchiveResults(); };
+      acts.appendChild(resBtn);
+      acts.appendChild(arcBtn);
+    } else {
+      const s = r.item;
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">🟢 Live</span><strong>${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(s.command || "shell")}</div>`;
+      const focusBtn = document.createElement("button");
+      focusBtn.type = "button";
+      focusBtn.className = "xs-btn primary";
+      focusBtn.textContent = "→ Focus";
+      focusBtn.onclick = async () => {
+        setClientSession(s.id);
+        saveNavCtxId(s.workspace_id, s.navigation_context_id);
+        closeModals();
+        await refreshState();
+        setMobilePane("terminal");
+      };
+      if (s.can_suspend) {
+        const suspBtn = document.createElement("button");
+        suspBtn.type = "button";
+        suspBtn.className = "xs-btn";
+        suspBtn.textContent = "⏸";
+        suspBtn.title = "Suspend";
+        suspBtn.onclick = async () => { await suspendSessionById(s.id); await renderArchiveResults(); };
+        acts.appendChild(suspBtn);
+      }
+      const arcBtn = document.createElement("button");
+      arcBtn.type = "button";
+      arcBtn.className = "xs-btn";
+      arcBtn.textContent = "⏹";
+      arcBtn.title = "Stop & Archive";
+      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, true); await renderArchiveResults(); };
+      acts.appendChild(focusBtn);
+      acts.appendChild(arcBtn);
+    }
+    row.appendChild(main);
+    row.appendChild(acts);
+    listEl.appendChild(row);
+  }
 }
 
 export function escapeHtml(s) {

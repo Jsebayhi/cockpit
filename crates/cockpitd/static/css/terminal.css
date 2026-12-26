@@ -74,4 +74,38 @@
     .recovery-badge-resume { font-size: 10.5px; padding: 2px 6px; border-radius: 99px; background: #23863626; color: #3fb950; border: 1px solid #23863666; white-space: nowrap; }
     .recovery-badge-fresh { font-size: 10.5px; padding: 2px 6px; border-radius: 99px; background: #d2992222; color: #e3b341; border: 1px solid #d2992266; white-space: nowrap; }
     .session-meta { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); flex-shrink: 0; }
+    .term-hdr-divider { width: 1px; height: 16px; background: var(--border); margin: 0 2px; align-self: center; }
+    .term-split-wrap { position: relative; display: inline-flex; }
+    .term-split-menu {
+      position: absolute; top: calc(100% + 4px); right: 0; z-index: 60; min-width: 190px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); padding: 4px; display: none; flex-direction: column; gap: 2px;
+    }
+    .term-split-menu.open { display: flex; }
+    .term-split-item {
+      text-align: left; background: none; border: none; color: var(--text); padding: 6px 10px;
+      border-radius: 6px; font-size: 12px; cursor: pointer;
+    }
+    .term-split-item:hover { background: var(--surface-2); }
+    .term-split-item.danger { color: #f85149; }
+    .suspended-pill { background: #388bfd1f; border: 1px solid #388bfd55; color: #79c0ff; }
+    .suspended-popover {
+      position: fixed; bottom: 42px; right: 16px; z-index: 70; width: 360px; max-width: calc(100vw - 24px);
+      max-height: 420px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: none; flex-direction: column; overflow: hidden;
+    }
+    .suspended-popover.open { display: flex; }
+    .suspended-popover-hdr {
+      display: flex; justify-content: space-between; align-items: center; padding: 8px 12px;
+      border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600;
+    }
+    .suspended-popover-list { overflow-y: auto; display: flex; flex-direction: column; }
+    .suspended-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+    }
+    .suspended-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+    .suspended-row-title { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .suspended-row-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 

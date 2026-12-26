@@ -107,3 +107,39 @@
     }
     .profile-form-card.open { display: flex; }
 
+    /* Per-Session Notification Trigger Chips */
+    .notify-chip-wrap { display: flex; flex-direction: column; gap: 6px; }
+    .notify-chip-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .notify-presets { display: flex; gap: 8px; font-size: 11px; }
+    .notify-preset-link { background: none; border: none; color: var(--accent, #58a6ff); cursor: pointer; padding: 0; font-size: 11px; }
+    .notify-chip-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+    .notify-chip {
+      min-height: 32px; padding: 4px 10px; border-radius: 99px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .notify-chip.active { background: #1f6feb26; border-color: #388bfd; color: var(--text); font-weight: 600; }
+    .notify-muted-banner {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 6px 10px; border-radius: 6px; font-size: 11.5px;
+      background: #d2992222; border: 1px solid #d2992266; color: #e3b341;
+    }
+
+    /* Unified Session & Archive Palette */
+    .archive-scope-tabs { display: flex; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .archive-scope-tab {
+      padding: 4px 10px; border-radius: 99px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    }
+    .archive-scope-tab.active { background: #1f6feb26; border-color: #388bfd; color: var(--text); font-weight: 600; }
+    .archive-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+    }
+    .archive-row:hover { background: var(--surface-2); }
+    .archive-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .archive-row-top { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+    .archive-row-sub { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .archive-row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+

@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttentionState, BrowsingContext, BrowsingContextId, DomainError, NavigationContext,
-    NavigationContextId, ProfileId, RecoverableSession, SessionId, SessionMetadata, SessionProfile,
-    SessionRegistry, Tab, TabId, Workspace, WorkspaceId,
+    default_notify_on, AttentionState, BrowsingContext, BrowsingContextId, DomainError,
+    NavigationContext, NavigationContextId, ProfileId, RecoverableSession, SessionId,
+    SessionMetadata, SessionProfile, SessionRegistry, SuspendedSession, Tab, TabId, Workspace,
+    WorkspaceId,
 };
 
 /// Current schema version for persisted `CockpitState`.
@@ -31,6 +32,8 @@ struct RawCockpitState {
     boot_id: Option<String>,
     #[serde(default)]
     recoverable_sessions: Vec<RecoverableSession>,
+    #[serde(default)]
+    suspended_sessions: Vec<SuspendedSession>,
 }
 
 /// Root persisted state surviving `cockpitd` hot-redeploys and restarts.
@@ -53,6 +56,8 @@ pub struct CockpitState {
     boot_id: Option<String>,
     #[serde(default)]
     recoverable_sessions: Vec<RecoverableSession>,
+    #[serde(default)]
+    suspended_sessions: Vec<SuspendedSession>,
 }
 
 impl Default for CockpitState {
@@ -127,8 +132,31 @@ impl TryFrom<RawCockpitState> for CockpitState {
                 });
             }
         }
+        for susp in &raw.suspended_sessions {
+            if !seen_sessions.insert(susp.session.id) {
+                return Err(DomainError::DuplicateSessionId {
+                    session: susp.session.id,
+                });
+            }
+            if !seen_ws.contains(&susp.session.workspace_id) {
+                return Err(DomainError::WorkspaceNotFound {
+                    workspace: susp.session.workspace_id,
+                });
+            }
+            let Some(&nav_ws) = ctx_ws.get(&susp.session.navigation_context_id) else {
+                return Err(DomainError::NavigationContextNotFound {
+                    context: susp.session.navigation_context_id,
+                });
+            };
+            if nav_ws != susp.session.workspace_id {
+                return Err(DomainError::CrossWorkspaceContextLink {
+                    session: susp.session.id,
+                    context: susp.session.navigation_context_id,
+                });
+            }
+        }
         if let Some(active) = raw.registry.active_session() {
-            if !seen_sessions.contains(&active) {
+            if !raw.sessions.iter().any(|s| s.id == active) {
                 return Err(DomainError::DanglingActiveSession { session: active });
             }
         }
@@ -149,6 +177,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             browsing_contexts: raw.browsing_contexts,
             boot_id: raw.boot_id,
             recoverable_sessions: raw.recoverable_sessions,
+            suspended_sessions: raw.suspended_sessions,
         })
     }
 }
@@ -167,6 +196,7 @@ impl CockpitState {
             browsing_contexts: Vec::new(),
             boot_id: None,
             recoverable_sessions: Vec::new(),
+            suspended_sessions: Vec::new(),
         }
     }
 
@@ -338,7 +368,13 @@ impl CockpitState {
             .sessions
             .iter()
             .filter(|s| s.navigation_context_id == id)
-            .count();
+            .count()
+            .saturating_add(
+                self.suspended_sessions
+                    .iter()
+                    .filter(|s| s.session.navigation_context_id == id)
+                    .count(),
+            );
         if attached > 0 {
             return Err(DomainError::NavigationContextInUse {
                 context: id,
@@ -430,6 +466,7 @@ impl CockpitState {
                     supports_image_paste: false,
                     image_paste_mode: crate::ImagePasteMode::Disabled,
                     agent: crate::AgentBehavior::default(),
+                    notify_on: default_notify_on(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -443,6 +480,7 @@ impl CockpitState {
                     supports_image_paste: true,
                     image_paste_mode: crate::ImagePasteMode::BracketedPath,
                     agent: crate::AgentBehavior::agy(),
+                    notify_on: default_notify_on(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -456,6 +494,7 @@ impl CockpitState {
                     supports_image_paste: true,
                     image_paste_mode: crate::ImagePasteMode::AtPath,
                     agent: crate::AgentBehavior::gemini(),
+                    notify_on: default_notify_on(),
                 },
             ]);
         }
@@ -504,6 +543,8 @@ impl CockpitState {
             .retain(|c| c.workspace_id() != workspace_id);
         self.recoverable_sessions
             .retain(|r| r.workspace_id != workspace_id);
+        self.suspended_sessions
+            .retain(|s| s.session.workspace_id != workspace_id);
         self.workspaces.remove(pos);
         Ok(())
     }
@@ -709,6 +750,7 @@ impl CockpitState {
             working_dir: None,
             env: HashMap::new(),
             resume_id: None,
+            notify_on: default_notify_on(),
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())
@@ -787,6 +829,20 @@ impl CockpitState {
         Ok(())
     }
 
+    pub fn set_session_notify_on(
+        &mut self,
+        session_id: SessionId,
+        notify_on: Vec<AttentionState>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.notify_on = dedup_attention_states(notify_on);
+        Ok(())
+    }
+
     pub fn update_session_runtime_settings(
         &mut self,
         session_id: SessionId,
@@ -804,7 +860,95 @@ impl CockpitState {
         meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
         meta.agent.working_title_cues = settings.working_title_cues;
         meta.agent.ready_title_cues = settings.ready_title_cues;
+        meta.notify_on = dedup_attention_states(settings.notify_on);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn suspended_sessions(&self) -> &[SuspendedSession] {
+        &self.suspended_sessions
+    }
+
+    pub fn suspend_session(
+        &mut self,
+        session_id: SessionId,
+        suspended_at: u64,
+    ) -> Result<SuspendedSession, DomainError> {
+        let Some(pos) = self.sessions.iter().position(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        let meta = self.sessions.remove(pos);
+        if self.registry.active_session() == Some(session_id) {
+            self.registry
+                .set_active_session(self.sessions.first().map(|s| s.id));
+        }
+        let suspended = SuspendedSession {
+            session: RecoverableSession::from(&meta),
+            suspended_at,
+        };
+        self.suspended_sessions.push(suspended.clone());
+        Ok(suspended)
+    }
+
+    pub fn take_suspended_session(&mut self, session_id: SessionId) -> Option<SuspendedSession> {
+        let pos = self
+            .suspended_sessions
+            .iter()
+            .position(|s| s.session.id == session_id)?;
+        Some(self.suspended_sessions.remove(pos))
+    }
+
+    pub fn restore_suspended_session(&mut self, suspended: SuspendedSession) {
+        if !self
+            .suspended_sessions
+            .iter()
+            .any(|s| s.session.id == suspended.session.id)
+        {
+            self.suspended_sessions.push(suspended);
+        }
+    }
+
+    pub fn remove_suspended_session(&mut self, session_id: SessionId) -> Option<SuspendedSession> {
+        self.take_suspended_session(session_id)
+    }
+
+    /// Garbage-collects `ctx_id` only if it has 0 live, suspended, or recoverable sessions,
+    /// 0 open tabs, and is not the last navigation context in its workspace.
+    pub fn gc_empty_context_if_unused(&mut self, ctx_id: NavigationContextId) -> bool {
+        let Some(ctx) = self.navigation_contexts.iter().find(|c| c.id() == ctx_id) else {
+            return false;
+        };
+        if !ctx.tabs().is_empty() {
+            return false;
+        }
+        let in_use = self
+            .sessions
+            .iter()
+            .any(|s| s.navigation_context_id == ctx_id)
+            || self
+                .suspended_sessions
+                .iter()
+                .any(|s| s.session.navigation_context_id == ctx_id)
+            || self
+                .recoverable_sessions
+                .iter()
+                .any(|r| r.navigation_context_id == ctx_id);
+        if in_use {
+            return false;
+        }
+        let ws_id = ctx.workspace_id();
+        let ws_ctx_count = self
+            .navigation_contexts
+            .iter()
+            .filter(|c| c.workspace_id() == ws_id)
+            .count();
+        if ws_ctx_count <= 1 {
+            return false;
+        }
+        self.navigation_contexts.retain(|c| c.id() != ctx_id);
+        true
     }
 
     /// One-shot migration backfilling legacy `agy` and `gemini` profiles, live sessions,
@@ -1017,4 +1161,14 @@ impl CockpitState {
         }
         Ok(())
     }
+}
+
+fn dedup_attention_states(states: Vec<AttentionState>) -> Vec<AttentionState> {
+    let mut out = Vec::with_capacity(states.len());
+    for st in states {
+        if !out.contains(&st) {
+            out.push(st);
+        }
+    }
+    out
 }

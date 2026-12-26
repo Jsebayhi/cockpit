@@ -968,7 +968,8 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
                 "detect_fd_globs": ["*/.my-agent/{session_id}*"],
                 "needs_input_title_cues": ["INPUT"],
                 "working_title_cues": ["WORK"],
-                "ready_title_cues": ["DONE"]
+                "ready_title_cues": ["DONE"],
+                "notify_on": ["needs_input", "working"]
             })),
         )
         .await?;
@@ -1002,6 +1003,10 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
             .and_then(|v| v.as_str()),
         Some("DONE")
     );
+    assert_eq!(
+        sess.pointer("/notify_on/1").and_then(|v| v.as_str()),
+        Some("working")
+    );
 
     let missing_id = uuid::Uuid::new_v4();
     let (st_missing, _) = client
@@ -1015,6 +1020,167 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
         )
         .await?;
     assert_eq!(st_missing, StatusCode::NOT_FOUND);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn suspend_resume_and_archive_search_lifecycle_enforces_invariants(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("lifecycle-archive")?;
+    let ws_dir = dir.0.join("ws");
+    std::fs::create_dir_all(&ws_dir)?;
+    let client = TestClient::loopback(&dir);
+
+    let (st_ws, ws_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/workspaces",
+            Some(json!({ "name": "alpha", "root_path": ws_dir })),
+        )
+        .await?;
+    assert_eq!(st_ws, StatusCode::CREATED);
+    let ws_id = ws_val.get("id").and_then(|v| v.as_str()).ok_or("ws_id")?;
+
+    // 1. Session without resume_argv -> 400 on suspend
+    let (_, no_res_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/sessions",
+            Some(json!({ "workspace_id": ws_id, "name": "plain-bash", "command": "bash" })),
+        )
+        .await?;
+    let no_res_id = no_res_val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or("id")?;
+    let (st_400, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{no_res_id}/suspend"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_400, StatusCode::BAD_REQUEST);
+
+    // 2. Session needing {session_id} without captured resume_id -> 409 on suspend
+    let (_, need_id_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/sessions",
+            Some(json!({
+                "workspace_id": ws_id,
+                "name": "agy-pending",
+                "command": "bash",
+                "agent": { "resume_argv": ["agy", "--resume", "{session_id}"] }
+            })),
+        )
+        .await?;
+    let need_id = need_id_val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or("id")?;
+    let (st_409, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{need_id}/suspend"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_409, StatusCode::CONFLICT);
+
+    // 3. Resumable session -> Suspend -> Resume -> Archive -> Search -> Resume -> Delete
+    let (_, res_val) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/sessions",
+            Some(json!({
+                "workspace_id": ws_id,
+                "name": "resumable-task",
+                "command": "bash",
+                "agent": { "resume_argv": ["bash"] },
+                "notify_on": ["needs_input"]
+            })),
+        )
+        .await?;
+    let res_id = res_val
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or("id")?;
+
+    let (st_susp, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{res_id}/suspend"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_susp, StatusCode::NO_CONTENT);
+
+    let (_, st_after_susp) = client.json_req(Method::GET, "/api/v1/state", None).await?;
+    assert_eq!(
+        st_after_susp
+            .get("suspended_sessions")
+            .and_then(|v| v.as_array())
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let (st_res, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{res_id}/resume"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_res, StatusCode::OK);
+
+    let (st_arc, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{res_id}/archive"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_arc, StatusCode::NO_CONTENT);
+
+    let (st_search, search_val) = client
+        .json_req(Method::GET, "/api/v1/archives?q=resumable", None)
+        .await?;
+    assert_eq!(st_search, StatusCode::OK);
+    assert_eq!(search_val.get("total").and_then(|v| v.as_u64()), Some(1));
+
+    let (st_arc_res, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/archives/{res_id}/resume"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_arc_res, StatusCode::OK);
+
+    // Archive again and delete permanently
+    let (st_arc2, _) = client
+        .json_req(
+            Method::POST,
+            &format!("/api/v1/sessions/{res_id}/archive"),
+            None,
+        )
+        .await?;
+    assert_eq!(st_arc2, StatusCode::NO_CONTENT);
+
+    let (st_del, _) = client
+        .json_req(Method::DELETE, &format!("/api/v1/archives/{res_id}"), None)
+        .await?;
+    assert_eq!(st_del, StatusCode::NO_CONTENT);
+
+    let (_, search_after_del) = client
+        .json_req(Method::GET, "/api/v1/archives?q=resumable", None)
+        .await?;
+    assert_eq!(
+        search_after_del.get("total").and_then(|v| v.as_u64()),
+        Some(0)
+    );
 
     Ok(())
 }

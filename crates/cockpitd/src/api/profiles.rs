@@ -6,7 +6,9 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
-use cockpit_core::{AgentBehavior, ImagePasteMode, ProfileId, SessionProfile};
+use cockpit_core::{
+    default_notify_on, AgentBehavior, AttentionState, ImagePasteMode, ProfileId, SessionProfile,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -27,6 +29,7 @@ pub struct ProfilePayloadRequest {
     pub supports_image_paste: Option<bool>,
     pub image_paste_mode: Option<ImagePasteMode>,
     pub agent: Option<AgentBehavior>,
+    pub notify_on: Option<Vec<AttentionState>>,
 }
 
 fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
@@ -64,6 +67,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         supports_image_paste: req.supports_image_paste.unwrap_or(false),
         image_paste_mode: req.image_paste_mode.unwrap_or(ImagePasteMode::Auto),
         agent: req.agent.unwrap_or_default(),
+        notify_on: req.notify_on.unwrap_or_else(default_notify_on),
     })
 }
 

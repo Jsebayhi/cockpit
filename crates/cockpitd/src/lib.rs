@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod api;
+pub mod archive;
 pub mod browser;
 pub mod cli;
 pub mod files;
@@ -154,6 +155,18 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sessions/{id}/settings",
             patch(api::update_session_settings),
+        )
+        .route("/api/v1/sessions/{id}/suspend", post(api::suspend_session))
+        .route("/api/v1/sessions/{id}/resume", post(api::resume_session))
+        .route("/api/v1/sessions/{id}/archive", post(api::archive_session))
+        .route("/api/v1/archives", get(api::list_archives))
+        .route(
+            "/api/v1/archives/{id}/resume",
+            post(api::resume_archived_session),
+        )
+        .route(
+            "/api/v1/archives/{id}",
+            delete(api::delete_archived_session),
         )
         .route(
             "/api/v1/sessions/{id}/whiteboard",

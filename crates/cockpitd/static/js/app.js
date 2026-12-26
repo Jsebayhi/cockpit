@@ -27,14 +27,17 @@ import {
   closeProfileForm,
   saveLanPassword,
   toggleLanPasswordChange,
+  openArchiveModal,
   openProfileForm,
   openProfilesModal,
   openSessionSettingsModal,
   openSessionWizard,
   openWorkspaceModal,
   queueWorkspaceRoot,
+  renderArchiveResults,
   saveProfileForm,
   saveSessionSettings,
+  setArchiveScope,
   submitSession,
   submitWorkspace,
   syncWizardCloneRow,
@@ -109,6 +112,9 @@ import {
   toggleSplitOrientation,
 } from "./split-markdown.js";
 import {
+  archiveActiveSession,
+  closeArchiveMenu,
+  closeSuspendedPopover,
   discardRecoverySessions,
   dismissActiveRestoreWarning,
   fitAndResize,
@@ -119,7 +125,10 @@ import {
   renameActiveSession,
   sendActiveFilePathToTerminal,
   submitRecoverySessions,
+  suspendActiveSession,
+  toggleArchiveMenu,
   toggleIdleNotifications,
+  toggleSuspendedPopover,
   updateNotifyToggleUi,
   verifyOrReconnectOnResume,
 } from "./terminal.js";
@@ -347,6 +356,8 @@ registerMenuClosers({
   mobileSheet: closeMobileSheet,
   modals: closeModals,
   scrollbackModal: closeMobileScrollbackReader,
+  archiveMenu: closeArchiveMenu,
+  suspendedPopover: closeSuspendedPopover,
 });
 initOverlayDismissal();
 
@@ -354,6 +365,8 @@ const CLICK_ACTIONS = {
   "add-env-row": (el) => addEnvRow(el.dataset.arg),
   "apply-dotenv-paste": () => applyDotenvPaste(),
   "apply-external-reload": () => applyExternalReload(),
+  "archive-active-session": () => archiveActiveSession(),
+  "archive-scope": (el) => setArchiveScope(el.dataset.arg),
   "backdrop-close-mobile-sheet": (el, ev) => { if (ev.target === el) closeMobileSheet(); },
   "backdrop-close-modals": (el, ev) => { if (ev.target === el) closeModals(); },
   "backdrop-close-web-tab-modal": (el, ev) => { if (ev.target === el) closeWebTabModal(); },
@@ -383,6 +396,7 @@ const CLICK_ACTIONS = {
   "mob-sheet-browse-files": () => { closeMobileSheet(); setMobilePane("files"); },
   "mob-sheet-new-nav-ctx": () => { closeMobileSheet(); createNamedNavContext(); },
   "mob-sheet-new-session": () => { closeMobileSheet(); openSessionWizard(); },
+  "open-archive-modal": () => openArchiveModal("archived"),
   "open-inline-create": (el) => openInlineCreate(el.dataset.arg || "file", el.dataset.arg2 || ""),
   "open-mobile-context-sheet": () => openMobileContextSheet(),
   "open-mobile-nav-ctx-sheet": () => openMobileNavCtxSheet(),
@@ -435,6 +449,8 @@ const CLICK_ACTIONS = {
   "submit-session": () => submitSession(),
   "submit-web-tab-modal": () => submitWebTabModal(),
   "submit-workspace": () => submitWorkspace(),
+  "suspend-active-session": () => suspendActiveSession(),
+  "toggle-archive-menu": (_el, ev) => toggleArchiveMenu(ev),
   "toggle-desktop-pane": (el) => toggleDesktopPane(el.dataset.arg),
   "toggle-dir-browser": () => toggleDirBrowser(),
   "toggle-dotenv-paste": () => toggleDotenvPaste(),
@@ -450,6 +466,7 @@ const CLICK_ACTIONS = {
   "toggle-sess-advanced": () => toggleSessAdvanced(),
   "toggle-shortcuts-enabled": () => toggleShortcutsEnabled(),
   "toggle-split-orientation": () => toggleSplitOrientation(),
+  "toggle-suspended-popover": (_el, ev) => toggleSuspendedPopover(ev),
   "toggle-ws-dir-browser": () => toggleWsDirBrowser(),
   "toggle-ws-dropdown": () => toggleWsDropdown(),
 };
@@ -496,6 +513,9 @@ document.addEventListener("change", (ev) => {
       syncWizardWorkdirFromWorkspace();
       syncWizardNavContexts();
       break;
+    case "archive-search":
+      renderArchiveResults();
+      break;
   }
 });
 
@@ -503,6 +523,9 @@ document.addEventListener("input", (ev) => {
   const el = ev.target && ev.target.closest ? ev.target.closest("[data-input-action]") : null;
   if (!el) return;
   switch (el.dataset.inputAction) {
+    case "archive-search":
+      renderArchiveResults();
+      break;
     case "file-filter":
       onFileFilterInput();
       break;

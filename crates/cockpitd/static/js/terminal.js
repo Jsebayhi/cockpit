@@ -591,18 +591,24 @@ export function updateDocumentTitleAttention() {
 
 export function notifySessionAttention(msg) {
   updateDocumentTitleAttention();
-  if (!msg || msg.previous !== "working") return;
-  if (msg.attention !== "idle" && msg.attention !== "needs_input") return;
+  if (!msg || !msg.should_notify) return;
   if (!isIdleNotificationsEnabled()) return;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
 
   const active = getActiveSession();
   if (document.visibilityState === "visible" && active && active.id === msg.session_id) return;
 
-  const isNeedsInput = msg.attention === "needs_input";
-  const title = isNeedsInput ? `✋ ${msg.name} needs input` : `💤 ${msg.name} is idle`;
+  let title = `💤 ${msg.name} is idle`;
+  let body = "Waiting for new input.";
+  if (msg.attention === "needs_input") {
+    title = `✋ ${msg.name} needs input`;
+    body = "Action required in terminal session.";
+  } else if (msg.attention === "working") {
+    title = `⚙️ ${msg.name} is working`;
+    body = "Agent resumed activity.";
+  }
   const opts = {
-    body: isNeedsInput ? "Action required in terminal session." : "Waiting for new input.",
+    body,
     tag: `cockpit-idle-${msg.session_id}`,
     data: { sessionId: msg.session_id },
   };
@@ -667,6 +673,26 @@ export function renderSessionBar() {
     } else {
       recBtn.style.display = "none";
     }
+  }
+  const suspBtn = document.getElementById("btn-open-suspended");
+  const suspList = store.appState.suspended_sessions || [];
+  if (suspBtn) {
+    if (suspList.length > 0) {
+      suspBtn.style.display = "inline-flex";
+      suspBtn.textContent = `⏸ ${suspList.length}`;
+    } else {
+      suspBtn.style.display = "none";
+      closeSuspendedPopover();
+    }
+  }
+  const arcBtn = document.getElementById("btn-open-archive");
+  if (arcBtn) {
+    const arcCount = store.appState.archive_count || 0;
+    arcBtn.textContent = arcCount > 0 ? `📦 Archive (${arcCount})` : "📦 Archive";
+  }
+  const suspPop = document.getElementById("suspended-popover");
+  if (suspPop && suspPop.classList.contains("open")) {
+    renderSuspendedPopover();
   }
 }
 
@@ -806,9 +832,144 @@ export async function renameSessionById(id, currentName) {
   await refreshState();
 }
 
-export async function killActiveSession() {
+export function updateSessionHeaderControls() {
   const active = getActiveSession();
-  if (!active || !confirm(`Kill session '${active.name}'?`)) return;
+  const suspBtn = document.getElementById("btn-suspend-session");
+  const arcBtn = document.getElementById("btn-archive-session");
+  const arcMenuBtn = document.getElementById("btn-archive-menu");
+  const settingsBtn = document.getElementById("btn-session-settings");
+  if (settingsBtn) settingsBtn.disabled = !active;
+  if (arcBtn) arcBtn.disabled = !active;
+  if (arcMenuBtn) arcMenuBtn.disabled = !active;
+  if (!suspBtn) return;
+  if (!active) {
+    suspBtn.disabled = true;
+    suspBtn.title = "No active session";
+    return;
+  }
+  if (active.can_suspend) {
+    suspBtn.disabled = false;
+    suspBtn.title = "Suspend session (stops tmux, frees RAM, keeps context)";
+  } else if (active.resume_readiness === "missing_resume_id") {
+    suspBtn.disabled = true;
+    suspBtn.title = "Waiting for agent session ID to be captured before suspending";
+  } else {
+    suspBtn.disabled = true;
+    suspBtn.title = "Configure Resume Argv in ⚙️ Settings to enable Suspend";
+  }
+}
+
+export function closeArchiveMenu() {
+  const menu = document.getElementById("term-archive-menu");
+  if (menu) menu.classList.remove("open");
+}
+
+export function toggleArchiveMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById("term-archive-menu");
+  if (menu) menu.classList.toggle("open");
+}
+
+export function closeSuspendedPopover() {
+  const pop = document.getElementById("suspended-popover");
+  if (pop) pop.classList.remove("open");
+}
+
+export function toggleSuspendedPopover(ev) {
+  if (ev) ev.stopPropagation();
+  const pop = document.getElementById("suspended-popover");
+  if (!pop) return;
+  const opening = !pop.classList.contains("open");
+  pop.classList.toggle("open", opening);
+  if (opening) renderSuspendedPopover();
+}
+
+export function renderSuspendedPopover() {
+  const listEl = document.getElementById("suspended-popover-list");
+  if (!listEl) return;
+  const list = store.appState.suspended_sessions || [];
+  listEl.innerHTML = "";
+  if (list.length === 0) {
+    listEl.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">No suspended sessions.</div>';
+    return;
+  }
+  for (const s of list) {
+    const ws = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+    const row = document.createElement("div");
+    row.className = "suspended-row";
+    const main = document.createElement("div");
+    main.className = "suspended-row-main";
+    main.innerHTML = `<span class="suspended-row-title">${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span><span class="suspended-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")} · ${escapeHtml(s.command || "shell")}</span>`;
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:4px;flex-shrink:0";
+    const resBtn = document.createElement("button");
+    resBtn.type = "button";
+    resBtn.className = "xs-btn primary";
+    resBtn.textContent = "▶ Resume";
+    resBtn.onclick = () => resumeSuspendedSession(s.id);
+    const arcBtn = document.createElement("button");
+    arcBtn.type = "button";
+    arcBtn.className = "xs-btn";
+    arcBtn.textContent = "⏹";
+    arcBtn.title = "Move to Archive";
+    arcBtn.onclick = () => archiveSessionById(s.id, s.name, true);
+    actions.appendChild(resBtn);
+    actions.appendChild(arcBtn);
+    row.appendChild(main);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  }
+}
+
+export async function suspendSessionById(id) {
+  try {
+    await api(`/api/v1/sessions/${id}/suspend`, { method: "POST" });
+    await refreshState();
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes("resume_id_not_captured")) {
+      alert("Cannot suspend yet: agent session ID has not been captured yet. Wait a few seconds or check Detect FD Globs in ⚙️ Settings.");
+    } else {
+      alert(`Suspend failed: ${msg}`);
+    }
+  }
+}
+
+export async function suspendActiveSession() {
+  const active = getActiveSession();
+  if (!active) return;
+  await suspendSessionById(active.id);
+}
+
+export async function resumeSuspendedSession(id) {
+  closeSuspendedPopover();
+  const res = await api(`/api/v1/sessions/${id}/resume`, { method: "POST" });
+  if (res && res.session_id) {
+    setClientSession(res.session_id);
+  }
+  await refreshState();
+  setMobilePane("terminal");
+}
+
+export async function archiveSessionById(id, name, skipConfirm = false, activeAttention = null) {
+  closeArchiveMenu();
+  if (!skipConfirm && (activeAttention === "working" || activeAttention === "needs_input")) {
+    if (!confirm(`Session '${name}' is currently ${activeAttention.replace("_", " ")}. Stop & move to Archive?`)) return;
+  }
+  await api(`/api/v1/sessions/${id}/archive`, { method: "POST" });
+  await refreshState();
+}
+
+export async function archiveActiveSession() {
+  const active = getActiveSession();
+  if (!active) return;
+  await archiveSessionById(active.id, active.name, false, active.attention);
+}
+
+export async function killActiveSession() {
+  closeArchiveMenu();
+  const active = getActiveSession();
+  if (!active || !confirm(`Force Kill session '${active.name}' permanently without archiving?`)) return;
   await api(`/api/v1/sessions/${active.id}`, { method: "DELETE" });
   await refreshState();
 }

@@ -3,7 +3,7 @@ import { getCurrentNav } from "./api.js";
 import { toggleDesktopPane } from "./app.js";
 import { closeTabsBulk } from "./editor.js";
 import { openQuickOpenModal } from "./files.js";
-import { escapeHtml, openSessionWizard } from "./modals.js";
+import { escapeHtml, openArchiveModal, openSessionWizard } from "./modals.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { saveCurrentFile, savePane2File, toggleEditorSplit, togglePane2MarkdownPreview, toggleScrollSyncLock } from "./split-markdown.js";
 import { sendActiveFilePathToTerminal, switchAdjacentSession } from "./terminal.js";
@@ -61,6 +61,7 @@ export const KEYBINDING_DEFS = [
   { id: "editor.closeTab", label: "Close Active Tab", scope: "global", defaultChord: "Alt+W", run: () => closeActiveTabViaShortcut() },
   { id: "editor.closeRightTabs", label: "Close Tabs to the Right", scope: "global", defaultChord: "Alt+Shift+W", run: () => closeRightTabsViaShortcut() },
   { id: "session.new", label: "New Session", scope: "global", defaultChord: "Alt+N", run: () => openSessionWizard() },
+  { id: "session.archive", label: "Open Session & Archive Palette", scope: "global", defaultChord: "Alt+Shift+A", run: () => openArchiveModal() },
   { id: "session.prev", label: "Previous Session", scope: "everywhere", defaultChord: "Ctrl+PageUp", run: () => switchAdjacentSession(-1) },
   { id: "session.next", label: "Next Session", scope: "everywhere", defaultChord: "Ctrl+PageDown", run: () => switchAdjacentSession(1) },
   { id: "whiteboard.toggle", label: "Toggle Session Whiteboard", scope: "global", defaultChord: "Alt+Shift+B", run: () => toggleWhiteboard() },
