@@ -93,7 +93,7 @@ When a quick sketch beats three paragraphs of prompt text, open a session's whit
 ![Cockpit Session Whiteboard](docs/assets/whiteboard.png)
 
 ### Mobile PWA
-Installable phone interface with a bottom dock, terminal key bar (`Esc`, `Tab`, `^C`, arrows, sticky `Ctrl`), optional prompt composer, smooth scrollback, and clean reconnects.
+Installable phone interface with a bottom dock, terminal key bar (`Esc`, `Tab`, `^C`, arrows, sticky `Ctrl`/`Alt`), smooth scrollback, and clean reconnects.
 
 <p align="center">
   <img src="docs/assets/mobile-pwa.png" alt="Cockpit Mobile PWA" width="320" />

@@ -32,12 +32,6 @@ def test_mobile_responsive_layout(ensure_demo_workspace: str, make_context, live
     pg.locator("#mob-reader-overlay button", has_text="Live").click()
     expect(pg.locator("#mob-reader-overlay")).not_to_be_visible()
 
-    # Optional toggle from Raw Accessory Bar to Composer and back
-    pg.locator("#btn-mob-composer-mode").click()
-    expect(pg.locator("#mob-composer-input")).to_be_visible()
-    pg.locator("#btn-mob-raw-mode").click()
-    expect(pg.locator("#touch-bar")).to_be_visible()
-
     # Sessions Bottom Sheet opens cleanly from bottom dock
     pg.locator("#mnav-sessions").click()
     expect(pg.locator("#mob-sheet-backdrop")).to_be_visible()
@@ -110,14 +104,10 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     expect(pg.locator("#mob-status-dot")).to_have_class(re.compile(r"\bok\b"), timeout=5000)
     pg.wait_for_timeout(400)
 
-    # Switch to Composer mode, send a command, and verify it runs in tmux
-    pg.locator("#btn-mob-composer-mode").click()
-    expect(pg.locator("#mob-composer-input")).to_be_visible()
-    pg.fill("#mob-composer-input", "echo MOB_COMPOSER_OK")
-    pg.locator("#btn-mob-send").click()
-
-    # Toggle back to Raw keybar and tap Esc + sticky Alt
-    pg.locator("#btn-mob-raw-mode").click()
+    # Type a command directly into terminal and test Esc + sticky Alt
+    pg.locator("#xterm-container").click()
+    pg.keyboard.type("echo MOB_TERMINAL_OK")
+    pg.keyboard.press("Enter")
     expect(pg.locator("#touch-bar")).to_be_visible()
     alt_btn = pg.locator("#btn-mob-alt")
     expect(alt_btn).to_be_visible()
@@ -130,7 +120,7 @@ def test_mobile_composer_keybar_and_scrollback_sheet(ensure_demo_workspace: str,
     # Open 60fps Scrollback Reader and verify output arrived
     pg.locator("#mob-term-float-read").click()
     expect(pg.locator("#mob-reader-overlay")).to_be_visible()
-    expect(pg.locator("#mob-reader-pre")).to_contain_text("MOB_COMPOSER_OK", timeout=5000)
+    expect(pg.locator("#mob-reader-pre")).to_contain_text("MOB_TERMINAL_OK", timeout=5000)
     pg.locator("#mob-reader-overlay button", has_text="Live").click()
     expect(pg.locator("#mob-reader-overlay")).not_to_be_visible()
 

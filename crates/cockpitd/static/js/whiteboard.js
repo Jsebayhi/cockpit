@@ -100,12 +100,10 @@ export function updateWhiteboardButton() {
   const enabled = Boolean(sess && sess.supports_image_paste);
   const desktopBtn = document.getElementById("btn-whiteboard");
   const floatBtn = document.getElementById("mob-term-float-board");
-  const composerBtn = document.getElementById("mob-composer-board");
   const badge = document.getElementById("wb-btn-badge");
 
   if (desktopBtn) desktopBtn.style.display = enabled ? "inline-flex" : "none";
   if (floatBtn) floatBtn.classList.toggle("visible", enabled);
-  if (composerBtn) composerBtn.style.display = enabled ? "inline-flex" : "none";
 
   if (enabled && sess && badge) {
     const v = wbState.metaCache.get(sess.id);

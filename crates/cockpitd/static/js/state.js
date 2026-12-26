@@ -117,5 +117,4 @@ export const store = {
   shortcutsConfig: loadShortcutsConfig(),
   term: null,
   fitAddon: null,
-  mobComposerEl: null,
 };

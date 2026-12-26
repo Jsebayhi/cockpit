@@ -192,33 +192,15 @@
         will-change: transform;
       }
 
-      /* Dual-Mode Mobile Keyboard Dock (Composer + 8-Key Raw Accessory Bar) */
+      /* Mobile 8-Key Raw Accessory Bar */
       .mob-kb-dock {
         display: flex; flex-direction: column; flex-shrink: 0;
         background: var(--surface); border-top: 1px solid var(--border);
       }
-      .mob-composer-row {
-        display: flex; align-items: flex-end; gap: 6px; padding: 5px 8px;
-      }
-      .mob-composer-input {
-        flex: 1; min-width: 0; max-height: 88px; min-height: 32px;
-        padding: 6px 10px; border-radius: 16px; resize: none;
-        background: var(--bg); color: var(--text); border: 1px solid var(--border);
-        font-family: inherit; line-height: 1.3; overflow-y: auto;
-      }
-      .mob-composer-btn {
-        height: 32px; min-width: 34px; padding: 0 9px; border-radius: 10px; flex-shrink: 0;
-        display: inline-flex; align-items: center; justify-content: center;
-        background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
-        font-size: 12.5px; font-weight: 700;
-      }
-      .mob-composer-btn.send { background: var(--accent-bg); border-color: var(--accent); color: #fff; }
-      .mob-kb-dock.raw-mode .mob-composer-row { display: none; }
       .touch-bar {
-        display: none; padding: 5px 6px; gap: 4px;
+        display: grid; padding: 5px 6px; gap: 4px;
         grid-template-columns: repeat(8, 1fr); overflow: hidden;
       }
-      .mob-kb-dock.raw-mode .touch-bar { display: grid; }
       .touch-bar button {
         padding: 7px 2px; font-size: 11.5px; font-weight: 600; min-height: 32px;
         text-align: center; border-radius: 7px;

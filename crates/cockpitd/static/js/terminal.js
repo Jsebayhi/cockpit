@@ -403,55 +403,6 @@ document.getElementById("touch-bar").addEventListener("pointerdown", (ev) => {
   store.term.focus();
 });
 
-export function toggleMobileRawKeys(raw) {
-  const dock = document.getElementById("mob-kb-dock");
-  if (!dock) return;
-  dock.classList.toggle("raw-mode", Boolean(raw));
-  if (raw) {
-    store.term.focus();
-  } else {
-    setMobileCtrlArmed(false);
-    const inp = document.getElementById("mob-composer-input");
-    if (inp) inp.focus();
-  }
-  setTimeout(() => fitAndResize(false), 30);
-}
-
-export function sendMobileComposer(pressEnter = true) {
-  const inp = document.getElementById("mob-composer-input");
-  if (!inp || !store.ws || store.ws.readyState !== WebSocket.OPEN) return;
-  const text = inp.value;
-  if (!text && pressEnter) {
-    store.ws.send("\r");
-    return;
-  }
-  if (!text) return;
-  // Wrap in bracketed paste so multi-line prompts never prematurely trigger submit in TUI agents.
-  store.ws.send(`\x1b[200~${text}\x1b[201~`);
-  if (pressEnter) {
-    setTimeout(() => {
-      if (store.ws && store.ws.readyState === WebSocket.OPEN) store.ws.send("\r");
-    }, 30);
-  }
-  inp.value = "";
-  inp.style.height = "auto";
-  store.term.scrollToBottom();
-}
-
-store.mobComposerEl = document.getElementById("mob-composer-input");
-if (store.mobComposerEl) {
-  store.mobComposerEl.addEventListener("input", () => {
-    store.mobComposerEl.style.height = "auto";
-    store.mobComposerEl.style.height = Math.min(store.mobComposerEl.scrollHeight, 88) + "px";
-  });
-  store.mobComposerEl.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      ev.preventDefault();
-      sendMobileComposer(true);
-    }
-  });
-}
-
 
 // --- Universal Send File Path to Terminal ---
 export function flashSendPathBtn(label) {
