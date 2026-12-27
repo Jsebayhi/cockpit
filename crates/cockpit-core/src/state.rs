@@ -876,6 +876,7 @@ impl CockpitState {
         meta.agent.bell_action = settings.bell_action;
         meta.agent.detect_pane_activity = settings.detect_pane_activity;
         meta.agent.detect_idle_silence = settings.detect_idle_silence;
+        meta.agent.exit_policy = settings.exit_policy;
         meta.notify_on = dedup_attention_states(settings.notify_on);
         Ok(())
     }

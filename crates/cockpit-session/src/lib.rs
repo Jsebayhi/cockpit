@@ -37,6 +37,9 @@ pub struct LiveSessionInfo {
     pub session_activity: Option<u64>,
     pub window_activity: Option<u64>,
     pub window_bell_flag: bool,
+    pub pane_dead: bool,
+    pub pane_dead_status: Option<i32>,
+    pub pane_dead_signal: Option<i32>,
 }
 
 /// Errors returned by a session runtime implementation.

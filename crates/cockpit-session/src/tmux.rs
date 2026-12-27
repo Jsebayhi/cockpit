@@ -193,6 +193,10 @@ impl SessionRuntime for TmuxSessionRuntime {
             .base_cmd()
             .args(["set-option", "-w", "-t", &target, "window-size", "manual"])
             .output();
+        let _ = self
+            .base_cmd()
+            .args(["set-option", "-t", &target, "remain-on-exit", "on"])
+            .output();
         let mouse_val = if config.mouse_mode { "on" } else { "off" };
         let mouse_out = self
             .base_cmd()
@@ -223,6 +227,10 @@ impl SessionRuntime for TmuxSessionRuntime {
         let _ = self
             .base_cmd()
             .args(["set-option", "-w", "-t", &target, "window-size", "manual"])
+            .output();
+        let _ = self
+            .base_cmd()
+            .args(["set-option", "-t", &target, "remain-on-exit", "on"])
             .output();
 
         // Skip resize-window if tmux is already at the requested geometry so reconnecting
@@ -450,7 +458,7 @@ impl SessionRuntime for TmuxSessionRuntime {
                 "list-panes",
                 "-a",
                 "-F",
-                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{window_activity}|#{pane_current_command}|#{pane_current_path}|#{pane_title}",
+                "#{session_name}|#{pane_pid}|#{session_attached}|#{session_activity}|#{window_bell_flag}|#{&&:#{window_active},#{pane_active}}|#{window_activity}|#{pane_current_command}|#{pane_current_path}|#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}|#{pane_title}",
             ])
             .output()
             .map_err(|err| {
@@ -474,7 +482,7 @@ impl SessionRuntime for TmuxSessionRuntime {
             if trimmed.trim().is_empty() {
                 continue;
             }
-            let mut parts = trimmed.splitn(10, '|');
+            let mut parts = trimmed.splitn(13, '|');
             let Some(name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
@@ -497,6 +505,9 @@ impl SessionRuntime for TmuxSessionRuntime {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            let pane_dead = parts.next().is_some_and(|raw| raw.trim() == "1");
+            let pane_dead_status = parts.next().and_then(|raw| raw.trim().parse::<i32>().ok());
+            let pane_dead_signal = parts.next().and_then(|raw| raw.trim().parse::<i32>().ok());
             let pane_title = parts
                 .next()
                 .map(str::trim)
@@ -521,6 +532,9 @@ impl SessionRuntime for TmuxSessionRuntime {
                         existing.attached_clients = attached_clients;
                         existing.pane_current_command = pane_current_command;
                         existing.pane_current_path = pane_current_path;
+                        existing.pane_dead = pane_dead;
+                        existing.pane_dead_status = pane_dead_status;
+                        existing.pane_dead_signal = pane_dead_signal;
                         existing.pane_title = pane_title;
                     }
                 }
@@ -539,6 +553,9 @@ impl SessionRuntime for TmuxSessionRuntime {
                                 session_activity,
                                 window_activity,
                                 window_bell_flag,
+                                pane_dead,
+                                pane_dead_status,
+                                pane_dead_signal,
                             },
                         ),
                     );

@@ -362,12 +362,43 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             bell_action: None,
             detect_pane_activity: false,
             detect_idle_silence: false,
+            exit_policy: cockpit_core::ExitCodePolicy::default(),
             notify_on: vec![
                 cockpit_core::AttentionState::NeedsInput,
                 cockpit_core::AttentionState::Working,
             ],
         },
     )?;
+
+    let mut exit_overrides = std::collections::HashMap::new();
+    exit_overrides.insert(130, cockpit_core::ExitCodeAction::Close);
+    let policy = cockpit_core::ExitCodePolicy {
+        on_zero: cockpit_core::ExitCodeAction::Close,
+        on_nonzero: cockpit_core::ExitCodeAction::Suspend,
+        overrides: exit_overrides,
+    };
+    assert_eq!(
+        policy.resolve(Some(0), None),
+        cockpit_core::ExitCodeAction::Close
+    );
+    assert_eq!(
+        policy.resolve(Some(1), None),
+        cockpit_core::ExitCodeAction::Suspend
+    );
+    assert_eq!(
+        policy.resolve(None, Some(9)),
+        cockpit_core::ExitCodeAction::Suspend
+    );
+    assert_eq!(
+        policy.resolve(Some(130), None),
+        cockpit_core::ExitCodeAction::Close
+    );
+    assert_eq!(
+        policy.resolve(None, None),
+        cockpit_core::ExitCodeAction::Suspend
+    );
+    let parsed_policy: cockpit_core::ExitCodePolicy = serde_json::from_str("{}")?;
+    assert_eq!(parsed_policy, cockpit_core::ExitCodePolicy::default());
 
     let legacy_disabled: cockpit_core::AgentBehavior =
         serde_json::from_str(r#"{"detect_bell":false}"#)?;

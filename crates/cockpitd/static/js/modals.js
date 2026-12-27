@@ -95,8 +95,31 @@ export function readNotifyTriggerChips(containerId) {
   return selected;
 }
 
+function formatExitOverrides(overrides) {
+  const entries = Object.entries(overrides || {});
+  entries.sort((a, b) => Number(a[0]) - Number(b[0]));
+  return entries.map(([code, action]) => `${code}=${action}`).join(", ");
+}
+
+function parseExitOverrides(raw) {
+  const out = {};
+  for (const part of String(raw || "").split(/[,\r\n]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const code = Number.parseInt(trimmed.slice(0, eq).trim(), 10);
+    const action = trimmed.slice(eq + 1).trim();
+    if (Number.isInteger(code) && (action === "close" || action === "suspend" || action === "archive")) {
+      out[String(code)] = action;
+    }
+  }
+  return out;
+}
+
 function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
   const a = agent || {};
+  const ep = a.exit_policy || {};
   if (includeStartExtra) {
     document.getElementById(`${prefix}-start-extra`).value = joinTokens(a.start_extra_argv);
   }
@@ -106,6 +129,9 @@ function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
   document.getElementById(`${prefix}-working-cues`).value = joinLines(a.working_title_cues);
   document.getElementById(`${prefix}-ready-cues`).value = joinLines(a.ready_title_cues);
   document.getElementById(`${prefix}-bell-action`).value = a.bell_action === undefined ? "needs_input" : (a.bell_action || "");
+  document.getElementById(`${prefix}-exit-zero`).value = ep.on_zero || "close";
+  document.getElementById(`${prefix}-exit-nonzero`).value = ep.on_nonzero || "suspend";
+  document.getElementById(`${prefix}-exit-overrides`).value = formatExitOverrides(ep.overrides);
   document.getElementById(`${prefix}-detect-pane-activity`).checked = a.detect_pane_activity !== false;
   document.getElementById(`${prefix}-detect-idle-silence`).checked = a.detect_idle_silence !== false;
 }
@@ -119,6 +145,11 @@ function readAgentBehaviorFields(prefix, includeStartExtra = true) {
     working_title_cues: splitLines(document.getElementById(`${prefix}-working-cues`).value),
     ready_title_cues: splitLines(document.getElementById(`${prefix}-ready-cues`).value),
     bell_action: bellVal ? bellVal : null,
+    exit_policy: {
+      on_zero: document.getElementById(`${prefix}-exit-zero`).value || "close",
+      on_nonzero: document.getElementById(`${prefix}-exit-nonzero`).value || "suspend",
+      overrides: parseExitOverrides(document.getElementById(`${prefix}-exit-overrides`).value),
+    },
     detect_pane_activity: document.getElementById(`${prefix}-detect-pane-activity`).checked,
     detect_idle_silence: document.getElementById(`${prefix}-detect-idle-silence`).checked,
   };

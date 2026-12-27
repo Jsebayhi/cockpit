@@ -54,6 +54,12 @@ pub(crate) fn normalize_notify_on(
 
 pub(crate) fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiError> {
     validate_bell_action(agent.bell_action)?;
+    if agent.exit_policy.overrides.len() > 32 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "exit_policy.overrides exceeds maximum of 32 entries",
+        ));
+    }
     if agent.detect_fd_globs.len() > 16 {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -364,6 +370,7 @@ pub struct SessionRuntimeSettingsRequest {
     pub bell_action: Option<Option<AttentionState>>,
     pub detect_pane_activity: Option<bool>,
     pub detect_idle_silence: Option<bool>,
+    pub exit_policy: Option<cockpit_core::ExitCodePolicy>,
     pub notify_on: Option<Vec<AttentionState>>,
 }
 
@@ -375,6 +382,14 @@ pub async fn update_session_settings(
     let session_id = SessionId(raw_id);
     if let Some(bell_action) = req.bell_action {
         validate_bell_action(bell_action)?;
+    }
+    if let Some(ref policy) = req.exit_policy {
+        if policy.overrides.len() > 32 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "exit_policy.overrides exceeds maximum of 32 entries",
+            ));
+        }
     }
     let notify_on_req = req.notify_on.map(normalize_notify_on).transpose()?;
     if let Some(ref globs) = req.detect_fd_globs {
@@ -436,6 +451,7 @@ pub async fn update_session_settings(
                 detect_idle_silence: req
                     .detect_idle_silence
                     .unwrap_or(current.agent.detect_idle_silence),
+                exit_policy: req.exit_policy.unwrap_or(current.agent.exit_policy),
                 notify_on: notify_on_req.unwrap_or(current.notify_on),
             },
         )
@@ -1577,7 +1593,7 @@ async fn is_session_alive_in_tmux(app: &AppState, session_id: SessionId) -> bool
     let target = session_id.tmux_name();
     app.with_runtime_async(move |rt| {
         Ok::<_, std::convert::Infallible>(match rt.list_live_sessions() {
-            Ok(list) => list.iter().any(|s| s.tmux_name == target),
+            Ok(list) => list.iter().any(|s| s.tmux_name == target && !s.pane_dead),
             Err(_) => true,
         })
     })

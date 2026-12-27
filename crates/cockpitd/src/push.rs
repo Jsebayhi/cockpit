@@ -859,4 +859,75 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn push_store_recovers_from_corrupt_files_prunes_and_dispatches_empty(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cockpit-push-corrupt-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("vapid.json"), "{not-valid-json")?;
+        fs::write(dir.join("push_subscriptions.json"), "{not-valid-json")?;
+
+        let mut store = PushStore::load(dir.clone());
+        assert!(!store.public_key_b64url().is_empty());
+        assert_eq!(store.subscribed_count(), 0);
+
+        let good_pub = B64_URL.encode([4_u8; 65]);
+        let good_auth = B64_URL.encode([9_u8; 16]);
+        for idx in 0..=MAX_SUBSCRIPTIONS {
+            let sub = PushSubscription {
+                endpoint: format!("https://fcm.googleapis.com/fcm/send/ep-{idx}"),
+                keys: PushKeys {
+                    p256dh: good_pub.clone(),
+                    auth: good_auth.clone(),
+                },
+            };
+            store.subscribe(sub)?;
+        }
+        assert_eq!(store.subscribed_count(), MAX_SUBSCRIPTIONS);
+        assert_eq!(
+            store.prune_endpoints(&["https://fcm.googleapis.com/fcm/send/ep-1".to_owned()]),
+            1
+        );
+        assert_eq!(store.subscribed_count(), MAX_SUBSCRIPTIONS - 1);
+
+        let empty_dir = std::env::temp_dir().join(format!("cockpit-push-empty-{}", Uuid::new_v4()));
+        let empty_store = Arc::new(Mutex::new(PushStore::load(empty_dir.clone())));
+        for st in [
+            AttentionState::NeedsInput,
+            AttentionState::Idle,
+            AttentionState::Working,
+            AttentionState::ReadyForReview,
+            AttentionState::Errored,
+        ] {
+            dispatch_attention_push(
+                Arc::clone(&empty_store),
+                SessionId::new(),
+                "test".to_owned(),
+                st,
+            )
+            .await;
+        }
+
+        let mut fail_store = PushStore::load(empty_dir.clone());
+        fail_store.subscribe(PushSubscription {
+            endpoint: "https://nonexistent.invalid/fcm/send/1".to_owned(),
+            keys: PushKeys {
+                p256dh: good_pub,
+                auth: good_auth,
+            },
+        })?;
+        let fail_arc = Arc::new(Mutex::new(fail_store));
+        let summary = send_json_to_all(
+            &fail_arc,
+            serde_json::json!({ "title": "t", "tag": "g", "body": "b" }),
+        )
+        .await;
+        assert_eq!(summary.sent, 0);
+        assert_eq!(summary.failed, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&empty_dir);
+        Ok(())
+    }
 }

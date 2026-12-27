@@ -702,3 +702,111 @@ async fn bell_origin_notifies_same_state_and_cooldown_suppresses_repeats(
 
     Ok(())
 }
+
+#[tokio::test]
+async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cockpit-dead-pane")?;
+    let mut initial = CockpitState::new();
+    let ws = cockpit_core::Workspace::new("DeadPaneWs", dir.0.to_string_lossy().into_owned())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let nav_id = initial
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .map(|c| c.id())
+        .ok_or("default nav context missing")?;
+
+    let sid_crash = SessionId::new();
+    let sid_clean = SessionId::new();
+    let sid_archive = SessionId::new();
+    initial.register_session_in_context(sid_crash, ws_id, nav_id, "crash-sess", "agy")?;
+    initial.register_session_in_context(sid_clean, ws_id, nav_id, "clean-sess", "bash")?;
+    initial.register_session_in_context(sid_archive, ws_id, nav_id, "arc-sess", "agy")?;
+    let mut arc_overrides = std::collections::HashMap::new();
+    arc_overrides.insert(137, cockpit_core::ExitCodeAction::Archive);
+    initial.update_session_runtime_settings(
+        sid_archive,
+        cockpit_core::SessionRuntimeSettings {
+            supports_image_paste: false,
+            image_paste_mode: cockpit_core::ImagePasteMode::Auto,
+            resume_argv: Vec::new(),
+            detect_fd_globs: Vec::new(),
+            needs_input_title_cues: Vec::new(),
+            working_title_cues: Vec::new(),
+            ready_title_cues: Vec::new(),
+            bell_action: None,
+            detect_pane_activity: false,
+            detect_idle_silence: false,
+            exit_policy: cockpit_core::ExitCodePolicy {
+                on_zero: cockpit_core::ExitCodeAction::Close,
+                on_nonzero: cockpit_core::ExitCodeAction::Suspend,
+                overrides: arc_overrides,
+            },
+            notify_on: cockpit_core::default_notify_on(),
+        },
+    )?;
+
+    let mut runtime = MockSessionRuntime::new();
+    let geom = cockpit_core::ViewportGeometry::new(80, 24)?;
+    use cockpit_session::SessionRuntime as _;
+    for (sid, cmd) in [
+        (sid_crash, "agy"),
+        (sid_clean, "bash"),
+        (sid_archive, "agy"),
+    ] {
+        runtime.launch_session(cockpit_session::SessionLaunchConfig {
+            session_id: sid,
+            workspace_dir: dir.0.clone(),
+            command: vec![cmd.to_owned()],
+            geometry: geom,
+            env: std::collections::HashMap::new(),
+            mouse_mode: true,
+        })?;
+    }
+    if let Some(m) = runtime.get_mut(sid_crash) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_status = Some(1);
+    }
+    if let Some(m) = runtime.get_mut(sid_clean) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_status = Some(0);
+    }
+    if let Some(m) = runtime.get_mut(sid_archive) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_signal = Some(9);
+    }
+
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(runtime),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig::default(),
+    ));
+    let mut tracker = cockpitd::monitor::SessionMonitorTracker::new();
+    cockpitd::monitor::poll_sessions_once(&app, &mut tracker, 1_700_000_000).await;
+
+    let (live_count, susp_ids) = app
+        .read_state_async(|g| {
+            let ids: Vec<SessionId> = g
+                .suspended_sessions()
+                .iter()
+                .map(|s| s.session.id)
+                .collect();
+            (g.sessions().len(), ids)
+        })
+        .await
+        .map_err(|_| "state lock")?;
+
+    let has_archived = app
+        .archives
+        .lock()
+        .map_err(|_| "archive lock")?
+        .get(sid_archive)
+        .is_some();
+    assert_eq!(live_count, 0);
+    assert_eq!(susp_ids, vec![sid_crash]);
+    assert!(has_archived);
+    Ok(())
+}

@@ -345,6 +345,7 @@ pub async fn poll_sessions_once(
             })
             .await;
         app.cleanup_ephemeral_session_maps(&dead_ids);
+        app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     }
 
     let mut tracking_updates: Vec<(SessionId, Option<String>, Option<String>)> = Vec::new();
@@ -353,6 +354,88 @@ pub async fn poll_sessions_once(
         let Some(info) = by_name.get(&snap.tmux_target) else {
             continue;
         };
+        if info.pane_dead {
+            let sid = snap.id;
+            let action = snap
+                .agent
+                .exit_policy
+                .resolve(info.pane_dead_status, info.pane_dead_signal);
+            let _ = app
+                .with_runtime_async(move |rt| {
+                    let _ = rt.terminate_session(sid);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .await;
+            match action {
+                cockpit_core::ExitCodeAction::Close => {
+                    let _ = app
+                        .mutate_and_save_async(
+                            move |guard| -> Result<(), cockpit_core::DomainError> {
+                                let _ = guard.remove_session(sid);
+                                Ok(())
+                            },
+                        )
+                        .await;
+                }
+                cockpit_core::ExitCodeAction::Suspend => {
+                    let _ = app
+                        .mutate_and_save_async(
+                            move |guard| -> Result<(), cockpit_core::DomainError> {
+                                let _ = guard.suspend_session(sid, now_secs);
+                                Ok(())
+                            },
+                        )
+                        .await;
+                }
+                cockpit_core::ExitCodeAction::Archive => {
+                    if let Ok(Some(archived)) = app
+                        .read_state_async(move |guard| {
+                            guard.sessions().iter().find(|s| s.id == sid).map(|meta| {
+                                let ws_name = guard.find_workspace(meta.workspace_id).map_or_else(
+                                    || "Workspace".to_owned(),
+                                    |w| w.name().to_owned(),
+                                );
+                                let nav_name = guard
+                                    .navigation_context(meta.navigation_context_id)
+                                    .map(|c| c.name().to_owned());
+                                cockpit_core::ArchivedSession {
+                                    session: cockpit_core::RecoverableSession::from(meta),
+                                    workspace_name: ws_name,
+                                    navigation_context_name: nav_name,
+                                    archived_at: now_secs,
+                                    archived_from: cockpit_core::ArchivedFrom::Live,
+                                }
+                            })
+                        })
+                        .await
+                    {
+                        let archives_add = Arc::clone(&app.archives);
+                        let saved = tokio::task::spawn_blocking(move || {
+                            archives_add
+                                .lock()
+                                .ok()
+                                .and_then(|mut g| g.add(archived).ok())
+                                .is_some()
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if saved {
+                            let _ = app
+                                .mutate_and_save_async(
+                                    move |guard| -> Result<(), cockpit_core::DomainError> {
+                                        let _ = guard.remove_session(sid);
+                                        Ok(())
+                                    },
+                                )
+                                .await;
+                        }
+                    }
+                }
+            }
+            app.cleanup_ephemeral_session_maps(&[sid]);
+            app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            continue;
+        }
         let behavior = &snap.agent;
         let entry = tracker.entry_for(snap.id);
         let title = info.pane_title.as_deref().unwrap_or("");

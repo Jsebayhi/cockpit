@@ -1026,7 +1026,14 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
         .json_req(
             Method::PATCH,
             &format!("/api/v1/sessions/{sess_id}/settings"),
-            Some(json!({ "bell_action": "idle" })),
+            Some(json!({
+                "bell_action": "idle",
+                "exit_policy": {
+                    "on_zero": "archive",
+                    "on_nonzero": "close",
+                    "overrides": { "130": "suspend" }
+                }
+            })),
         )
         .await?;
     assert_eq!(st_bell_idle, StatusCode::NO_CONTENT);
@@ -1043,6 +1050,24 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
         sess2.pointer("/agent/bell_action").and_then(|v| v.as_str()),
         Some("idle")
     );
+    assert_eq!(
+        sess2
+            .pointer("/agent/exit_policy/on_zero")
+            .and_then(|v| v.as_str()),
+        Some("archive")
+    );
+    assert_eq!(
+        sess2
+            .pointer("/agent/exit_policy/on_nonzero")
+            .and_then(|v| v.as_str()),
+        Some("close")
+    );
+    assert_eq!(
+        sess2
+            .pointer("/agent/exit_policy/overrides/130")
+            .and_then(|v| v.as_str()),
+        Some("suspend")
+    );
 
     let (st_bad_bell, _) = client
         .json_req(
@@ -1052,6 +1077,38 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
         )
         .await?;
     assert_eq!(st_bad_bell, StatusCode::BAD_REQUEST);
+
+    let mut too_many_overrides = serde_json::Map::new();
+    for code in 1..=33 {
+        too_many_overrides.insert(code.to_string(), json!("close"));
+    }
+    let (st_bad_exit, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/settings"),
+            Some(json!({
+                "exit_policy": {
+                    "on_zero": "close",
+                    "on_nonzero": "suspend",
+                    "overrides": too_many_overrides
+                }
+            })),
+        )
+        .await?;
+    assert_eq!(st_bad_exit, StatusCode::BAD_REQUEST);
+
+    let (st_push_test, _) = client
+        .json_req(Method::POST, "/api/v1/push/test", Some(json!({})))
+        .await?;
+    assert_eq!(st_push_test, StatusCode::OK);
+    let (st_unsub, _) = client
+        .json_req(
+            Method::POST,
+            "/api/v1/push/unsubscribe",
+            Some(json!({ "endpoint": "https://fcm.googleapis.com/fcm/send/missing" })),
+        )
+        .await?;
+    assert_eq!(st_unsub, StatusCode::NO_CONTENT);
     assert_eq!(
         sess.pointer("/notify_on/1").and_then(|v| v.as_str()),
         Some("working")

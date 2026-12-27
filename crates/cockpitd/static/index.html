@@ -691,6 +691,23 @@
               <option value="">Ignore (Disabled)</option>
             </select>
           </div>
+          <div class="field">
+            <label>On Clean Exit (code 0)</label>
+            <select id="sess-agent-exit-zero">
+              <option value="close">Close session</option>
+              <option value="suspend">Auto-suspend</option>
+              <option value="archive">Auto-archive</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>On Error / Crash (non-zero)</label>
+            <select id="sess-agent-exit-nonzero">
+              <option value="suspend">Auto-suspend (keep resumable)</option>
+              <option value="close">Close session</option>
+              <option value="archive">Auto-archive</option>
+            </select>
+          </div>
+          <div class="field"><label>Exit Code Overrides (code=action)</label><input id="sess-agent-exit-overrides" placeholder="e.g. 130=close, 137=archive" /></div>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="sess-agent-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="sess-agent-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
           <div class="field"><label>Needs Input Title Cues</label><textarea id="sess-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
@@ -777,6 +794,23 @@
                 <option value="">Ignore (Disabled)</option>
               </select>
             </div>
+            <div class="field">
+              <label>On Clean Exit (code 0)</label>
+              <select id="prof-agent-exit-zero">
+                <option value="close">Close session</option>
+                <option value="suspend">Auto-suspend</option>
+                <option value="archive">Auto-archive</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>On Error / Crash (non-zero)</label>
+              <select id="prof-agent-exit-nonzero">
+                <option value="suspend">Auto-suspend (keep resumable)</option>
+                <option value="close">Close session</option>
+                <option value="archive">Auto-archive</option>
+              </select>
+            </div>
+            <div class="field"><label>Exit Code Overrides (code=action)</label><input id="prof-agent-exit-overrides" placeholder="e.g. 130=close, 137=archive" /></div>
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="prof-agent-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="prof-agent-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
             <div class="field"><label>Needs Input Title Cues</label><textarea id="prof-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
@@ -866,6 +900,23 @@
               <option value="">Ignore (Disabled)</option>
             </select>
           </div>
+          <div class="field">
+            <label>On Clean Exit (code 0)</label>
+            <select id="live-sess-exit-zero">
+              <option value="close">Close session</option>
+              <option value="suspend">Auto-suspend</option>
+              <option value="archive">Auto-archive</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>On Error / Crash (non-zero)</label>
+            <select id="live-sess-exit-nonzero">
+              <option value="suspend">Auto-suspend (keep resumable)</option>
+              <option value="close">Close session</option>
+              <option value="archive">Auto-archive</option>
+            </select>
+          </div>
+          <div class="field"><label>Exit Code Overrides (code=action)</label><input id="live-sess-exit-overrides" placeholder="e.g. 130=close, 137=archive" /></div>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
           <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>

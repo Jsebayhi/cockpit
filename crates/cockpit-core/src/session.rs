@@ -25,6 +25,59 @@ pub enum ImagePasteMode {
     Disabled,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitCodeAction {
+    #[default]
+    Close,
+    Suspend,
+    Archive,
+}
+
+const fn default_zero_exit_action() -> ExitCodeAction {
+    ExitCodeAction::Close
+}
+
+const fn default_nonzero_exit_action() -> ExitCodeAction {
+    ExitCodeAction::Suspend
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitCodePolicy {
+    #[serde(default = "default_zero_exit_action")]
+    pub on_zero: ExitCodeAction,
+    #[serde(default = "default_nonzero_exit_action")]
+    pub on_nonzero: ExitCodeAction,
+    #[serde(default)]
+    pub overrides: HashMap<i32, ExitCodeAction>,
+}
+
+impl Default for ExitCodePolicy {
+    fn default() -> Self {
+        Self {
+            on_zero: default_zero_exit_action(),
+            on_nonzero: default_nonzero_exit_action(),
+            overrides: HashMap::new(),
+        }
+    }
+}
+
+impl ExitCodePolicy {
+    #[must_use]
+    pub fn resolve(&self, exit_code: Option<i32>, signal: Option<i32>) -> ExitCodeAction {
+        let code = exit_code.or_else(|| signal.map(|s| 128_i32.saturating_add(s)));
+        if let Some(c) = code {
+            if let Some(action) = self.overrides.get(&c) {
+                return *action;
+            }
+            if c == 0 {
+                return self.on_zero;
+            }
+        }
+        self.on_nonzero
+    }
+}
+
 pub const fn default_bell_action() -> Option<AttentionState> {
     Some(AttentionState::NeedsInput)
 }
@@ -59,6 +112,8 @@ struct RawAgentBehavior {
     detect_pane_activity: bool,
     #[serde(default = "default_true")]
     detect_idle_silence: bool,
+    #[serde(default)]
+    exit_policy: ExitCodePolicy,
 }
 
 impl From<RawAgentBehavior> for AgentBehavior {
@@ -80,11 +135,11 @@ impl From<RawAgentBehavior> for AgentBehavior {
             bell_action,
             detect_pane_activity: raw.detect_pane_activity,
             detect_idle_silence: raw.detect_idle_silence,
+            exit_policy: raw.exit_policy,
         }
     }
 }
 
-/// Per-profile / per-session declarative agent lifecycle & notification behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "RawAgentBehavior")]
 pub struct AgentBehavior {
@@ -106,6 +161,8 @@ pub struct AgentBehavior {
     pub detect_pane_activity: bool,
     #[serde(default = "default_true")]
     pub detect_idle_silence: bool,
+    #[serde(default)]
+    pub exit_policy: ExitCodePolicy,
 }
 
 impl Default for AgentBehavior {
@@ -120,6 +177,7 @@ impl Default for AgentBehavior {
             bell_action: default_bell_action(),
             detect_pane_activity: true,
             detect_idle_silence: true,
+            exit_policy: ExitCodePolicy::default(),
         }
     }
 }
@@ -136,6 +194,7 @@ impl AgentBehavior {
             && self.bell_action == default_bell_action()
             && self.detect_pane_activity
             && self.detect_idle_silence
+            && self.exit_policy == ExitCodePolicy::default()
     }
 
     #[must_use]
@@ -157,6 +216,7 @@ impl AgentBehavior {
             bell_action: default_bell_action(),
             detect_pane_activity: true,
             detect_idle_silence: true,
+            exit_policy: ExitCodePolicy::default(),
         }
     }
 
@@ -181,6 +241,7 @@ impl AgentBehavior {
             bell_action: default_bell_action(),
             detect_pane_activity: false,
             detect_idle_silence: true,
+            exit_policy: ExitCodePolicy::default(),
         }
     }
 }
@@ -230,6 +291,7 @@ pub struct SessionRuntimeSettings {
     pub bell_action: Option<AttentionState>,
     pub detect_pane_activity: bool,
     pub detect_idle_silence: bool,
+    pub exit_policy: ExitCodePolicy,
     pub notify_on: Vec<AttentionState>,
 }
 
