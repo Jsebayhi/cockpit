@@ -572,17 +572,25 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if !initial_state.sessions().is_empty() {
-        if let Ok(live) = runtime.list_live_sessions() {
-            let live_names: Vec<String> = live.into_iter().map(|i| i.tmux_name).collect();
-            let now_secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let moved = initial_state.suspend_missing_sessions(&live_names, now_secs);
-            if moved > 0 {
-                seeded = true;
-                tracing::info!(
-                    count = moved,
-                    "auto-suspended persisted sessions missing from tmux on startup"
+        match runtime.list_live_sessions() {
+            Ok(live) => {
+                let live_names: Vec<String> = live.into_iter().map(|i| i.tmux_name).collect();
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let moved = initial_state.suspend_missing_sessions(&live_names, now_secs);
+                if moved > 0 {
+                    seeded = true;
+                    tracing::info!(
+                        count = moved,
+                        "auto-suspended persisted sessions missing from tmux on startup"
+                    );
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "skipping startup auto-suspend: failed to query live tmux sessions"
                 );
             }
         }
