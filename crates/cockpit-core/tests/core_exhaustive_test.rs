@@ -552,6 +552,12 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     let mut fresh = CockpitState::new();
     assert!(fresh.seed_default_profiles_if_needed());
     assert_eq!(fresh.profiles().len(), 3);
+    let agy_compaction = fresh
+        .profiles()
+        .iter()
+        .find(|p| p.command == "agy")
+        .and_then(|p| p.env.get("AGY_CLI_AUTO_COMPACT_OVERRIDE"));
+    assert_eq!(agy_compaction, Some(&"5%".to_owned()));
     assert!(!fresh.seed_default_profiles_if_needed());
     let seeded_ids: Vec<ProfileId> = fresh.profiles().iter().map(|p| p.id).collect();
     for id in seeded_ids {

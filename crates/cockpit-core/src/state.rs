@@ -481,7 +481,10 @@ impl CockpitState {
                     command: "agy".to_owned(),
                     args: Vec::new(),
                     default_dir: None,
-                    env: HashMap::new(),
+                    env: HashMap::from([(
+                        "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
+                        "5%".to_owned(),
+                    )]),
                     mouse_mode: true,
                     supports_image_paste: true,
                     image_paste_mode: crate::ImagePasteMode::BracketedPath,
