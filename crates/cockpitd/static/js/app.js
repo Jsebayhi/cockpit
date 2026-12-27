@@ -583,7 +583,6 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
-// Auto-pair if opened via one-click Home LAN pairing fragment (#pair=<token>), then strip fragment.
 updateNotifyToggleUi();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});

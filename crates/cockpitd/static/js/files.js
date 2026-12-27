@@ -3,7 +3,8 @@ import { api, getActiveNavContext, getActiveSession, getActiveWorkspace, getSave
 import { setMobilePane } from "./app.js";
 import { clearEditor, closeTabContextMenu, openFileInSession } from "./editor.js";
 import { openMobileFileActionsSheet } from "./mobile.js";
-import { closeModals, escapeHtml, openAddRootModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { closeModals, openAddRootModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { openEditorSplit } from "./split-markdown.js";
 import { sendPathToTerminal } from "./terminal.js";
 

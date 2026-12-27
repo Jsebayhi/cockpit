@@ -4,7 +4,7 @@ import { applySavedDesktopSizes, setMobilePane } from "./app.js";
 import { renderAllWorkspacesView, renderTree } from "./files.js";
 import { focusTabInCurrentContext, syncEditorToCurrentNav } from "./media-viewer.js";
 import { updateMobileChrome } from "./mobile.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { applyOpenFileToEditor, destroyActiveSketch, loadFileIntoEditor } from "./sketchpad.js";
 import { applyPane2ToEditor, cancelAutoSave, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2, openEditorSplit, saveCurrentFile, scheduleAutoSave, scheduleLiveMarkdownSyncFromPane, setActiveEditorSubpane, syncSplitScrollFrom, updateDirtyIndicator } from "./split-markdown.js";
 import { fitAndResize, flashSendPathBtn, sendActiveFilePathToTerminal, sendPathToTerminal } from "./terminal.js";

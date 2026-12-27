@@ -1,6 +1,6 @@
 //! Router live PTY WebSocket, tmux, SSE, session runtime error, and LAN auth edge tests.
 
-use cockpit_core::CockpitState;
+use cockpit_core::{AttentionState, CockpitState, SessionId};
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use futures_util::{SinkExt, StreamExt};
 use std::fs;
@@ -621,6 +621,83 @@ async fn reboot_recovery_restore_discard_and_dismiss_warning_work(
             .and_then(serde_json::Value::as_array)
             .map(Vec::len),
         Some(0)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn bell_origin_notifies_same_state_and_cooldown_suppresses_repeats(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cockpit-bell-cooldown")?;
+    let mut initial = CockpitState::new();
+    let ws = cockpit_core::Workspace::new("BellWs", dir.0.to_string_lossy().into_owned())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let nav_id = initial
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .map(|c| c.id())
+        .ok_or("default nav context missing")?;
+    let sid = SessionId::new();
+    initial.register_session_in_context(sid, ws_id, nav_id, "bell-sess", "bash")?;
+
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(MockSessionRuntime::new()),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig::default(),
+    ));
+    let mut rx = app.events_tx.subscribe();
+
+    // 1. Bell-origin Idle while already Idle -> should_notify: true.
+    app.update_session_attention_with_origin_async(sid, AttentionState::Idle, true)
+        .await
+        .map_err(|e| format!("bell idle 1: {e:?}"))?;
+    let ev1: Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(ev1.get("attention").and_then(Value::as_str), Some("idle"));
+    assert_eq!(
+        ev1.get("should_notify").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    // 2. Immediate repeat Bell-origin Idle within 30s -> suppressed by last_notified cooldown.
+    app.update_session_attention_with_origin_async(sid, AttentionState::Idle, true)
+        .await
+        .map_err(|e| format!("bell idle 2: {e:?}"))?;
+    let ev2: Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(
+        ev2.get("should_notify").and_then(Value::as_bool),
+        Some(false)
+    );
+
+    // 3. Transition to NeedsInput, then repeat Bell-origin NeedsInput while already NeedsInput -> should_notify: true,
+    //    and immediate 3rd call suppressed by 30s cooldown.
+    app.update_session_attention_with_origin_async(sid, AttentionState::NeedsInput, false)
+        .await
+        .map_err(|e| format!("needs_input 1: {e:?}"))?;
+    let ev3: Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(
+        ev3.get("should_notify").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    // Clear NeedsInput cooldown manually to test the same-state NeedsInput bell bypass specifically.
+    if let Ok(mut map) = app.last_notified.lock() {
+        map.remove(&(sid, AttentionState::NeedsInput));
+    }
+    app.update_session_attention_with_origin_async(sid, AttentionState::NeedsInput, true)
+        .await
+        .map_err(|e| format!("bell needs_input same-state: {e:?}"))?;
+    let ev4: Value = serde_json::from_str(&rx.recv().await?)?;
+    assert_eq!(
+        ev4.get("attention").and_then(Value::as_str),
+        Some("needs_input")
+    );
+    assert_eq!(
+        ev4.get("should_notify").and_then(Value::as_bool),
+        Some(true)
     );
 
     Ok(())

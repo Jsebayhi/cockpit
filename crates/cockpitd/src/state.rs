@@ -46,7 +46,7 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct StateLockError;
 
-/// Error returned by transactional [`AppState::mutate_and_save`].
+/// Error returned by transactional [`AppState::mutate_and_save_async`].
 #[derive(Debug)]
 pub enum StateMutateError<E> {
     LockPoisoned,
@@ -274,9 +274,11 @@ impl AppState {
                         },
                     ));
                 };
-                if from_bell && attention == AttentionState::Idle && current_attention == attention
+                if from_bell
+                    && matches!(attention, AttentionState::Idle | AttentionState::NeedsInput)
+                    && current_attention == attention
                 {
-                    let should_notify = notify_on.contains(&AttentionState::Idle);
+                    let should_notify = notify_on.contains(&attention);
                     return Ok(Some((workspace_id, name, current_attention, should_notify)));
                 }
                 Ok(guard
@@ -367,7 +369,7 @@ impl AppState {
         .map_err(|_| StateLockError)?
     }
 
-    /// Async wrapper around [`Self::mutate_and_save`] that offloads `fsync` + `rename`
+    /// Async wrapper around `CockpitState::mutate_and_save` that offloads `fsync` + `rename`
     /// onto Tokio's blocking thread pool.
     pub async fn mutate_and_save_async<T: Send + 'static, E: Send + 'static>(
         &self,

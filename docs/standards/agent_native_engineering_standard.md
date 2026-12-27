@@ -25,7 +25,7 @@
 ### Corrections as Code
 Whenever a bug or design mistake is caught during review or daily usage:
 * Do not rely on a conversational note or a bloated prompt paragraph alone.
-* Encode the fix into a mechanical constraint: a Rust newtype, a Clippy/deny rule, a Rust integration test, or a Playwright E2E regression test in `tests/ui/test_cockpit_ui.py`.
+* Encode the fix into a mechanical constraint: a Rust newtype, a Clippy/deny rule, a Rust integration test, or a Playwright E2E regression test in `tests/ui/`.
 
 ---
 
@@ -63,7 +63,7 @@ All quality gates run locally via `just` inside the standardized Docker dev cont
 
 * **In-Process Axum Router & Mock Runtime Tests (`crates/cockpit-testing`):**
   * Unit and router tests inject `MockSessionRuntime` instead of spawning unconstrained host shells, exercising channel auth (`Loopback`, `HomeLan`, `RemoteProxy`), path containment, `blake3` ETag optimistic locking, raw media headers, and SSE broadcasts.
-* **Playwright End-to-End UI Suite (`just test-ui` / `tests/ui/test_cockpit_ui.py`):**
+* **Playwright End-to-End UI Suite (`just test-ui` / `tests/ui/`):**
   * Launches the compiled `cockpitd` release binary on an ephemeral port with isolated `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME`, and `$XDG_RUNTIME_DIR` directories and a private `tmux` socket.
   * Verifies desktop studio layout, multi-client session independence, live cross-device file sync, mobile PWA responsiveness, Markdown XSS sandboxing, image/PDF viewers, Sketchpad, and file management flows in real headless Chromium.
 * **Strict XDG Isolation:**

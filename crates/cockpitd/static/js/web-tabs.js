@@ -2,7 +2,7 @@ import { store } from "./state.js";
 import { api, getActiveNavContext } from "./api.js";
 import { getBrowsingContextById, renderTabs, safeHexColor } from "./editor.js";
 import { updateMobileChrome } from "./mobile.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { destroyActiveSketch } from "./sketchpad.js";
 import { closeEditorSplit } from "./split-markdown.js";
 import { flashSendPathBtn } from "./terminal.js";

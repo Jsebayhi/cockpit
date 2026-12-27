@@ -59,6 +59,21 @@ fn ephemeral_docker_runs_must_use_rm_and_dockerfile_must_be_labeled(
         }
     }
 
+    let plugins_dir = root.join("plugins");
+    if plugins_dir.is_dir() {
+        for entry in fs::read_dir(&plugins_dir)? {
+            let pdir = entry?.path();
+            if pdir.is_dir() {
+                for sub in fs::read_dir(&pdir)? {
+                    let spath = sub?.path();
+                    if spath.is_file() && spath.extension().and_then(|e| e.to_str()) == Some("sh") {
+                        check_docker_run_uses_rm(&spath)?;
+                    }
+                }
+            }
+        }
+    }
+
     let dockerfile = fs::read_to_string(root.join("docker").join("Dockerfile.dev"))?;
     if !dockerfile.contains("LABEL cockpit.role=\"dev-factory\"") {
         return Err(

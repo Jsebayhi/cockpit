@@ -87,6 +87,18 @@ const FLOATING_OVERLAYS = [
       store.openPluginPopoverId = null;
     },
   },
+  {
+    selector: "#term-archive-menu, #btn-term-archive-more",
+    close: () => {
+      if (closeCallbacks.archiveMenu) closeCallbacks.archiveMenu();
+    },
+  },
+  {
+    selector: "#suspended-popover, #btn-suspended-popover",
+    close: () => {
+      if (closeCallbacks.suspendedPopover) closeCallbacks.suspendedPopover();
+    },
+  },
 ];
 
 export function closeAllFloatingMenus() {

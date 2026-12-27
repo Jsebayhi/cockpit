@@ -4,7 +4,7 @@ import { langFromPath, openFileInSession } from "./editor.js";
 import { isImagePath, isMediaPath, isPdfPath, isSvgPath } from "./files.js";
 import { fetchMediaMetadata, renderMediaViewer } from "./media-viewer.js";
 import { updateMobileChrome } from "./mobile.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { applyOpenFileToEditor, buildSandboxedMarkdownDoc, resolveRelativeWorkspacePath } from "./sketchpad.js";
 
 // --- Split Editor View + Synchronized Markdown Raw <-> Preview Lock ---

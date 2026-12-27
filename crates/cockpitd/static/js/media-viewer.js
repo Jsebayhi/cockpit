@@ -2,7 +2,7 @@ import { store } from "./state.js";
 import { api, getActiveNavContext } from "./api.js";
 import { clearEditor, renderTabs } from "./editor.js";
 import { formatBytes, mediaRawUrl, renderTree } from "./files.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { loadFileIntoEditor, openImageInSketchpad } from "./sketchpad.js";
 import { closeEditorSplit, flushUnsavedEditorChanges } from "./split-markdown.js";
 import { renderWebTabViewer } from "./web-tabs.js";

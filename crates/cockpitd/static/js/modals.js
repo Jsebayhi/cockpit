@@ -3,7 +3,6 @@ import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, ref
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
-export { escapeHtml } from "./utils.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {

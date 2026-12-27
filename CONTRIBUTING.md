@@ -4,8 +4,8 @@ Cockpit is built with a **Pure Docker Dev Factory** so contributors do not need 
 
 ## Prerequisites
 
-- Linux with `docker`, `just`, and `tmux >= 3.2`
-- Python 3 + Playwright (only needed if running the browser UI E2E suite locally):
+- Linux with `docker`, `just`, `python3` (for `scripts/check-frontend-hygiene.py` in `just lint`), and `tmux >= 3.2`
+- Playwright venv (only needed if running the browser UI E2E suite locally):
   ```bash
   python3 -m venv .venv
   .venv/bin/pip install pytest playwright
@@ -42,7 +42,7 @@ just test-ui
 ## Continuous Integration & Releases
 
 - **CI (`.github/workflows/ci.yml` -> `_verify.yml`):** Every push/PR to `main` runs `shellcheck`, `check-frontend-hygiene.py`, `cargo check/clippy/fmt/deny`, `cargo-llvm-cov` (95%/80% gates), diff-only `cargo-mutants`, and Playwright `ui-e2e`.
-- **Releases (`just ship [patch|minor|major]` -> `release.yml`):** Pushes a temporary `vX.Y.Z-release` trigger tag. CI runs full verification (including the full 267-mutant sweep) and builds a static `x86_64-unknown-linux-musl` binary stamped with `vX.Y.Z`. Only on full success does CI create the stable `vX.Y.Z` tag, generate `git-cliff` notes, attest provenance, and publish the GitHub Release; `vX.Y.Z-release` is always deleted afterward.
+- **Releases (`just ship [patch|minor|major]` -> `release.yml`):** Pushes a temporary `vX.Y.Z-release` trigger tag (and auto-refreshes `docs/assets/` screenshots when `crates/cockpitd/static/` changed). CI runs full verification (including the full mutant sweep) and builds a static `x86_64-unknown-linux-musl` binary stamped with `vX.Y.Z`. Only on full success does CI create the stable `vX.Y.Z` tag, generate `git-cliff` notes, attest provenance, and publish the GitHub Release; `vX.Y.Z-release` is always deleted afterward.
 - **Local dogfooding:** Run `just deploy` to atomically upgrade `~/.local/bin/cockpitd` via `cockpitd service install` without interrupting running `tmux` sessions.
 
 ## Engineering Standards

@@ -3,7 +3,8 @@ import { applyExternalFileInPlace, checkOpenFileSync, clearEditor } from "./edit
 import { loadDirEntries, reloadTree, renderAllWorkspacesView, renderTree, renderWorkspacePicker } from "./files.js";
 import { syncEditorToCurrentNav } from "./media-viewer.js";
 import { openMobileSessionsSheet, updateMobileChrome } from "./mobile.js";
-import { escapeHtml, openSessionWizard, refreshPlugins } from "./modals.js";
+import { openSessionWizard, refreshPlugins } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
 import { connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
 import { onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
@@ -453,10 +454,19 @@ export async function refreshState() {
 
 let activeEventSource = null;
 let sseTreeTimer = null;
+let sseStateTimer = null;
 
 function handleSseMessage(ev) {
   try {
     const msg = JSON.parse(ev.data);
+    if (msg.type === "state_changed") {
+      if (sseStateTimer) clearTimeout(sseStateTimer);
+      sseStateTimer = setTimeout(() => {
+        sseStateTimer = null;
+        refreshState().catch(() => {});
+      }, 150);
+      return;
+    }
     if (msg.type === "session_attention") {
       const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
       if (targetSess) targetSess.attention = msg.attention;

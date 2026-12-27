@@ -1341,13 +1341,24 @@ async fn handle_session_ws(
         false
     };
 
+    let release_lease = |app_ref: &AppState| {
+        if let Ok(mut leases) = app_ref.leases.lock() {
+            if let Some(lease) = leases.get_mut(&session_id) {
+                lease.release(client_id);
+            }
+        }
+    };
+
     let attached = match app
         .with_runtime_async(move |rt| rt.attach_pty(session_id, attach_geometry))
         .await
     {
         Ok(pty) => Ok(pty),
         Err(crate::state::RuntimeTaskError::Action(err)) => Err(err),
-        Err(_) => return,
+        Err(_) => {
+            release_lease(&app);
+            return;
+        }
     };
 
     let (mut sender, mut receiver) = socket.split();
@@ -1355,6 +1366,7 @@ async fn handle_session_ws(
     let mut pty = match attached {
         Ok(pty) => pty,
         Err(err) => {
+            release_lease(&app);
             let still_alive = is_session_alive_in_tmux(&app, session_id).await;
             if !still_alive {
                 reap_single_session(&app, session_id).await;
@@ -1377,6 +1389,7 @@ async fn handle_session_ws(
     };
 
     let Some((mut rx, reader_task)) = spawn_pty_reader(&mut pty) else {
+        release_lease(&app);
         return;
     };
 

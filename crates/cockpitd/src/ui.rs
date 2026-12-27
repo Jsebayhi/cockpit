@@ -201,3 +201,51 @@ pub async fn service_worker() -> impl IntoResponse {
         SW_JS,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn all_static_assets_on_disk_are_served_and_csp_covers_cdn_scripts(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let static_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
+        for sub in ["css", "js"] {
+            let dir = static_dir.join(sub);
+            for entry in std::fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.is_file() {
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or("non-utf8 static filename")?;
+                    let rel = format!("{sub}/{fname}");
+                    let resp = static_asset(AxumPath(rel.clone())).await;
+                    assert_eq!(
+                        resp.status(),
+                        StatusCode::OK,
+                        "static/{rel} exists on disk but is missing from ui::static_asset"
+                    );
+                }
+            }
+        }
+
+        for line in INDEX_HTML.lines() {
+            if let Some(after_src) = line.split("<script src=\"https://").nth(1) {
+                if let Some(url_tail) = after_src.split('"').next() {
+                    let full_url = format!("https://{url_tail}");
+                    let covered = CSP_HEADER.split([' ', ';']).any(|tok| {
+                        tok.starts_with("https://")
+                            && (full_url == tok
+                                || (tok.ends_with('/') && full_url.starts_with(tok)))
+                    });
+                    assert!(
+                        covered,
+                        "CDN script URL {full_url} in index.html is not allowlisted in CSP_HEADER"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -2,8 +2,6 @@
 
 export const NAV_CTX_STORAGE_KEY = "cockpit.navCtxByWs";
 export const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "svg"]);
-export const DEFAULT_FILES_WIDTH = 270;
-export const DEFAULT_EDITOR_RATIO = 0.465;
 export const SHORTCUTS_STORAGE_KEY = "cockpit_shortcuts_v1";
 export const BROWSER_RESERVED_CHORDS = new Set([
   "Ctrl+W", "Ctrl+T", "Ctrl+N", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+Tab",

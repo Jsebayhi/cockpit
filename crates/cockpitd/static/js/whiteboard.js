@@ -3,7 +3,7 @@ import { api, getActiveSession, getActiveWorkspace, refreshState } from "./api.j
 import { reloadTree } from "./files.js";
 import { setMobilePane } from "./app.js";
 import { openMobileSheet, closeMobileSheet } from "./mobile.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { createSketchCanvas } from "./sketchpad.js";
 import { setMobileDockExpanded } from "./terminal.js";
 

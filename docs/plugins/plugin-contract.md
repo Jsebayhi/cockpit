@@ -74,6 +74,7 @@ To let containerized or external tunnels expose Cockpit **without** host network
   * `GET /api/v1/plugins` — lists all discovered plugins with `{ id, label, slot, state, summary, url, url_label, can_manage }`.
   * `POST /api/v1/plugins/{id}/start` — starts `cockpit-plugin-<id>.service` (loopback only).
   * `POST /api/v1/plugins/{id}/stop` — stops `cockpit-plugin-<id>.service` (loopback only).
+  * `GET /api/v1/plugins/{id}/logs` — returns bounded `journalctl --user -n 80` output capped to 32 KiB for diagnostics (loopback only).
 * **Header UI Rendering:**
   * `0` plugins installed -> zero extra UI chrome.
   * Each `slot == "ingress"` plugin renders as `[● <label>]` next to `[● LAN]`:
@@ -87,10 +88,10 @@ To let containerized or external tunnels expose Cockpit **without** host network
 
 ## 6. Hard Security Invariants (Non-Negotiable)
 
-* **Loopback-Only Toggle Control:** `POST /api/v1/plugins/{id}/start|stop` returns `403 Forbidden` on `HomeLan` and `RemoteProxy` channels.
+* **Loopback-Only Control & Logs:** `POST /api/v1/plugins/{id}/start|stop` and `GET /api/v1/plugins/{id}/logs` return `403 Forbidden` on `HomeLan` and `RemoteProxy` channels; logs are capped to the last 80 lines / 32 KiB.
 * **No HTTP Mutation of Plugin Definitions:** `cockpitd` never exposes `daemon-reload`, unit editing, arbitrary CLI args, or env var overrides over HTTP.
 * **File-Editor Path Denylist:** Cockpit's workspace file-write APIs (`save`, `create`, `rename`, `delete`) hard-reject any canonicalized path inside `$XDG_CONFIG_HOME/systemd/`, `$XDG_CONFIG_HOME/containers/`, or `$XDG_CONFIG_HOME/cockpit/`.
-* **Sanitized Output Only:** Raw `stdout`/`stderr` and `journalctl` output are never returned to the browser.
+* **Bounded Diagnostics:** Raw `journalctl` output is never exposed on `HomeLan` or `RemoteProxy` channels; only loopback requests may read bounded logs (`-n 80`, max 32 KiB).
 
 ---
 

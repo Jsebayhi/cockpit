@@ -309,8 +309,8 @@ pub fn render_systemd_unit(exe_path: &str, port: u16, path_env: &str) -> String 
          Environment=RUST_LOG=info\n\
          Environment=TERM=xterm-256color\n\
          Environment=\"PATH={escaped_path}\"\n\
-         EnvironmentFile=-%h/.config/cockpit/lan.env\n\
-         EnvironmentFile=-%h/.config/cockpit/env\n\
+         EnvironmentFile=-%E/cockpit/lan.env\n\
+         EnvironmentFile=-%E/cockpit/env\n\
          \n\
          [Install]\n\
          WantedBy=default.target\n"
@@ -549,8 +549,9 @@ mod tests {
         assert!(unit.contains("ExecStart=\"/home/u/.local/bin/cockpitd\" serve --port 7000"));
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/home/u/%%bin\""));
         assert!(unit.contains("KillMode=process"));
-        assert!(unit.contains("EnvironmentFile=-%h/.config/cockpit/lan.env"));
-        assert!(unit.contains("EnvironmentFile=-%h/.config/cockpit/env"));
+        assert!(unit.contains("EnvironmentFile=-%E/cockpit/lan.env"));
+        assert!(unit.contains("EnvironmentFile=-%E/cockpit/env"));
+        assert!(!unit.contains("%h/.config/"));
 
         let desktop = render_desktop_entry("/home/u/.local/bin/cockpitd", 7000);
         assert!(desktop.contains("Exec=\"/home/u/.local/bin/cockpitd\" open --port 7000"));

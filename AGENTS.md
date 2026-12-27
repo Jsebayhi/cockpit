@@ -9,7 +9,7 @@ Welcome to **Cockpit**. This repository is an **Agent-Native Codebase** governed
 * **Corrections as Code (Zero Chat-Only Promises):** NEVER respond to a user correction or operational rule with a conversational promise alone. ALWAYS encode it into a mechanical check (test, Clippy/deny gate, script assertion) and/or `AGENTS.md`.
 * **Mandatory UI E2E Verification:** NEVER declare a UI change done without running the automated Playwright UI E2E suite (`just test-ui`). Every UI bug fix or UX feature MUST add a regression test under `tests/ui/`.
 * **Mandatory Pre-Ship Adversarial Review:** Before running `just ship` on any non-trivial feature or multi-file change, dispatch a two-agent adversarial review team (Security/Systems + Frontend/UX Reliability) against the diff and loop fixes until **zero CRITICAL and zero HIGH** findings remain.
-* **Transactional Releases (`just ship`):** When explicitly releasing, use `just ship [patch|minor|major]` (defaults to `patch`), which pushes a temporary `vX.Y.Z-release` trigger tag to GitHub Actions (`.github/workflows/release.yml`). CI runs full verification + static `x86_64-unknown-linux-musl` build, creates `vX.Y.Z` and the GitHub Release only on full success, and always cleans up the trigger tag.
+* **Transactional Releases (`just ship`):** When explicitly releasing, use `just ship [patch|minor|major]` (defaults to `patch`), which auto-refreshes `docs/assets/` screenshots if `static/` changed and pushes a temporary `vX.Y.Z-release` trigger tag to GitHub Actions (`.github/workflows/release.yml`). CI runs full verification + static `x86_64-unknown-linux-musl` build, creates `vX.Y.Z` and the GitHub Release only on full success, and always cleans up the trigger tag.
 
 ---
 
@@ -25,6 +25,8 @@ All containerized dev/verification tasks execute via `just` (configured in `Just
 * `just mutants` / `just mutants-diff` — Mutation test quality gate (`cargo-mutants`, enforces zero surviving mutants on `cockpit-core` & `cockpit-ingress`).
 * `just test-ui` — Hermetic Playwright E2E UI test suite against compiled `cockpitd` + private `tmux` (also enforced as a blocking `ui-e2e` job in `.github/workflows/ci.yml`).
 * `just verify` — Fast-gate verification pipeline: `check`, `lint`, `deny`, `test` (including `cockpit-core` boundary, in-process Axum router integration tests, & Docker hygiene assertions).
+* `just deploy` — Local atomic hot-redeploy (`just verify` -> `just release` -> `cockpitd service install`) with healthz rollback.
+* `just screenshots` — Regenerate `docs/assets/` README screenshots via a hermetic demo daemon.
 * `just ship [patch|minor|major]` — Transactional remote release trigger (`vX.Y.Z-release` -> `release.yml`).
 
 ---
@@ -55,7 +57,7 @@ All containerized dev/verification tasks execute via `just` (configured in `Just
 
 ## 4. Behavioral Verification, Docker Hygiene & Host Safety (Mandatory)
 
-* **Zero Host Shell Execution in Unit Tests:** Never spawn unconstrained `/bin/bash`, `/bin/sh`, or live `tmux` processes in unit tests. Inject `MockSessionRuntime` (in-memory duplex streams).
+* **Zero Host Shell Execution in Unit Tests:** Never spawn unconstrained `/bin/bash`, `/bin/sh`, or live `tmux` processes in unit tests. Inject `MockSessionRuntime`.
 * **Zero Docker Disk Leaks (Mechanically Enforced):**
   * Every ephemeral `docker run` MUST include `--rm` so containers self-destruct on exit (verified by `docker_hygiene_test`).
   * Daily commands (`check`, `lint`, `deny`, `test`, `verify`, `release`) MUST reuse the single warm `cockpit-dev-<hash>` container via `docker exec` (0 new images/containers per run).
