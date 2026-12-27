@@ -443,6 +443,19 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     mig_state.register_session(s_b, ws_m, "b", "bash")?;
     let susp_b = mig_state.suspend_session(s_b, 999)?;
     assert_eq!(mig_state.registry().active_session(), Some(s_a));
+
+    // Verify suspend_missing_sessions preserves live tmux sessions and auto-suspends missing ones
+    let s_c = SessionId::new();
+    mig_state.register_session(s_c, ws_m, "c", "bash")?;
+    let moved = mig_state.suspend_missing_sessions(&[s_c.tmux_name()], 1001);
+    assert_eq!(moved, 1);
+    assert_eq!(mig_state.sessions().len(), 1);
+    assert_eq!(mig_state.sessions().first().map(|s| s.id), Some(s_c));
+    assert!(mig_state
+        .suspended_sessions()
+        .iter()
+        .any(|s| s.session.id == s_a && s.suspended_at == 1001));
+    assert_eq!(mig_state.registry().active_session(), Some(s_c));
     assert!(matches!(
         mig_state.register_session(s_b, ws_m, "dup-susp", "bash"),
         Err(DomainError::DuplicateSessionId { .. })

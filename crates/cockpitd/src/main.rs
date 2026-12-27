@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cockpit_ingress::IngressMode;
-use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
+use cockpit_session::{AtomicStateStore, SessionRuntime, TmuxSessionRuntime};
 use cockpitd::build_router;
 use cockpitd::cli::{
     format_doctor_human, help_text, is_tmux_supported, parse_args, parse_http_json_body,
@@ -569,6 +569,22 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(raw_boot_id) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
         if initial_state.archive_sessions_for_reboot(raw_boot_id) {
             seeded = true;
+        }
+    }
+    if !initial_state.sessions().is_empty() {
+        if let Ok(live) = runtime.list_live_sessions() {
+            let live_names: Vec<String> = live.into_iter().map(|i| i.tmux_name).collect();
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let moved = initial_state.suspend_missing_sessions(&live_names, now_secs);
+            if moved > 0 {
+                seeded = true;
+                tracing::info!(
+                    count = moved,
+                    "auto-suspended persisted sessions missing from tmux on startup"
+                );
+            }
         }
     }
     if seeded {

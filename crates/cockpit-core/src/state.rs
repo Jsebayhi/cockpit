@@ -908,6 +908,28 @@ impl CockpitState {
         Ok(suspended)
     }
 
+    /// Auto-suspends any persisted live session whose `tmux_target` is missing on startup
+    /// (e.g. after desktop logout/re-login or tmux server crash on the same boot).
+    pub fn suspend_missing_sessions(
+        &mut self,
+        live_tmux_names: &[String],
+        suspended_at: u64,
+    ) -> usize {
+        let missing: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|s| !live_tmux_names.iter().any(|live| live == &s.tmux_target))
+            .map(|s| s.id)
+            .collect();
+        let mut moved = 0_usize;
+        for sid in missing {
+            if self.suspend_session(sid, suspended_at).is_ok() {
+                moved = moved.saturating_add(1);
+            }
+        }
+        moved
+    }
+
     pub fn take_suspended_session(&mut self, session_id: SessionId) -> Option<SuspendedSession> {
         let pos = self
             .suspended_sessions
