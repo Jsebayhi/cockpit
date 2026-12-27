@@ -106,19 +106,20 @@ function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
   document.getElementById(`${prefix}-needs-input-cues`).value = joinLines(a.needs_input_title_cues);
   document.getElementById(`${prefix}-working-cues`).value = joinLines(a.working_title_cues);
   document.getElementById(`${prefix}-ready-cues`).value = joinLines(a.ready_title_cues);
-  document.getElementById(`${prefix}-detect-bell`).checked = a.detect_bell !== false;
+  document.getElementById(`${prefix}-bell-action`).value = a.bell_action === undefined ? "needs_input" : (a.bell_action || "");
   document.getElementById(`${prefix}-detect-pane-activity`).checked = a.detect_pane_activity !== false;
   document.getElementById(`${prefix}-detect-idle-silence`).checked = a.detect_idle_silence !== false;
 }
 
 function readAgentBehaviorFields(prefix, includeStartExtra = true) {
+  const bellVal = document.getElementById(`${prefix}-bell-action`).value;
   const out = {
     resume_argv: splitTokens(document.getElementById(`${prefix}-resume`).value),
     detect_fd_globs: splitLines(document.getElementById(`${prefix}-fd-globs`).value),
     needs_input_title_cues: splitLines(document.getElementById(`${prefix}-needs-input-cues`).value),
     working_title_cues: splitLines(document.getElementById(`${prefix}-working-cues`).value),
     ready_title_cues: splitLines(document.getElementById(`${prefix}-ready-cues`).value),
-    detect_bell: document.getElementById(`${prefix}-detect-bell`).checked,
+    bell_action: bellVal ? bellVal : null,
     detect_pane_activity: document.getElementById(`${prefix}-detect-pane-activity`).checked,
     detect_idle_silence: document.getElementById(`${prefix}-detect-idle-silence`).checked,
   };
@@ -1183,7 +1184,7 @@ export async function renderArchiveResults() {
       arcBtn.type = "button";
       arcBtn.className = "xs-btn";
       arcBtn.textContent = "⏹ Archive";
-      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, true); await renderArchiveResults(); };
+      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(resBtn);
       acts.appendChild(arcBtn);
     } else {
@@ -1214,7 +1215,7 @@ export async function renderArchiveResults() {
       arcBtn.className = "xs-btn";
       arcBtn.textContent = "⏹";
       arcBtn.title = "Stop & Archive";
-      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, true); await renderArchiveResults(); };
+      arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(focusBtn);
       acts.appendChild(arcBtn);
     }

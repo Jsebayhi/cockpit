@@ -359,7 +359,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             needs_input_title_cues: vec!["ASK".to_owned()],
             working_title_cues: vec!["RUN".to_owned()],
             ready_title_cues: vec!["DONE".to_owned()],
-            detect_bell: false,
+            bell_action: None,
             detect_pane_activity: false,
             detect_idle_silence: false,
             notify_on: vec![
@@ -368,6 +368,24 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             ],
         },
     )?;
+
+    let legacy_disabled: cockpit_core::AgentBehavior =
+        serde_json::from_str(r#"{"detect_bell":false}"#)?;
+    assert_eq!(legacy_disabled.bell_action, None);
+    let legacy_default: cockpit_core::AgentBehavior = serde_json::from_str(r#"{}"#)?;
+    assert_eq!(
+        legacy_default.bell_action,
+        Some(cockpit_core::AttentionState::NeedsInput)
+    );
+    let explicit_null: cockpit_core::AgentBehavior =
+        serde_json::from_str(r#"{"bell_action":null}"#)?;
+    assert_eq!(explicit_null.bell_action, None);
+    let explicit_idle: cockpit_core::AgentBehavior =
+        serde_json::from_str(r#"{"bell_action":"idle"}"#)?;
+    assert_eq!(
+        explicit_idle.bell_action,
+        Some(cockpit_core::AttentionState::Idle)
+    );
     mig_state.set_session_notify_on(
         sid_m,
         vec![

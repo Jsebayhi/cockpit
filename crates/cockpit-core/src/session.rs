@@ -25,8 +25,68 @@ pub enum ImagePasteMode {
     Disabled,
 }
 
+pub const fn default_bell_action() -> Option<AttentionState> {
+    Some(AttentionState::NeedsInput)
+}
+
+fn deserialize_opt_opt<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
+#[derive(Deserialize)]
+struct RawAgentBehavior {
+    #[serde(default)]
+    start_extra_argv: Vec<String>,
+    #[serde(default)]
+    resume_argv: Vec<String>,
+    #[serde(default)]
+    detect_fd_globs: Vec<String>,
+    #[serde(default)]
+    needs_input_title_cues: Vec<String>,
+    #[serde(default)]
+    working_title_cues: Vec<String>,
+    #[serde(default)]
+    ready_title_cues: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_opt")]
+    bell_action: Option<Option<AttentionState>>,
+    #[serde(default)]
+    detect_bell: Option<bool>,
+    #[serde(default = "default_true")]
+    detect_pane_activity: bool,
+    #[serde(default = "default_true")]
+    detect_idle_silence: bool,
+}
+
+impl From<RawAgentBehavior> for AgentBehavior {
+    fn from(raw: RawAgentBehavior) -> Self {
+        let bell_action = match raw.bell_action {
+            Some(explicit) => explicit,
+            None => match raw.detect_bell {
+                Some(false) => None,
+                Some(true) | None => default_bell_action(),
+            },
+        };
+        Self {
+            start_extra_argv: raw.start_extra_argv,
+            resume_argv: raw.resume_argv,
+            detect_fd_globs: raw.detect_fd_globs,
+            needs_input_title_cues: raw.needs_input_title_cues,
+            working_title_cues: raw.working_title_cues,
+            ready_title_cues: raw.ready_title_cues,
+            bell_action,
+            detect_pane_activity: raw.detect_pane_activity,
+            detect_idle_silence: raw.detect_idle_silence,
+        }
+    }
+}
+
 /// Per-profile / per-session declarative agent lifecycle & notification behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawAgentBehavior")]
 pub struct AgentBehavior {
     #[serde(default)]
     pub start_extra_argv: Vec<String>,
@@ -40,8 +100,8 @@ pub struct AgentBehavior {
     pub working_title_cues: Vec<String>,
     #[serde(default)]
     pub ready_title_cues: Vec<String>,
-    #[serde(default = "default_true")]
-    pub detect_bell: bool,
+    #[serde(default = "default_bell_action")]
+    pub bell_action: Option<AttentionState>,
     #[serde(default = "default_true")]
     pub detect_pane_activity: bool,
     #[serde(default = "default_true")]
@@ -57,7 +117,7 @@ impl Default for AgentBehavior {
             needs_input_title_cues: Vec::new(),
             working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
-            detect_bell: true,
+            bell_action: default_bell_action(),
             detect_pane_activity: true,
             detect_idle_silence: true,
         }
@@ -73,7 +133,7 @@ impl AgentBehavior {
             && self.needs_input_title_cues.is_empty()
             && self.working_title_cues.is_empty()
             && self.ready_title_cues.is_empty()
-            && self.detect_bell
+            && self.bell_action == default_bell_action()
             && self.detect_pane_activity
             && self.detect_idle_silence
     }
@@ -94,7 +154,7 @@ impl AgentBehavior {
             needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
-            detect_bell: true,
+            bell_action: default_bell_action(),
             detect_pane_activity: true,
             detect_idle_silence: true,
         }
@@ -118,7 +178,7 @@ impl AgentBehavior {
             needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
             working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
             ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
-            detect_bell: true,
+            bell_action: default_bell_action(),
             detect_pane_activity: false,
             detect_idle_silence: true,
         }
@@ -167,7 +227,7 @@ pub struct SessionRuntimeSettings {
     pub needs_input_title_cues: Vec<String>,
     pub working_title_cues: Vec<String>,
     pub ready_title_cues: Vec<String>,
-    pub detect_bell: bool,
+    pub bell_action: Option<AttentionState>,
     pub detect_pane_activity: bool,
     pub detect_idle_silence: bool,
     pub notify_on: Vec<AttentionState>,

@@ -435,7 +435,7 @@ pub async fn delete_workspace(
 ) -> Result<StatusCode, ApiError> {
     let ws_id = WorkspaceId(raw_id);
 
-    let session_ids: Vec<SessionId> = app
+    let mut session_ids: Vec<SessionId> = app
         .read_state_async(move |guard| {
             guard
                 .sessions()
@@ -445,6 +445,15 @@ pub async fn delete_workspace(
                 .collect()
         })
         .await?;
+    session_ids.sort_by_key(|id| id.0);
+    session_ids.dedup();
+
+    let mut _lifecycle_guards = Vec::with_capacity(session_ids.len());
+    for sid in &session_ids {
+        let lock = app.session_lifecycle_lock(*sid);
+        let guard = lock.lock_owned().await;
+        _lifecycle_guards.push(guard);
+    }
 
     if !session_ids.is_empty() {
         let sids_for_rt = session_ids.clone();
@@ -482,11 +491,7 @@ pub async fn delete_workspace(
         app.browser.close_tab(&bctx_id, tab_id).await;
     }
 
-    if let Ok(mut leases) = app.leases.lock() {
-        for sid in &session_ids {
-            leases.remove(sid);
-        }
-    }
+    app.cleanup_ephemeral_session_maps(&session_ids);
 
     let cache_root = app.whiteboard_cache_dir.clone();
     let app_lock = Arc::clone(&app);

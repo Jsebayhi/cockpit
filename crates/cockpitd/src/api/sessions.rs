@@ -21,7 +21,39 @@ use uuid::Uuid;
 use super::ApiError;
 use crate::state::AppState;
 
-fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiError> {
+pub(crate) fn validate_bell_action(bell_action: Option<AttentionState>) -> Result<(), ApiError> {
+    if matches!(
+        bell_action,
+        Some(AttentionState::ReadyForReview | AttentionState::Errored)
+    ) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bell_action must be needs_input, idle, working, or null",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_notify_on(
+    list: Vec<AttentionState>,
+) -> Result<Vec<AttentionState>, ApiError> {
+    if list.len() > 8 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "notify_on exceeds maximum of 8 entries",
+        ));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for st in list {
+        if !out.contains(&st) {
+            out.push(st);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiError> {
+    validate_bell_action(agent.bell_action)?;
     if agent.detect_fd_globs.len() > 16 {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -195,7 +227,7 @@ pub async fn create_session(
         Some(&session_board_dir),
     );
     let agent_for_save = req.agent;
-    let notify_on_for_save = req.notify_on.unwrap_or_else(default_notify_on);
+    let notify_on_for_save = normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
     let working_dir_str = workspace_dir.to_string_lossy().into_owned();
     let env_for_save = req.env.clone();
     let env_for_launch = req.env;
@@ -311,6 +343,14 @@ pub async fn rename_session(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 pub struct SessionRuntimeSettingsRequest {
     pub supports_image_paste: Option<bool>,
@@ -320,7 +360,8 @@ pub struct SessionRuntimeSettingsRequest {
     pub needs_input_title_cues: Option<Vec<String>>,
     pub working_title_cues: Option<Vec<String>>,
     pub ready_title_cues: Option<Vec<String>>,
-    pub detect_bell: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub bell_action: Option<Option<AttentionState>>,
     pub detect_pane_activity: Option<bool>,
     pub detect_idle_silence: Option<bool>,
     pub notify_on: Option<Vec<AttentionState>>,
@@ -332,6 +373,10 @@ pub async fn update_session_settings(
     Json(req): Json<SessionRuntimeSettingsRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    if let Some(bell_action) = req.bell_action {
+        validate_bell_action(bell_action)?;
+    }
+    let notify_on_req = req.notify_on.map(normalize_notify_on).transpose()?;
     if let Some(ref globs) = req.detect_fd_globs {
         if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
             return Err(ApiError::new(
@@ -384,14 +429,14 @@ pub async fn update_session_settings(
                 ready_title_cues: req
                     .ready_title_cues
                     .unwrap_or(current.agent.ready_title_cues),
-                detect_bell: req.detect_bell.unwrap_or(current.agent.detect_bell),
+                bell_action: req.bell_action.unwrap_or(current.agent.bell_action),
                 detect_pane_activity: req
                     .detect_pane_activity
                     .unwrap_or(current.agent.detect_pane_activity),
                 detect_idle_silence: req
                     .detect_idle_silence
                     .unwrap_or(current.agent.detect_idle_silence),
-                notify_on: req.notify_on.unwrap_or(current.notify_on),
+                notify_on: notify_on_req.unwrap_or(current.notify_on),
             },
         )
     })
@@ -404,6 +449,8 @@ pub async fn delete_session(
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
     let _ = app
         .with_runtime_async(move |rt| {
             let _ = rt.terminate_session(session_id);
@@ -438,12 +485,7 @@ pub async fn delete_session(
             .map_err(|_| ApiError::internal("lease lock poisoned"))?;
         leases.remove(&session_id);
     }
-    if let Ok(mut warnings) = app.restore_warnings.lock() {
-        warnings.remove(&session_id);
-    }
-    if let Ok(mut notified) = app.last_notified.lock() {
-        notified.retain(|(sid, _), _| *sid != session_id);
-    }
+    app.cleanup_ephemeral_session_maps(&[session_id]);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -818,15 +860,7 @@ pub async fn suspend_session(
             Ok::<_, std::convert::Infallible>(())
         })
         .await;
-    if let Ok(mut leases) = app.leases.lock() {
-        leases.remove(&session_id);
-    }
-    if let Ok(mut warnings) = app.restore_warnings.lock() {
-        warnings.remove(&session_id);
-    }
-    if let Ok(mut notified) = app.last_notified.lock() {
-        notified.retain(|(sid, _), _| *sid != session_id);
-    }
+    app.cleanup_ephemeral_session_maps(&[session_id]);
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(StatusCode::NO_CONTENT)
 }
@@ -988,15 +1022,7 @@ pub async fn archive_session(
                 Ok::<_, std::convert::Infallible>(())
             })
             .await;
-        if let Ok(mut leases) = app.leases.lock() {
-            leases.remove(&session_id);
-        }
-        if let Ok(mut warnings) = app.restore_warnings.lock() {
-            warnings.remove(&session_id);
-        }
-        if let Ok(mut notified) = app.last_notified.lock() {
-            notified.retain(|(sid, _), _| *sid != session_id);
-        }
+        app.cleanup_ephemeral_session_maps(&[session_id]);
     }
 
     let cache_root = app.whiteboard_cache_dir.clone();
@@ -1089,9 +1115,6 @@ pub async fn dismiss_session_warning(
     let session_id = SessionId(raw_id);
     if let Ok(mut warnings) = app.restore_warnings.lock() {
         warnings.remove(&session_id);
-    }
-    if let Ok(mut notified) = app.last_notified.lock() {
-        notified.retain(|(sid, _), _| *sid != session_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1556,10 +1579,5 @@ async fn reap_single_session(app: &AppState, session_id: SessionId) {
             Ok(())
         })
         .await;
-    if let Ok(mut leases) = app.leases.lock() {
-        leases.remove(&session_id);
-    }
-    if let Ok(mut warnings) = app.restore_warnings.lock() {
-        warnings.remove(&session_id);
-    }
+    app.cleanup_ephemeral_session_maps(&[session_id]);
 }

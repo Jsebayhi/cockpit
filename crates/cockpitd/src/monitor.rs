@@ -22,7 +22,15 @@ pub struct TrackedSession {
     pub pane_changed: bool,
     pub pending_pane_change_at: Option<u64>,
     pub seen_working: bool,
-    pub cue_active: bool,
+    pub bell_active: bool,
+    pub needs_input_cue_active: bool,
+}
+
+/// Attention transition emitted by [`classify_attention_transition`], including whether a terminal bell triggered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttentionTransition {
+    pub state: AttentionState,
+    pub from_bell: bool,
 }
 
 /// Stateful tracker keyed by `SessionId` across monitor poll ticks.
@@ -57,9 +65,8 @@ fn is_plain_shell(cmd: Option<&str>) -> bool {
 
 /// Classifies a live tmux session's attention transition for one poll tick.
 ///
-/// Uses rising-edge tracking for `window_bell_flag` / title cues so sticky cues
-/// never spam notifications, and accepts `current_attention` so sessions in
-/// `Working` state recover cleanly after daemon restarts or API input.
+/// Uses independent rising-edge latches for terminal bells (`bell_action`) and title cues
+/// so sticky bells never block subsequent `Working` transitions or spam notifications.
 #[must_use]
 pub fn classify_attention(
     info: &LiveSessionInfo,
@@ -69,13 +76,75 @@ pub fn classify_attention(
     idle_threshold_secs: u64,
     behavior: &cockpit_core::AgentBehavior,
 ) -> Option<AttentionState> {
+    classify_attention_transition(
+        info,
+        entry,
+        current_attention,
+        now_secs,
+        idle_threshold_secs,
+        behavior,
+    )
+    .map(|t| t.state)
+}
+
+/// Classifies a live tmux session's attention transition along with bell-origin metadata.
+#[must_use]
+pub fn classify_attention_transition(
+    info: &LiveSessionInfo,
+    entry: &mut TrackedSession,
+    current_attention: AttentionState,
+    now_secs: u64,
+    idle_threshold_secs: u64,
+    behavior: &cockpit_core::AgentBehavior,
+) -> Option<AttentionTransition> {
     let title = info.pane_title.as_deref().unwrap_or("");
     let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
-    let bell_now = behavior.detect_bell && info.window_bell_flag;
-    let cue_now =
-        bell_now || (!plain_shell && crate::adapters::matches_needs_input_title(title, behavior));
 
-    if cue_now {
+    if info.window_bell_flag {
+        if !entry.bell_active {
+            entry.bell_active = true;
+            if let Some(target) = behavior.bell_action {
+                entry.pane_changed = false;
+                entry.pending_pane_change_at = None;
+                if let Some(act) = info.session_activity {
+                    entry.last_activity = Some(act);
+                    entry.last_session_activity = Some(act);
+                }
+                match target {
+                    AttentionState::NeedsInput => {
+                        entry.seen_working = false;
+                        return Some(AttentionTransition {
+                            state: AttentionState::NeedsInput,
+                            from_bell: true,
+                        });
+                    }
+                    AttentionState::Idle => {
+                        entry.seen_working = false;
+                        return Some(AttentionTransition {
+                            state: AttentionState::Idle,
+                            from_bell: true,
+                        });
+                    }
+                    AttentionState::Working => {
+                        entry.seen_working = true;
+                        return (current_attention != AttentionState::Working).then_some(
+                            AttentionTransition {
+                                state: AttentionState::Working,
+                                from_bell: true,
+                            },
+                        );
+                    }
+                    AttentionState::ReadyForReview | AttentionState::Errored => {}
+                }
+            }
+        }
+    } else {
+        entry.bell_active = false;
+    }
+
+    let title_needs_input =
+        !plain_shell && crate::adapters::matches_needs_input_title(title, behavior);
+    if title_needs_input {
         entry.seen_working = false;
         entry.pane_changed = false;
         entry.pending_pane_change_at = None;
@@ -83,13 +152,16 @@ pub fn classify_attention(
             entry.last_activity = Some(act);
             entry.last_session_activity = Some(act);
         }
-        if !entry.cue_active {
-            entry.cue_active = true;
-            return Some(AttentionState::NeedsInput);
+        if !entry.needs_input_cue_active {
+            entry.needs_input_cue_active = true;
+            return Some(AttentionTransition {
+                state: AttentionState::NeedsInput,
+                from_bell: false,
+            });
         }
         return None;
     }
-    entry.cue_active = false;
+    entry.needs_input_cue_active = false;
 
     let working_by_title = !plain_shell && crate::adapters::matches_working_title(title, behavior);
     let ready_by_title = !plain_shell && crate::adapters::matches_ready_title(title, behavior);
@@ -101,7 +173,10 @@ pub fn classify_attention(
             entry.last_session_activity = Some(act);
         }
         entry.seen_working = true;
-        return (current_attention != AttentionState::Working).then_some(AttentionState::Working);
+        return (current_attention != AttentionState::Working).then_some(AttentionTransition {
+            state: AttentionState::Working,
+            from_bell: false,
+        });
     }
     if ready_by_title {
         entry.pane_changed = false;
@@ -111,7 +186,10 @@ pub fn classify_attention(
         }
         if entry.seen_working || current_attention == AttentionState::Working {
             entry.seen_working = false;
-            return Some(AttentionState::Idle);
+            return Some(AttentionTransition {
+                state: AttentionState::Idle,
+                from_bell: false,
+            });
         }
         return None;
     }
@@ -136,9 +214,15 @@ pub fn classify_attention(
                     entry.last_session_activity = Some(act);
                 }
                 entry.seen_working = true;
-                return Some(AttentionState::Working);
+                return Some(AttentionTransition {
+                    state: AttentionState::Working,
+                    from_bell: false,
+                });
             }
             entry.pending_pane_change_at = Some(now_secs);
+            if let Some(act) = info.session_activity {
+                entry.last_session_activity = Some(act);
+            }
             return None;
         }
     }
@@ -161,8 +245,12 @@ pub fn classify_attention(
                 entry.last_session_activity = Some(act);
                 entry.last_activity = Some(act);
                 entry.seen_working = true;
-                return (current_attention != AttentionState::Working)
-                    .then_some(AttentionState::Working);
+                return (current_attention != AttentionState::Working).then_some(
+                    AttentionTransition {
+                        state: AttentionState::Working,
+                        from_bell: false,
+                    },
+                );
             }
             Some(_) => {}
         }
@@ -176,7 +264,10 @@ pub fn classify_attention(
                 .is_some_and(|act| now_secs.saturating_sub(act) >= idle_threshold_secs);
         if ready_by_silence {
             entry.seen_working = false;
-            return Some(AttentionState::Idle);
+            return Some(AttentionTransition {
+                state: AttentionState::Idle,
+                from_bell: false,
+            });
         }
     }
 
@@ -207,15 +298,6 @@ pub async fn poll_sessions_once(
     tracker.tick_count = tracker.tick_count.wrapping_add(1);
     let check_cwd = tracker.tick_count.is_multiple_of(5);
 
-    let Ok(live_sessions) = app.with_runtime_async(|rt| rt.list_live_sessions()).await else {
-        return;
-    };
-
-    let by_name: HashMap<String, LiveSessionInfo> = live_sessions
-        .into_iter()
-        .map(|info| (info.tmux_name.clone(), info))
-        .collect();
-
     let known_sessions: Vec<KnownSessionSnapshot> = app
         .read_state_async(|guard| {
             guard
@@ -233,6 +315,15 @@ pub async fn poll_sessions_once(
         })
         .await
         .unwrap_or_default();
+
+    let Ok(live_sessions) = app.with_runtime_async(|rt| rt.list_live_sessions()).await else {
+        return;
+    };
+
+    let by_name: HashMap<String, LiveSessionInfo> = live_sessions
+        .into_iter()
+        .map(|info| (info.tmux_name.clone(), info))
+        .collect();
 
     let known_ids: Vec<SessionId> = known_sessions.iter().map(|s| s.id).collect();
     tracker.retain_known(&known_ids);
@@ -253,19 +344,7 @@ pub async fn poll_sessions_once(
                 Ok(())
             })
             .await;
-        if let Ok(mut leases) = app.leases.lock() {
-            for sid in &dead_ids {
-                leases.remove(sid);
-            }
-        }
-        if let Ok(mut warnings) = app.restore_warnings.lock() {
-            for sid in &dead_ids {
-                warnings.remove(sid);
-            }
-        }
-        if let Ok(mut notified) = app.last_notified.lock() {
-            notified.retain(|(sid, _), _| !dead_ids.contains(sid));
-        }
+        app.cleanup_ephemeral_session_maps(&dead_ids);
     }
 
     let mut tracking_updates: Vec<(SessionId, Option<String>, Option<String>)> = Vec::new();
@@ -280,7 +359,6 @@ pub async fn poll_sessions_once(
         let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
         let skip_pane_probe = plain_shell
             || !behavior.detect_pane_activity
-            || info.window_bell_flag
             || crate::adapters::matches_needs_input_title(title, behavior)
             || crate::adapters::matches_working_title(title, behavior)
             || crate::adapters::matches_ready_title(title, behavior);
@@ -300,7 +378,7 @@ pub async fn poll_sessions_once(
                 entry.last_pane_hash = Some(hash);
             }
         }
-        let next_state = classify_attention(
+        let transition = classify_attention_transition(
             info,
             entry,
             snap.attention,
@@ -308,8 +386,11 @@ pub async fn poll_sessions_once(
             app.idle_threshold_secs,
             behavior,
         );
-        if let Some(st) = next_state {
-            let _ = app.update_session_attention_async(snap.id, st).await;
+        let next_state = transition.map(|t| t.state);
+        if let Some(tr) = transition {
+            let _ = app
+                .update_session_attention_with_origin_async(snap.id, tr.state, tr.from_bell)
+                .await;
         }
 
         let fd_patterns = snap.agent.detect_fd_globs.clone();
@@ -715,7 +796,7 @@ mod tests {
     #[test]
     fn per_session_trigger_flags_disable_bell_pane_activity_and_idle_silence() {
         let disabled = cockpit_core::AgentBehavior {
-            detect_bell: false,
+            bell_action: None,
             detect_pane_activity: false,
             detect_idle_silence: false,
             ..cockpit_core::AgentBehavior::default()
@@ -753,6 +834,81 @@ mod tests {
                 10,
                 &disabled
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn bell_action_idle_fires_on_rising_edge_and_sticky_bell_does_not_block_working() {
+        let bell_idle = cockpit_core::AgentBehavior {
+            bell_action: Some(AttentionState::Idle),
+            ..cockpit_core::AgentBehavior::default()
+        };
+        let mut entry = TrackedSession {
+            last_session_activity: Some(100),
+            ..TrackedSession::default()
+        };
+        let mut info = LiveSessionInfo {
+            tmux_name: "cockpit-bell-idle".to_owned(),
+            pane_current_command: Some("node".to_owned()),
+            window_bell_flag: true,
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        assert_eq!(
+            classify_attention_transition(
+                &info,
+                &mut entry,
+                AttentionState::Idle,
+                100,
+                30,
+                &bell_idle
+            ),
+            Some(AttentionTransition {
+                state: AttentionState::Idle,
+                from_bell: true,
+            })
+        );
+        // Sticky window_bell_flag stays true, but subsequent session activity still transitions to Working.
+        info.session_activity = Some(105);
+        assert_eq!(
+            classify_attention_transition(
+                &info,
+                &mut entry,
+                AttentionState::Idle,
+                105,
+                30,
+                &bell_idle
+            ),
+            Some(AttentionTransition {
+                state: AttentionState::Working,
+                from_bell: false,
+            })
+        );
+    }
+
+    #[test]
+    fn single_redraw_with_session_activity_bump_does_not_fallthrough_next_tick() {
+        let empty = cockpit_core::AgentBehavior::default();
+        let mut entry = TrackedSession {
+            last_session_activity: Some(100),
+            pane_changed: true,
+            ..TrackedSession::default()
+        };
+        let info = LiveSessionInfo {
+            tmux_name: "cockpit-agy".to_owned(),
+            pane_current_command: Some("agy".to_owned()),
+            session_activity: Some(101),
+            ..LiveSessionInfo::default()
+        };
+        // Tick 1: isolated pane_changed + session_activity bump is debounced.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 200, 30, &empty),
+            None
+        );
+        // Tick 2: no pane_changed, same session_activity=101 -> must NOT fall through to Working!
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 202, 30, &empty),
             None
         );
     }

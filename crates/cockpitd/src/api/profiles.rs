@@ -55,6 +55,10 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         .map(|a| a.trim().to_owned())
         .filter(|a| !a.is_empty())
         .collect();
+    let agent = req.agent.unwrap_or_default();
+    crate::api::sessions::validate_agent_behavior(&agent)?;
+    let notify_on =
+        crate::api::sessions::normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
     Ok(SessionProfile {
         id,
         name: trimmed.to_owned(),
@@ -66,8 +70,8 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         mouse_mode: req.mouse_mode.unwrap_or(true),
         supports_image_paste: req.supports_image_paste.unwrap_or(false),
         image_paste_mode: req.image_paste_mode.unwrap_or(ImagePasteMode::Auto),
-        agent: req.agent.unwrap_or_default(),
-        notify_on: req.notify_on.unwrap_or_else(default_notify_on),
+        agent,
+        notify_on,
     })
 }
 

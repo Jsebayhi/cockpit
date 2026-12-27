@@ -512,14 +512,16 @@ impl CockpitState {
         &self.profiles
     }
 
-    pub fn add_profile(&mut self, profile: SessionProfile) {
+    pub fn add_profile(&mut self, mut profile: SessionProfile) {
+        profile.notify_on = dedup_attention_states(profile.notify_on);
         self.profiles.push(profile);
     }
 
-    pub fn update_profile(&mut self, profile: SessionProfile) -> bool {
+    pub fn update_profile(&mut self, mut profile: SessionProfile) -> bool {
         let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) else {
             return false;
         };
+        profile.notify_on = dedup_attention_states(profile.notify_on);
         *existing = profile;
         true
     }
@@ -871,7 +873,7 @@ impl CockpitState {
         meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
         meta.agent.working_title_cues = settings.working_title_cues;
         meta.agent.ready_title_cues = settings.ready_title_cues;
-        meta.agent.detect_bell = settings.detect_bell;
+        meta.agent.bell_action = settings.bell_action;
         meta.agent.detect_pane_activity = settings.detect_pane_activity;
         meta.agent.detect_idle_silence = settings.detect_idle_silence;
         meta.notify_on = dedup_attention_states(settings.notify_on);

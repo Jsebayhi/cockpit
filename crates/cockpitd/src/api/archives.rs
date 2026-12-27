@@ -173,6 +173,8 @@ pub async fn delete_archived_session(
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
     let archives_arc = Arc::clone(&app.archives);
     let removed = tokio::task::spawn_blocking(move || {
         let mut guard = archives_arc

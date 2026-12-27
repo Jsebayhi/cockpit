@@ -969,7 +969,7 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
                 "needs_input_title_cues": ["INPUT"],
                 "working_title_cues": ["WORK"],
                 "ready_title_cues": ["DONE"],
-                "detect_bell": false,
+                "bell_action": null,
                 "detect_pane_activity": false,
                 "detect_idle_silence": false,
                 "notify_on": ["needs_input", "working"]
@@ -1006,9 +1006,10 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
             .and_then(|v| v.as_str()),
         Some("DONE")
     );
-    assert_eq!(
-        sess.pointer("/agent/detect_bell").and_then(|v| v.as_bool()),
-        Some(false)
+    assert!(
+        sess.pointer("/agent/bell_action")
+            .is_some_and(serde_json::Value::is_null),
+        "expected explicit null bell_action to persist"
     );
     assert_eq!(
         sess.pointer("/agent/detect_pane_activity")
@@ -1020,6 +1021,37 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
             .and_then(|v| v.as_bool()),
         Some(false)
     );
+
+    let (st_bell_idle, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/settings"),
+            Some(json!({ "bell_action": "idle" })),
+        )
+        .await?;
+    assert_eq!(st_bell_idle, StatusCode::NO_CONTENT);
+    let (_, state_val2) = client.json_req(Method::GET, "/api/v1/state", None).await?;
+    let sess2 = state_val2
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(sess_id))
+        })
+        .ok_or("session missing in state2")?;
+    assert_eq!(
+        sess2.pointer("/agent/bell_action").and_then(|v| v.as_str()),
+        Some("idle")
+    );
+
+    let (st_bad_bell, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/settings"),
+            Some(json!({ "bell_action": "errored" })),
+        )
+        .await?;
+    assert_eq!(st_bad_bell, StatusCode::BAD_REQUEST);
     assert_eq!(
         sess.pointer("/notify_on/1").and_then(|v| v.as_str()),
         Some("working")

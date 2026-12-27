@@ -218,7 +218,7 @@ pub(crate) fn save_json_private<T: Serialize>(path: &Path, value: &T) -> io::Res
     );
     let tmp = path.with_file_name(tmp_name);
     #[cfg(unix)]
-    {
+    let write_res: io::Result<()> = {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = fs::OpenOptions::new()
@@ -226,14 +226,14 @@ pub(crate) fn save_json_private<T: Serialize>(path: &Path, value: &T) -> io::Res
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
-        f.write_all(&json)?;
-        f.sync_all()?;
-    }
+        f.write_all(&json).and_then(|()| f.sync_all())
+    };
     #[cfg(not(unix))]
-    {
-        fs::write(&tmp, &json)?;
+    let write_res: io::Result<()> = fs::write(&tmp, &json);
+    if let Err(err) = write_res.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
-    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -351,6 +351,8 @@ fn is_public_ip(ip: IpAddr) -> bool {
             let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
             let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
             let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0;
+            let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001;
+            let is_discard = seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0;
             let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
             !v6.is_loopback()
                 && !v6.is_unspecified()
@@ -359,6 +361,8 @@ fn is_public_ip(ip: IpAddr) -> bool {
                 && !is_link_local
                 && !is_site_local
                 && !is_nat64
+                && !is_nat64_local
+                && !is_discard
                 && !is_doc
         }
     }
@@ -814,6 +818,8 @@ mod tests {
             "https://[::ffff:127.0.0.1]/push",
             "https://[fd7a:115c:a1e0::1]/push",
             "https://[fe80::1]/push",
+            "https://[64:ff9b:1::1]/push",
+            "https://[100::1]/push",
             "https://fcm.googleapis.com:8443/push",
             "https://fcm.googleapis.com/push\r\nEvil: 1",
             "https://fcm.googleapis.com/push#frag",

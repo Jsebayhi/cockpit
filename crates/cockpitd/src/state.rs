@@ -113,8 +113,8 @@ pub struct AppState {
     pub archives: Arc<Mutex<crate::archive::ArchiveStore>>,
     /// Persisted VAPID keypair + Web Push subscriptions (`vapid.json`, `push_subscriptions.json`).
     pub push: Arc<Mutex<crate::push::PushStore>>,
-    /// Per-session single-flight locks serializing suspend/resume/archive transitions.
-    pub lifecycle_locks: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per-session single-flight locks serializing suspend/resume/archive/delete transitions.
+    pub lifecycle_locks: Mutex<HashMap<SessionId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// Per-(session, attention_state) cooldown timestamps preventing rapid repeat notifications.
     pub last_notified: Mutex<HashMap<(SessionId, AttentionState), std::time::Instant>>,
 }
@@ -180,12 +180,40 @@ impl AppState {
     #[must_use]
     pub fn session_lifecycle_lock(&self, id: SessionId) -> Arc<tokio::sync::Mutex<()>> {
         if let Ok(mut map) = self.lifecycle_locks.lock() {
-            return Arc::clone(
-                map.entry(id)
-                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-            );
+            if map.len() > 64 {
+                map.retain(|_, w| w.strong_count() > 0);
+            }
+            if let Some(existing) = map.get(&id).and_then(std::sync::Weak::upgrade) {
+                return existing;
+            }
+            let fresh = Arc::new(tokio::sync::Mutex::new(()));
+            map.insert(id, Arc::downgrade(&fresh));
+            return fresh;
         }
         Arc::new(tokio::sync::Mutex::new(()))
+    }
+
+    /// Removes ephemeral per-session entries across leases, restore warnings, cooldowns, and dead weak locks.
+    pub fn cleanup_ephemeral_session_maps(&self, ids: &[SessionId]) {
+        if ids.is_empty() {
+            return;
+        }
+        if let Ok(mut leases) = self.leases.lock() {
+            for sid in ids {
+                leases.remove(sid);
+            }
+        }
+        if let Ok(mut warnings) = self.restore_warnings.lock() {
+            for sid in ids {
+                warnings.remove(sid);
+            }
+        }
+        if let Ok(mut notified) = self.last_notified.lock() {
+            notified.retain(|(sid, _), _| !ids.contains(sid));
+        }
+        if let Ok(mut locks) = self.lifecycle_locks.lock() {
+            locks.retain(|sid, w| !ids.contains(sid) && w.strong_count() > 0);
+        }
     }
 
     /// Overrides the Whiteboard cache root (used by hermetic integration tests).
@@ -212,15 +240,33 @@ impl AppState {
         session_id: SessionId,
         attention: AttentionState,
     ) -> Result<Option<AttentionState>, StateMutateError<cockpit_core::DomainError>> {
+        self.update_session_attention_with_origin_async(session_id, attention, false)
+            .await
+    }
+
+    /// Updates `session_id`'s `AttentionState` with explicit bell-origin handling for `Idle` notifications.
+    pub async fn update_session_attention_with_origin_async(
+        &self,
+        session_id: SessionId,
+        attention: AttentionState,
+        from_bell: bool,
+    ) -> Result<Option<AttentionState>, StateMutateError<cockpit_core::DomainError>> {
         let state = Arc::clone(&self.state);
         let transition: Option<(WorkspaceId, String, AttentionState, bool)> =
             tokio::task::spawn_blocking(move || {
                 let mut guard = state.lock().map_err(|_| StateMutateError::LockPoisoned)?;
-                let Some((workspace_id, name, notify_on)) = guard
+                let Some((workspace_id, name, current_attention, notify_on)) = guard
                     .sessions()
                     .iter()
                     .find(|s| s.id == session_id)
-                    .map(|s| (s.workspace_id, s.name.clone(), s.notify_on.clone()))
+                    .map(|s| {
+                        (
+                            s.workspace_id,
+                            s.name.clone(),
+                            s.attention,
+                            s.notify_on.clone(),
+                        )
+                    })
                 else {
                     return Err(StateMutateError::Action(
                         cockpit_core::DomainError::SessionNotFound {
@@ -228,6 +274,11 @@ impl AppState {
                         },
                     ));
                 };
+                if from_bell && attention == AttentionState::Idle && current_attention == attention
+                {
+                    let should_notify = notify_on.contains(&AttentionState::Idle);
+                    return Ok(Some((workspace_id, name, current_attention, should_notify)));
+                }
                 Ok(guard
                     .set_session_attention(session_id, attention)
                     .map_err(StateMutateError::Action)?
@@ -237,7 +288,7 @@ impl AppState {
                                 notify_on.contains(&AttentionState::NeedsInput)
                             }
                             AttentionState::Idle => {
-                                previous == AttentionState::Working
+                                (previous == AttentionState::Working || from_bell)
                                     && notify_on.contains(&AttentionState::Idle)
                             }
                             AttentionState::Working => notify_on.contains(&AttentionState::Working),

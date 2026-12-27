@@ -120,6 +120,7 @@ import {
   dismissActiveRestoreWarning,
   fitAndResize,
   getActiveFileTerminalRef,
+  jumpTerminalToLive,
   killActiveSession,
   openRecoveryModal,
   openTerminalFileLink,
@@ -388,11 +389,7 @@ const CLICK_ACTIONS = {
   "dismiss-external-reload": () => dismissExternalReload(),
   "dismiss-restore-warning": () => dismissActiveRestoreWarning(),
   "fit-and-resize": () => fitAndResize(true),
-  "jump-terminal-to-live": () => {
-    if (store.term) store.term.scrollToBottom();
-    const btn = document.getElementById("btn-term-live");
-    if (btn) btn.style.display = "none";
-  },
+  "jump-terminal-to-live": () => jumpTerminalToLive(),
   "kill-active-session": () => killActiveSession(),
   "mob-sheet-browse-files": () => { closeMobileSheet(); setMobilePane("files"); },
   "mob-sheet-new-nav-ctx": () => { closeMobileSheet(); createNamedNavContext(); },
