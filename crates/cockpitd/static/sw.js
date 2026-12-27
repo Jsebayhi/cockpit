@@ -16,7 +16,7 @@ self.addEventListener("push", (event) => {
         data = { title: "Cockpit", body: event.data ? event.data.text() : "" };
       }
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const hasVisibleClient = clients.some((c) => c.visibilityState === "visible" && c.focused);
+      const hasVisibleClient = clients.some((c) => c.visibilityState === "visible");
       if (hasVisibleClient && data.session_id) {
         return;
       }

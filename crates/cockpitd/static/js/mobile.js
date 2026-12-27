@@ -5,7 +5,8 @@ import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
 import { focusTabInCurrentContext } from "./media-viewer.js";
-import { escapeHtml, openArchiveModal, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { openArchiveModal, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { DEFAULT_NOTIFY_ON, escapeHtml } from "./utils.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
 import { archiveSessionById, fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, resumeSuspendedSession, sessionAttentionBadgeHtml, setMobileDockExpanded, suspendSessionById, syncMobileKeyboardCursorOffset } from "./terminal.js";
@@ -278,15 +279,10 @@ export function openMobileSessionsSheet(tabOverride = null) {
             muteBtn.textContent = isArmed ? "🔔" : "🔕";
             muteBtn.title = isArmed ? "Mute alerts for this session" : "Unmute alerts for this session";
             muteBtn.onclick = async () => {
-              const nextNotify = isArmed ? [] : ["needs_input", "idle"];
+              const nextNotify = isArmed ? [] : [...DEFAULT_NOTIFY_ON];
               await api(`/api/v1/sessions/${s.id}/settings`, {
                 method: "PATCH",
-                body: JSON.stringify({
-                  supports_image_paste: Boolean(s.supports_image_paste),
-                  image_paste_mode: s.image_paste_mode || "auto",
-                  notify_on: nextNotify,
-                  ...(s.agent || {}),
-                }),
+                body: JSON.stringify({ notify_on: nextNotify }),
               });
               await refreshState();
               openMobileSessionsSheet("active");
@@ -421,12 +417,16 @@ export function openMobileSessionsSheet(tabOverride = null) {
         searchInput.style.cssText = "width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px;margin-bottom:8px";
         const resultsBox = document.createElement("div");
         resultsBox.style.cssText = "display:flex;flex-direction:column;gap:6px";
+        let mobArcSeq = 0;
+        let mobArcTimer = null;
         const loadMobArchives = async () => {
+          const seq = ++mobArcSeq;
           const q = searchInput.value.trim();
           const qs = new URLSearchParams({ limit: "40" });
           if (q) qs.set("q", q);
           try {
             const data = await api(`/api/v1/archives?${qs.toString()}`);
+            if (seq !== mobArcSeq) return;
             resultsBox.innerHTML = "";
             if (!data.archives || data.archives.length === 0) {
               resultsBox.innerHTML = '<div style="padding:14px 8px;color:var(--muted);font-size:13px;text-align:center">No archived sessions found.</div>';
@@ -465,7 +465,10 @@ export function openMobileSessionsSheet(tabOverride = null) {
             }
           } catch (_) {}
         };
-        searchInput.oninput = () => loadMobArchives();
+        searchInput.oninput = () => {
+          if (mobArcTimer) clearTimeout(mobArcTimer);
+          mobArcTimer = setTimeout(() => { mobArcTimer = null; loadMobArchives(); }, 150);
+        };
         body.appendChild(searchInput);
         body.appendChild(resultsBox);
         loadMobArchives();

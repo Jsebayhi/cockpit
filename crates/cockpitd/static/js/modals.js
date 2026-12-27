@@ -2,6 +2,8 @@ import { pluginLogsCache, store } from "./state.js";
 import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
+import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
+export { escapeHtml } from "./utils.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -11,7 +13,6 @@ export function folderBasename(rawPath) {
   return parts.length > 0 ? parts[parts.length - 1] : cleaned;
 }
 
-const DEFAULT_NOTIFY_ON = ["needs_input", "idle"];
 const NOTIFY_TRIGGER_DEFS = [
   { id: "needs_input", label: "Needs input" },
   { id: "idle", label: "Idle" },
@@ -95,22 +96,6 @@ export function readNotifyTriggerChips(containerId) {
   return selected;
 }
 
-function splitTokens(raw) {
-  return (raw || "").trim().split(/\s+/).filter(Boolean);
-}
-
-function joinTokens(arr) {
-  return (arr || []).join(" ");
-}
-
-function splitLines(raw) {
-  return (raw || "").split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
-}
-
-function joinLines(arr) {
-  return (arr || []).join("\n");
-}
-
 function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
   const a = agent || {};
   if (includeStartExtra) {
@@ -121,6 +106,9 @@ function writeAgentBehaviorFields(prefix, agent, includeStartExtra = true) {
   document.getElementById(`${prefix}-needs-input-cues`).value = joinLines(a.needs_input_title_cues);
   document.getElementById(`${prefix}-working-cues`).value = joinLines(a.working_title_cues);
   document.getElementById(`${prefix}-ready-cues`).value = joinLines(a.ready_title_cues);
+  document.getElementById(`${prefix}-detect-bell`).checked = a.detect_bell !== false;
+  document.getElementById(`${prefix}-detect-pane-activity`).checked = a.detect_pane_activity !== false;
+  document.getElementById(`${prefix}-detect-idle-silence`).checked = a.detect_idle_silence !== false;
 }
 
 function readAgentBehaviorFields(prefix, includeStartExtra = true) {
@@ -130,6 +118,9 @@ function readAgentBehaviorFields(prefix, includeStartExtra = true) {
     needs_input_title_cues: splitLines(document.getElementById(`${prefix}-needs-input-cues`).value),
     working_title_cues: splitLines(document.getElementById(`${prefix}-working-cues`).value),
     ready_title_cues: splitLines(document.getElementById(`${prefix}-ready-cues`).value),
+    detect_bell: document.getElementById(`${prefix}-detect-bell`).checked,
+    detect_pane_activity: document.getElementById(`${prefix}-detect-pane-activity`).checked,
+    detect_idle_silence: document.getElementById(`${prefix}-detect-idle-silence`).checked,
   };
   if (includeStartExtra) {
     out.start_extra_argv = splitTokens(document.getElementById(`${prefix}-start-extra`).value);
@@ -1085,9 +1076,21 @@ function matchesLocalTokens(fields, q) {
   return tokens.every((t) => hay.includes(t));
 }
 
+let archiveSearchSeq = 0;
+let archiveSearchTimer = null;
+
+export function scheduleArchiveSearch() {
+  if (archiveSearchTimer) clearTimeout(archiveSearchTimer);
+  archiveSearchTimer = setTimeout(() => {
+    archiveSearchTimer = null;
+    renderArchiveResults();
+  }, 150);
+}
+
 export async function renderArchiveResults() {
   const listEl = document.getElementById("archive-results");
   if (!listEl) return;
+  const seq = ++archiveSearchSeq;
   const q = document.getElementById("archive-search-input")?.value.trim() || "";
   const wsId = document.getElementById("archive-ws-filter")?.value || "";
   listEl.innerHTML = '<div style="padding:14px;color:var(--muted);font-size:12.5px">Loading…</div>';
@@ -1100,11 +1103,13 @@ export async function renderArchiveResults() {
     qs.set("limit", "50");
     try {
       const data = await api(`/api/v1/archives?${qs.toString()}`);
+      if (seq !== archiveSearchSeq) return;
       for (const item of data.archives || []) {
         rows.push({ kind: "archived", item });
       }
     } catch (_) {}
   }
+  if (seq !== archiveSearchSeq) return;
   if (archiveModalScope === "suspended" || archiveModalScope === "all") {
     for (const s of store.appState.suspended_sessions || []) {
       if (wsId && s.workspace_id !== wsId) continue;
@@ -1217,9 +1222,5 @@ export async function renderArchiveResults() {
     row.appendChild(acts);
     listEl.appendChild(row);
   }
-}
-
-export function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 

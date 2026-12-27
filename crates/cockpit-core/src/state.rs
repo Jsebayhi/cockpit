@@ -374,6 +374,12 @@ impl CockpitState {
                     .iter()
                     .filter(|s| s.session.navigation_context_id == id)
                     .count(),
+            )
+            .saturating_add(
+                self.recoverable_sessions
+                    .iter()
+                    .filter(|r| r.navigation_context_id == id)
+                    .count(),
             );
         if attached > 0 {
             return Err(DomainError::NavigationContextInUse {
@@ -717,7 +723,12 @@ impl CockpitState {
         if trimmed.is_empty() {
             return Err(DomainError::EmptySessionName);
         }
-        if self.sessions.iter().any(|s| s.id == session_id) {
+        if self.sessions.iter().any(|s| s.id == session_id)
+            || self
+                .suspended_sessions
+                .iter()
+                .any(|s| s.session.id == session_id)
+        {
             return Err(DomainError::DuplicateSessionId {
                 session: session_id,
             });
@@ -860,6 +871,9 @@ impl CockpitState {
         meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
         meta.agent.working_title_cues = settings.working_title_cues;
         meta.agent.ready_title_cues = settings.ready_title_cues;
+        meta.agent.detect_bell = settings.detect_bell;
+        meta.agent.detect_pane_activity = settings.detect_pane_activity;
+        meta.agent.detect_idle_silence = settings.detect_idle_silence;
         meta.notify_on = dedup_attention_states(settings.notify_on);
         Ok(())
     }
@@ -966,76 +980,81 @@ impl CockpitState {
             first.rsplit('/').next().unwrap_or(first).to_owned()
         }
 
-        let mut changed = false;
-        for prof in &mut self.profiles {
-            let bin = bin_name(&prof.command, &[]);
-            if prof.agent.is_empty() {
+        fn apply_legacy_migration(
+            command: &str,
+            argv: &[String],
+            agent: &mut crate::AgentBehavior,
+            supports_image_paste: &mut bool,
+            image_paste_mode: &mut crate::ImagePasteMode,
+        ) -> bool {
+            let bin = bin_name(command, argv);
+            let mut updated = false;
+            if agent.is_empty() {
                 if bin == "agy" {
-                    prof.agent = crate::AgentBehavior::agy();
-                    prof.supports_image_paste = true;
-                    prof.image_paste_mode = crate::ImagePasteMode::BracketedPath;
-                    changed = true;
+                    *agent = crate::AgentBehavior::agy();
+                    *supports_image_paste = true;
+                    *image_paste_mode = crate::ImagePasteMode::BracketedPath;
+                    updated = true;
                 } else if bin == "gemini" {
-                    prof.agent = crate::AgentBehavior::gemini();
-                    prof.supports_image_paste = true;
-                    prof.image_paste_mode = crate::ImagePasteMode::AtPath;
-                    changed = true;
+                    *agent = crate::AgentBehavior::gemini();
+                    *supports_image_paste = true;
+                    *image_paste_mode = crate::ImagePasteMode::AtPath;
+                    updated = true;
                 }
             }
-            if prof.supports_image_paste && prof.image_paste_mode == crate::ImagePasteMode::Auto {
-                prof.image_paste_mode = if bin == "gemini" {
+            if *supports_image_paste && *image_paste_mode == crate::ImagePasteMode::Auto {
+                *image_paste_mode = if bin == "gemini" {
                     crate::ImagePasteMode::AtPath
                 } else {
                     crate::ImagePasteMode::BracketedPath
                 };
+                updated = true;
+            }
+            updated
+        }
+
+        let mut changed = false;
+        for prof in &mut self.profiles {
+            if apply_legacy_migration(
+                &prof.command,
+                &[],
+                &mut prof.agent,
+                &mut prof.supports_image_paste,
+                &mut prof.image_paste_mode,
+            ) {
                 changed = true;
             }
         }
         for sess in &mut self.sessions {
-            let bin = bin_name(&sess.command, &sess.argv);
-            if sess.agent.is_empty() {
-                if bin == "agy" {
-                    sess.agent = crate::AgentBehavior::agy();
-                    sess.supports_image_paste = true;
-                    sess.image_paste_mode = crate::ImagePasteMode::BracketedPath;
-                    changed = true;
-                } else if bin == "gemini" {
-                    sess.agent = crate::AgentBehavior::gemini();
-                    sess.supports_image_paste = true;
-                    sess.image_paste_mode = crate::ImagePasteMode::AtPath;
-                    changed = true;
-                }
-            }
-            if sess.supports_image_paste && sess.image_paste_mode == crate::ImagePasteMode::Auto {
-                sess.image_paste_mode = if bin == "gemini" {
-                    crate::ImagePasteMode::AtPath
-                } else {
-                    crate::ImagePasteMode::BracketedPath
-                };
+            if apply_legacy_migration(
+                &sess.command,
+                &sess.argv,
+                &mut sess.agent,
+                &mut sess.supports_image_paste,
+                &mut sess.image_paste_mode,
+            ) {
                 changed = true;
             }
         }
         for rec in &mut self.recoverable_sessions {
-            let bin = bin_name(&rec.command, &rec.argv);
-            if rec.agent.is_empty() {
-                if bin == "agy" {
-                    rec.agent = crate::AgentBehavior::agy();
-                    rec.supports_image_paste = true;
-                    rec.image_paste_mode = crate::ImagePasteMode::BracketedPath;
-                    changed = true;
-                } else if bin == "gemini" {
-                    rec.agent = crate::AgentBehavior::gemini();
-                    rec.supports_image_paste = true;
-                    rec.image_paste_mode = crate::ImagePasteMode::AtPath;
-                    changed = true;
-                }
+            if apply_legacy_migration(
+                &rec.command,
+                &rec.argv,
+                &mut rec.agent,
+                &mut rec.supports_image_paste,
+                &mut rec.image_paste_mode,
+            ) {
+                changed = true;
             }
-            if rec.supports_image_paste && rec.image_paste_mode == crate::ImagePasteMode::Auto {
-                rec.image_paste_mode = if bin == "gemini" {
-                    crate::ImagePasteMode::AtPath
-                } else {
-                    crate::ImagePasteMode::BracketedPath
-                };
+        }
+        for susp in &mut self.suspended_sessions {
+            if apply_legacy_migration(
+                &susp.session.command,
+                &susp.session.argv,
+                &mut susp.session.agent,
+                &mut susp.session.supports_image_paste,
+                &mut susp.session.image_paste_mode,
+            ) {
                 changed = true;
             }
         }

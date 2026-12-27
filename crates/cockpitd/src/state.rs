@@ -113,6 +113,10 @@ pub struct AppState {
     pub archives: Arc<Mutex<crate::archive::ArchiveStore>>,
     /// Persisted VAPID keypair + Web Push subscriptions (`vapid.json`, `push_subscriptions.json`).
     pub push: Arc<Mutex<crate::push::PushStore>>,
+    /// Per-session single-flight locks serializing suspend/resume/archive transitions.
+    pub lifecycle_locks: Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per-(session, attention_state) cooldown timestamps preventing rapid repeat notifications.
+    pub last_notified: Mutex<HashMap<(SessionId, AttentionState), std::time::Instant>>,
 }
 
 fn read_idle_threshold_secs() -> u64 {
@@ -167,7 +171,21 @@ impl AppState {
             whiteboard_lock: Mutex::new(()),
             archives,
             push,
+            lifecycle_locks: Mutex::new(HashMap::new()),
+            last_notified: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Returns a per-session async mutex serializing concurrent lifecycle transitions.
+    #[must_use]
+    pub fn session_lifecycle_lock(&self, id: SessionId) -> Arc<tokio::sync::Mutex<()>> {
+        if let Ok(mut map) = self.lifecycle_locks.lock() {
+            return Arc::clone(
+                map.entry(id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            );
+        }
+        Arc::new(tokio::sync::Mutex::new(()))
     }
 
     /// Overrides the Whiteboard cache root (used by hermetic integration tests).
@@ -231,7 +249,21 @@ impl AppState {
             .await
             .map_err(|_| StateMutateError::LockPoisoned)??;
 
-        if let Some((workspace_id, name, previous, should_notify)) = transition {
+        if let Some((workspace_id, name, previous, mut should_notify)) = transition {
+            if should_notify {
+                const NOTIFICATION_COOLDOWN: std::time::Duration =
+                    std::time::Duration::from_secs(30);
+                if let Ok(mut map) = self.last_notified.lock() {
+                    let now = std::time::Instant::now();
+                    if map.get(&(session_id, attention)).is_some_and(|prev_at| {
+                        now.saturating_duration_since(*prev_at) < NOTIFICATION_COOLDOWN
+                    }) {
+                        should_notify = false;
+                    } else {
+                        map.insert((session_id, attention), now);
+                    }
+                }
+            }
             let payload = serde_json::json!({
                 "type": "session_attention",
                 "session_id": session_id,

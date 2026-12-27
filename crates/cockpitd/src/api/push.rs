@@ -34,13 +34,17 @@ pub async fn subscribe_push(
     State(app): State<Arc<AppState>>,
     Json(sub): Json<PushSubscription>,
 ) -> Result<StatusCode, ApiError> {
-    let mut guard = app
-        .push
-        .lock()
-        .map_err(|_| ApiError::internal("push lock poisoned"))?;
-    guard
-        .subscribe(sub)
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let push = Arc::clone(&app.push);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = push
+            .lock()
+            .map_err(|_| ApiError::internal("push lock poisoned"))?;
+        guard
+            .subscribe(sub)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+    })
+    .await
+    .map_err(|_| ApiError::internal("push task failed"))??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -53,11 +57,16 @@ pub async fn unsubscribe_push(
     State(app): State<Arc<AppState>>,
     Json(req): Json<UnsubscribePushRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let mut guard = app
-        .push
-        .lock()
-        .map_err(|_| ApiError::internal("push lock poisoned"))?;
-    let _ = guard.unsubscribe(&req.endpoint);
+    let push = Arc::clone(&app.push);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = push
+            .lock()
+            .map_err(|_| ApiError::internal("push lock poisoned"))?;
+        let _ = guard.unsubscribe(&req.endpoint);
+        Ok::<_, ApiError>(())
+    })
+    .await
+    .map_err(|_| ApiError::internal("push task failed"))??;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -20,6 +20,7 @@ pub struct TrackedSession {
     pub last_window_activity: Option<u64>,
     pub last_pane_hash: Option<[u8; 32]>,
     pub pane_changed: bool,
+    pub pending_pane_change_at: Option<u64>,
     pub seen_working: bool,
     pub cue_active: bool,
 }
@@ -70,12 +71,14 @@ pub fn classify_attention(
 ) -> Option<AttentionState> {
     let title = info.pane_title.as_deref().unwrap_or("");
     let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
-    let cue_now = info.window_bell_flag
-        || (!plain_shell && crate::adapters::matches_needs_input_title(title, behavior));
+    let bell_now = behavior.detect_bell && info.window_bell_flag;
+    let cue_now =
+        bell_now || (!plain_shell && crate::adapters::matches_needs_input_title(title, behavior));
 
     if cue_now {
         entry.seen_working = false;
         entry.pane_changed = false;
+        entry.pending_pane_change_at = None;
         if let Some(act) = info.session_activity {
             entry.last_activity = Some(act);
             entry.last_session_activity = Some(act);
@@ -89,14 +92,55 @@ pub fn classify_attention(
     entry.cue_active = false;
 
     let working_by_title = !plain_shell && crate::adapters::matches_working_title(title, behavior);
-    if working_by_title || entry.pane_changed {
+    let ready_by_title = !plain_shell && crate::adapters::matches_ready_title(title, behavior);
+    if working_by_title {
         entry.pane_changed = false;
+        entry.pending_pane_change_at = None;
         entry.last_activity = Some(now_secs);
         if let Some(act) = info.session_activity {
             entry.last_session_activity = Some(act);
         }
         entry.seen_working = true;
         return (current_attention != AttentionState::Working).then_some(AttentionState::Working);
+    }
+    if ready_by_title {
+        entry.pane_changed = false;
+        entry.pending_pane_change_at = None;
+        if let Some(act) = info.session_activity {
+            entry.last_session_activity = Some(act);
+        }
+        if entry.seen_working || current_attention == AttentionState::Working {
+            entry.seen_working = false;
+            return Some(AttentionState::Idle);
+        }
+        return None;
+    }
+    if entry.pane_changed {
+        entry.pane_changed = false;
+        if behavior.detect_pane_activity {
+            if current_attention == AttentionState::Working || entry.seen_working {
+                entry.pending_pane_change_at = None;
+                entry.last_activity = Some(now_secs);
+                if let Some(act) = info.session_activity {
+                    entry.last_session_activity = Some(act);
+                }
+                return None;
+            }
+            if entry
+                .pending_pane_change_at
+                .is_some_and(|t| now_secs.saturating_sub(t) <= 6)
+            {
+                entry.pending_pane_change_at = None;
+                entry.last_activity = Some(now_secs);
+                if let Some(act) = info.session_activity {
+                    entry.last_session_activity = Some(act);
+                }
+                entry.seen_working = true;
+                return Some(AttentionState::Working);
+            }
+            entry.pending_pane_change_at = Some(now_secs);
+            return None;
+        }
     }
 
     if let Some(act) = info.session_activity {
@@ -113,10 +157,12 @@ pub fn classify_attention(
                 return None;
             }
             Some(prev) if act != prev => {
+                entry.pending_pane_change_at = None;
                 entry.last_session_activity = Some(act);
                 entry.last_activity = Some(act);
                 entry.seen_working = true;
-                return Some(AttentionState::Working);
+                return (current_attention != AttentionState::Working)
+                    .then_some(AttentionState::Working);
             }
             Some(_) => {}
         }
@@ -124,11 +170,11 @@ pub fn classify_attention(
 
     let is_working = entry.seen_working || current_attention == AttentionState::Working;
     if is_working {
-        let ready_by_title = !plain_shell && crate::adapters::matches_ready_title(title, behavior);
-        let ready_by_silence = entry
-            .last_activity
-            .is_some_and(|act| now_secs.saturating_sub(act) >= idle_threshold_secs);
-        if ready_by_title || ready_by_silence {
+        let ready_by_silence = behavior.detect_idle_silence
+            && entry
+                .last_activity
+                .is_some_and(|act| now_secs.saturating_sub(act) >= idle_threshold_secs);
+        if ready_by_silence {
             entry.seen_working = false;
             return Some(AttentionState::Idle);
         }
@@ -217,6 +263,9 @@ pub async fn poll_sessions_once(
                 warnings.remove(sid);
             }
         }
+        if let Ok(mut notified) = app.last_notified.lock() {
+            notified.retain(|(sid, _), _| !dead_ids.contains(sid));
+        }
     }
 
     let mut tracking_updates: Vec<(SessionId, Option<String>, Option<String>)> = Vec::new();
@@ -230,9 +279,11 @@ pub async fn poll_sessions_once(
         let title = info.pane_title.as_deref().unwrap_or("");
         let plain_shell = is_plain_shell(info.pane_current_command.as_deref());
         let skip_pane_probe = plain_shell
+            || !behavior.detect_pane_activity
             || info.window_bell_flag
             || crate::adapters::matches_needs_input_title(title, behavior)
-            || crate::adapters::matches_working_title(title, behavior);
+            || crate::adapters::matches_working_title(title, behavior)
+            || crate::adapters::matches_ready_title(title, behavior);
         if !skip_pane_probe
             && info.window_activity.is_some()
             && info.window_activity != entry.last_window_activity
@@ -580,20 +631,129 @@ mod tests {
             session_activity: Some(100),
             ..LiveSessionInfo::default()
         };
-        // Pane output changed -> promote back to Working even though session_activity is old.
+        // First pane change from Idle is debounced (prevents single TUI redraws from oscillating).
         let empty = cockpit_core::AgentBehavior::default();
         assert_eq!(
             classify_attention(&info, &mut entry, AttentionState::Idle, 500, 30, &empty),
+            None
+        );
+        // Second confirming pane change within 6s promotes back to Working even though session_activity is old.
+        entry.pane_changed = true;
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 502, 30, &empty),
             Some(AttentionState::Working)
         );
-        // Still working until 30s after the last pane change (now=500 -> 530).
+        // Still working until 30s after the last pane change (now=502 -> 532).
         assert_eq!(
             classify_attention(&info, &mut entry, AttentionState::Working, 520, 30, &empty),
             None
         );
         assert_eq!(
-            classify_attention(&info, &mut entry, AttentionState::Working, 530, 30, &empty),
+            classify_attention(&info, &mut entry, AttentionState::Working, 532, 30, &empty),
             Some(AttentionState::Idle)
+        );
+    }
+
+    #[test]
+    fn ready_title_prevents_redraw_oscillation_spam() {
+        let gemini = cockpit_core::AgentBehavior::gemini();
+        let mut entry = TrackedSession::default();
+        let mut info = LiveSessionInfo {
+            tmux_name: "cockpit-gem".to_owned(),
+            pane_current_command: Some("node".to_owned()),
+            pane_title: Some("◇  Ready (c4-brain)".to_owned()),
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        // Even if pane_changed or session_activity advances while title says Ready, Idle stays None.
+        entry.pane_changed = true;
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 100, 30, &gemini),
+            None
+        );
+        info.session_activity = Some(105);
+        entry.pane_changed = true;
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 105, 30, &gemini),
+            None
+        );
+    }
+
+    #[test]
+    fn single_pane_redraw_while_idle_is_debounced_until_second_tick() {
+        let empty = cockpit_core::AgentBehavior::default();
+        let mut entry = TrackedSession {
+            last_session_activity: Some(100),
+            pane_changed: true,
+            ..TrackedSession::default()
+        };
+        let info = LiveSessionInfo {
+            tmux_name: "cockpit-agy".to_owned(),
+            pane_current_command: Some("agy".to_owned()),
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        // First redraw at t=200 -> recorded as pending, stays Idle.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 200, 30, &empty),
+            None
+        );
+        // Second redraw >6s later (t=210) -> treated as another isolated redraw, stays Idle.
+        entry.pane_changed = true;
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 210, 30, &empty),
+            None
+        );
+        // Confirming redraw within 6s (t=212) -> promotes to Working.
+        entry.pane_changed = true;
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 212, 30, &empty),
+            Some(AttentionState::Working)
+        );
+    }
+
+    #[test]
+    fn per_session_trigger_flags_disable_bell_pane_activity_and_idle_silence() {
+        let disabled = cockpit_core::AgentBehavior {
+            detect_bell: false,
+            detect_pane_activity: false,
+            detect_idle_silence: false,
+            ..cockpit_core::AgentBehavior::default()
+        };
+        let mut entry = TrackedSession {
+            last_session_activity: Some(100),
+            last_activity: Some(100),
+            pane_changed: true,
+            ..TrackedSession::default()
+        };
+        let mut info = LiveSessionInfo {
+            tmux_name: "cockpit-custom".to_owned(),
+            pane_current_command: Some("node".to_owned()),
+            window_bell_flag: true,
+            session_activity: Some(100),
+            ..LiveSessionInfo::default()
+        };
+        // Bell disabled -> no NeedsInput; pane_activity disabled -> no Working.
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 100, 10, &disabled),
+            None
+        );
+        assert_eq!(
+            classify_attention(&info, &mut entry, AttentionState::Idle, 102, 10, &disabled),
+            None
+        );
+        // Idle silence disabled -> Working never falls back to Idle by timer alone.
+        info.window_bell_flag = false;
+        assert_eq!(
+            classify_attention(
+                &info,
+                &mut entry,
+                AttentionState::Working,
+                500,
+                10,
+                &disabled
+            ),
+            None
         );
     }
 }

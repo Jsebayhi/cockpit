@@ -26,7 +26,7 @@ pub enum ImagePasteMode {
 }
 
 /// Per-profile / per-session declarative agent lifecycle & notification behavior.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentBehavior {
     #[serde(default)]
     pub start_extra_argv: Vec<String>,
@@ -40,6 +40,28 @@ pub struct AgentBehavior {
     pub working_title_cues: Vec<String>,
     #[serde(default)]
     pub ready_title_cues: Vec<String>,
+    #[serde(default = "default_true")]
+    pub detect_bell: bool,
+    #[serde(default = "default_true")]
+    pub detect_pane_activity: bool,
+    #[serde(default = "default_true")]
+    pub detect_idle_silence: bool,
+}
+
+impl Default for AgentBehavior {
+    fn default() -> Self {
+        Self {
+            start_extra_argv: Vec::new(),
+            resume_argv: Vec::new(),
+            detect_fd_globs: Vec::new(),
+            needs_input_title_cues: Vec::new(),
+            working_title_cues: Vec::new(),
+            ready_title_cues: Vec::new(),
+            detect_bell: true,
+            detect_pane_activity: true,
+            detect_idle_silence: true,
+        }
+    }
 }
 
 impl AgentBehavior {
@@ -51,6 +73,9 @@ impl AgentBehavior {
             && self.needs_input_title_cues.is_empty()
             && self.working_title_cues.is_empty()
             && self.ready_title_cues.is_empty()
+            && self.detect_bell
+            && self.detect_pane_activity
+            && self.detect_idle_silence
     }
 
     #[must_use]
@@ -69,6 +94,9 @@ impl AgentBehavior {
             needs_input_title_cues: vec!["⚑".to_owned(), "needs you".to_owned()],
             working_title_cues: Vec::new(),
             ready_title_cues: Vec::new(),
+            detect_bell: true,
+            detect_pane_activity: true,
+            detect_idle_silence: true,
         }
     }
 
@@ -90,6 +118,9 @@ impl AgentBehavior {
             needs_input_title_cues: vec!["Action Required".to_owned(), "✋".to_owned()],
             working_title_cues: vec!["✦".to_owned(), "Working".to_owned()],
             ready_title_cues: vec!["◇".to_owned(), "Ready (".to_owned()],
+            detect_bell: true,
+            detect_pane_activity: false,
+            detect_idle_silence: true,
         }
     }
 }
@@ -136,11 +167,14 @@ pub struct SessionRuntimeSettings {
     pub needs_input_title_cues: Vec<String>,
     pub working_title_cues: Vec<String>,
     pub ready_title_cues: Vec<String>,
+    pub detect_bell: bool,
+    pub detect_pane_activity: bool,
+    pub detect_idle_silence: bool,
     pub notify_on: Vec<AttentionState>,
 }
 
 /// Head-Chef supervision state for an Execution Session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttentionState {
     Working,
@@ -206,7 +240,7 @@ pub struct RecoverableSession {
     pub working_dir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
-    #[serde(default)]
+    #[serde(default, alias = "agent_session_id")]
     pub resume_id: Option<String>,
     #[serde(default = "default_notify_on")]
     pub notify_on: Vec<AttentionState>,

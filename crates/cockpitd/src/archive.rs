@@ -2,9 +2,12 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cockpit_core::{ArchivedSession, SessionId, WorkspaceId};
+
+const MAX_ARCHIVES: usize = 500;
 
 /// Persisted archive repository stored separately from `state.json`.
 #[derive(Debug)]
@@ -14,19 +17,25 @@ pub struct ArchiveStore {
 }
 
 impl ArchiveStore {
-    /// Loads `archives.json` from `path` (or initializes an empty store if missing/corrupt).
+    /// Loads `archives.json` from `path` (backing up corrupt files rather than silently wiping).
     #[must_use]
     pub fn load(path: PathBuf) -> Self {
-        let entries = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<ArchivedSession>>(&raw).ok())
-            .unwrap_or_default();
+        let entries = match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<Vec<ArchivedSession>>(&raw) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    tracing::error!(path = %path.display(), error = %err, "corrupt archives.json; backing up");
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let backup = path.with_extension(format!("json.corrupt.{ts}"));
+                    let _ = fs::rename(&path, backup);
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
         Self { path, entries }
-    }
-
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     #[must_use]
@@ -34,22 +43,35 @@ impl ArchiveStore {
         self.entries.len()
     }
 
-    /// Inserts or replaces an archived session (ordered newest-first) and persists atomically.
-    pub fn add(&mut self, entry: ArchivedSession) -> io::Result<()> {
-        self.entries.retain(|e| e.session.id != entry.session.id);
-        self.entries.insert(0, entry);
-        self.entries
-            .sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
-        self.save()
+    #[must_use]
+    pub fn get(&self, id: SessionId) -> Option<&ArchivedSession> {
+        self.entries.iter().find(|e| e.session.id == id)
     }
 
-    /// Removes an archived session by ID and persists atomically if found.
+    /// Inserts or replaces an archived session (ordered newest-first, capped at `MAX_ARCHIVES`)
+    /// and persists atomically before committing in-memory state.
+    pub fn add(&mut self, entry: ArchivedSession) -> io::Result<()> {
+        let mut staged = self.entries.clone();
+        staged.retain(|e| e.session.id != entry.session.id);
+        staged.insert(0, entry);
+        staged.sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
+        if staged.len() > MAX_ARCHIVES {
+            staged.truncate(MAX_ARCHIVES);
+        }
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(())
+    }
+
+    /// Removes an archived session by ID and persists atomically before committing in-memory state.
     pub fn remove(&mut self, id: SessionId) -> io::Result<Option<ArchivedSession>> {
         let Some(pos) = self.entries.iter().position(|e| e.session.id == id) else {
             return Ok(None);
         };
-        let removed = self.entries.remove(pos);
-        self.save()?;
+        let mut staged = self.entries.clone();
+        let removed = staged.remove(pos);
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
         Ok(Some(removed))
     }
 
@@ -84,34 +106,6 @@ impl ArchiveStore {
             .cloned()
             .collect();
         (page, total)
-    }
-
-    fn save(&self) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_vec_pretty(&self.entries)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let tmp = self.path.with_extension("json.tmp");
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(&tmp, &json)?;
-        }
-        fs::rename(&tmp, &self.path)?;
-        Ok(())
     }
 }
 
@@ -190,6 +184,7 @@ mod tests {
         store.add(a1)?;
         store.add(a2)?;
         assert_eq!(store.count(), 2);
+        assert!(store.get(a2_id).is_some());
 
         let reloaded = ArchiveStore::load(path);
         assert_eq!(reloaded.count(), 2);

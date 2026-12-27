@@ -3,8 +3,8 @@
 use std::fs;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
@@ -20,10 +20,17 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio_rustls::TlsConnector;
+use uuid::Uuid;
 
 const MAX_SUBSCRIPTIONS: usize = 20;
+const MAX_PLAINTEXT_BYTES: usize = 4079;
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONCURRENT_PUSHES: usize = 4;
+
+static PUSH_TLS_CONNECTOR: OnceLock<Result<TlsConnector, String>> = OnceLock::new();
+static PUSH_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushKeys {
@@ -72,10 +79,7 @@ impl PushStore {
         .map(|kp| B64_URL.encode(kp.public_key().as_ref()))
         .unwrap_or_default();
 
-        let subscriptions = fs::read_to_string(&subs_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<PushSubscription>>(&raw).ok())
-            .unwrap_or_default();
+        let subscriptions = load_json_or_backup(&subs_path);
 
         Self {
             subs_path,
@@ -97,20 +101,24 @@ impl PushStore {
 
     pub fn subscribe(&mut self, sub: PushSubscription) -> Result<(), String> {
         validate_subscription(&sub)?;
-        self.subscriptions.retain(|s| s.endpoint != sub.endpoint);
-        self.subscriptions.insert(0, sub);
-        if self.subscriptions.len() > MAX_SUBSCRIPTIONS {
-            self.subscriptions.truncate(MAX_SUBSCRIPTIONS);
+        let mut staged = self.subscriptions.clone();
+        staged.retain(|s| s.endpoint != sub.endpoint);
+        staged.insert(0, sub);
+        if staged.len() > MAX_SUBSCRIPTIONS {
+            staged.truncate(MAX_SUBSCRIPTIONS);
         }
-        save_json_private(&self.subs_path, &self.subscriptions)
-            .map_err(|e| format!("failed to persist push subscriptions: {e}"))
+        save_json_private(&self.subs_path, &staged)
+            .map_err(|e| format!("failed to persist push subscriptions: {e}"))?;
+        self.subscriptions = staged;
+        Ok(())
     }
 
     pub fn unsubscribe(&mut self, endpoint: &str) -> bool {
-        let before = self.subscriptions.len();
-        self.subscriptions.retain(|s| s.endpoint != endpoint);
-        if self.subscriptions.len() != before {
-            let _ = save_json_private(&self.subs_path, &self.subscriptions);
+        let mut staged = self.subscriptions.clone();
+        let before = staged.len();
+        staged.retain(|s| s.endpoint != endpoint);
+        if staged.len() != before && save_json_private(&self.subs_path, &staged).is_ok() {
+            self.subscriptions = staged;
             return true;
         }
         false
@@ -124,29 +132,61 @@ impl PushStore {
         if gone.is_empty() {
             return 0;
         }
-        let before = self.subscriptions.len();
-        self.subscriptions.retain(|s| !gone.contains(&s.endpoint));
-        let pruned = before.saturating_sub(self.subscriptions.len());
-        if pruned > 0 {
-            let _ = save_json_private(&self.subs_path, &self.subscriptions);
+        let mut staged = self.subscriptions.clone();
+        let before = staged.len();
+        staged.retain(|s| !gone.contains(&s.endpoint));
+        let pruned = before.saturating_sub(staged.len());
+        if pruned > 0 && save_json_private(&self.subs_path, &staged).is_ok() {
+            self.subscriptions = staged;
+            return pruned;
         }
-        pruned
+        0
     }
 }
 
-fn load_or_generate_vapid(path: &PathBuf) -> Vec<u8> {
+fn backup_corrupt_file(path: &Path) {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = path.with_extension(format!("json.corrupt.{ts}"));
+    let _ = fs::rename(path, &backup);
+}
+
+fn load_json_or_backup<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return T::default();
+    };
+    match serde_json::from_str::<T>(&raw) {
+        Ok(val) => val,
+        Err(err) => {
+            tracing::error!(path = %path.display(), error = %err, "corrupt JSON store; backing up");
+            backup_corrupt_file(path);
+            T::default()
+        }
+    }
+}
+
+fn load_or_generate_vapid(path: &Path) -> Vec<u8> {
     if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(stored) = serde_json::from_str::<StoredVapid>(&raw) {
-            if let Ok(bytes) = B64_URL.decode(stored.pkcs8_b64.as_bytes()) {
-                if EcdsaKeyPair::from_pkcs8(
-                    &ECDSA_P256_SHA256_FIXED_SIGNING,
-                    &bytes,
-                    &SystemRandom::new(),
-                )
-                .is_ok()
-                {
-                    return bytes;
+        match serde_json::from_str::<StoredVapid>(&raw) {
+            Ok(stored) => {
+                if let Ok(bytes) = B64_URL.decode(stored.pkcs8_b64.as_bytes()) {
+                    if EcdsaKeyPair::from_pkcs8(
+                        &ECDSA_P256_SHA256_FIXED_SIGNING,
+                        &bytes,
+                        &SystemRandom::new(),
+                    )
+                    .is_ok()
+                    {
+                        return bytes;
+                    }
                 }
+                tracing::error!(path = %path.display(), "invalid VAPID key bytes; backing up");
+                backup_corrupt_file(path);
+            }
+            Err(err) => {
+                tracing::error!(path = %path.display(), error = %err, "corrupt VAPID JSON; backing up");
+                backup_corrupt_file(path);
             }
         }
     }
@@ -165,21 +205,25 @@ fn load_or_generate_vapid(path: &PathBuf) -> Vec<u8> {
     bytes
 }
 
-fn save_json_private<T: Serialize>(path: &PathBuf, value: &T) -> io::Result<()> {
+pub(crate) fn save_json_private<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let tmp = path.with_extension("json.tmp");
+    let tmp_name = format!(
+        "{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("store"),
+        Uuid::new_v4()
+    );
+    let tmp = path.with_file_name(tmp_name);
     #[cfg(unix)]
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(&json)?;
@@ -201,27 +245,56 @@ struct ParsedEndpoint {
     path_and_query: String,
 }
 
+fn has_unsafe_url_chars(s: &str) -> bool {
+    s.bytes()
+        .any(|b| b <= 0x1f || b == 0x7f || b.is_ascii_whitespace() || b == b'#')
+}
+
 fn parse_https_endpoint(endpoint: &str) -> Result<ParsedEndpoint, String> {
     let trimmed = endpoint.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || has_unsafe_url_chars(trimmed) {
+        return Err("push endpoint contains invalid characters or length".to_owned());
+    }
     let rest = trimmed
         .strip_prefix("https://")
         .ok_or_else(|| "push endpoint must use https://".to_owned())?;
-    let (authority, path_part) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
+    let split_idx = rest.find(['/', '?']);
+    let (authority, path_and_query) = match split_idx {
+        Some(idx) => {
+            let tail = &rest[idx..];
+            if tail.starts_with('?') {
+                (&rest[..idx], format!("/{tail}"))
+            } else {
+                (&rest[..idx], tail.to_owned())
+            }
+        }
+        None => (rest, "/".to_owned()),
     };
     if authority.is_empty() || authority.contains('@') {
         return Err("invalid push endpoint authority".to_owned());
     }
-    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
-        if let Ok(port_num) = p.parse::<u16>() {
-            (h.to_owned(), port_num)
-        } else {
+    let (host, port) = if authority.starts_with('[') {
+        if let Some((h, p)) = authority.rsplit_once("]:") {
+            let port_num = p
+                .parse::<u16>()
+                .map_err(|_| "invalid push endpoint port".to_owned())?;
+            (format!("{h}]"), port_num)
+        } else if authority.ends_with(']') {
             (authority.to_owned(), 443)
+        } else {
+            return Err("invalid IPv6 push endpoint host".to_owned());
         }
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port_num = p
+            .parse::<u16>()
+            .map_err(|_| "invalid push endpoint port".to_owned())?;
+        (h.to_owned(), port_num)
     } else {
         (authority.to_owned(), 443)
     };
+    if port != 443 {
+        return Err("push endpoint must use port 443".to_owned());
+    }
     let clean_host = host.trim_start_matches('[').trim_end_matches(']');
     if clean_host.is_empty() || clean_host.eq_ignore_ascii_case("localhost") {
         return Err("invalid push endpoint host".to_owned());
@@ -231,30 +304,63 @@ fn parse_https_endpoint(endpoint: &str) -> Result<ParsedEndpoint, String> {
             return Err("push endpoint must not target private or loopback IPs".to_owned());
         }
     }
-    let scheme_host_port = if port == 443 {
-        format!("https://{host}")
-    } else {
-        format!("https://{host}:{port}")
-    };
+    if !path_and_query.starts_with('/') {
+        return Err("invalid push endpoint path".to_owned());
+    }
     Ok(ParsedEndpoint {
-        scheme_host_port,
+        scheme_host_port: format!("https://{host}"),
         host: clean_host.to_owned(),
         port,
-        path_and_query: path_part.to_owned(),
+        path_and_query,
     })
 }
 
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+            let is_zero = o[0] == 0;
+            let is_ietf_proto = o[0] == 192 && o[1] == 0 && o[2] == 0;
+            let is_test_net_1 = o[0] == 192 && o[1] == 0 && o[2] == 2;
+            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            let is_test_net_2 = o[0] == 198 && o[1] == 51 && o[2] == 100;
+            let is_test_net_3 = o[0] == 203 && o[1] == 0 && o[2] == 113;
+            let is_reserved = o[0] >= 240;
             !v4.is_loopback()
                 && !v4.is_private()
                 && !v4.is_link_local()
                 && !v4.is_unspecified()
                 && !v4.is_multicast()
                 && !v4.is_broadcast()
+                && !is_cgnat
+                && !is_zero
+                && !is_ietf_proto
+                && !is_test_net_1
+                && !is_benchmark
+                && !is_test_net_2
+                && !is_test_net_3
+                && !is_reserved
         }
-        IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified() && !v6.is_multicast(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            let is_ula = (seg[0] & 0xfe00) == 0xfc00;
+            let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+            let is_site_local = (seg[0] & 0xffc0) == 0xfec0;
+            let is_nat64 = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0;
+            let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && !is_ula
+                && !is_link_local
+                && !is_site_local
+                && !is_nat64
+                && !is_doc
+        }
     }
 }
 
@@ -263,8 +369,8 @@ pub fn validate_subscription(sub: &PushSubscription) -> Result<(), String> {
     let p256 = B64_URL
         .decode(sub.keys.p256dh.trim().as_bytes())
         .map_err(|_| "invalid base64url p256dh key".to_owned())?;
-    if p256.len() != 65 {
-        return Err("p256dh key must be 65 bytes".to_owned());
+    if p256.len() != 65 || p256.first() != Some(&0x04) {
+        return Err("p256dh key must be a 65-byte uncompressed P-256 point".to_owned());
     }
     let auth = B64_URL
         .decode(sub.keys.auth.trim().as_bytes())
@@ -307,8 +413,11 @@ pub fn encrypt_aes128gcm(
     auth_16: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, String> {
-    if ua_public_65.len() != 65 || auth_16.len() != 16 {
+    if ua_public_65.len() != 65 || ua_public_65.first() != Some(&0x04) || auth_16.len() != 16 {
         return Err("invalid subscription key lengths".to_owned());
+    }
+    if plaintext.len() > MAX_PLAINTEXT_BYTES {
+        return Err("push payload exceeds RFC 8188 single-record limit".to_owned());
     }
     let rng = SystemRandom::new();
     let mut salt = [0_u8; 16];
@@ -413,6 +522,24 @@ fn load_system_roots() -> Result<RootCertStore, String> {
     Err("no system root certificates found".to_owned())
 }
 
+fn cached_tls_connector() -> Result<&'static TlsConnector, String> {
+    let res = PUSH_TLS_CONNECTOR.get_or_init(|| {
+        let roots = load_system_roots()?;
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cfg_builder = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "tls version config failed".to_owned())?;
+        let tls_cfg = Arc::new(
+            cfg_builder
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        Ok(TlsConnector::from(tls_cfg))
+    });
+    res.as_ref().map_err(Clone::clone)
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct PushDispatchSummary {
     pub sent: usize,
@@ -437,64 +564,76 @@ async fn send_single_push(
     let body = encrypt_aes128gcm(&ua_pub, &auth, payload_bytes)?;
     let auth_header = build_vapid_auth_header(pkcs8, &parsed.scheme_host_port, now_secs)?;
 
-    let addrs: Vec<SocketAddr> = tokio::time::timeout(
-        PUSH_TIMEOUT,
-        tokio::net::lookup_host((parsed.host.as_str(), parsed.port)),
-    )
-    .await
-    .map_err(|_| "dns lookup timeout".to_owned())?
-    .map_err(|e| format!("dns lookup failed: {e}"))?
-    .collect();
-    let target_addr = addrs
-        .into_iter()
-        .find(|a| is_public_ip(a.ip()))
-        .ok_or_else(|| "endpoint resolved to non-public or empty IP".to_owned())?;
+    let io_fut = async {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((parsed.host.as_str(), parsed.port))
+            .await
+            .map_err(|e| format!("dns lookup failed: {e}"))?
+            .collect();
+        if addrs.is_empty() || !addrs.iter().all(|a| is_public_ip(a.ip())) {
+            return Err("endpoint resolved to non-public or empty IP".to_owned());
+        }
+        let target_addr = addrs
+            .into_iter()
+            .next()
+            .ok_or_else(|| "empty resolved addresses".to_owned())?;
 
-    let tcp = tokio::time::timeout(PUSH_TIMEOUT, TcpStream::connect(target_addr))
-        .await
-        .map_err(|_| "tcp connect timeout".to_owned())?
-        .map_err(|e| format!("tcp connect failed: {e}"))?;
+        let tcp = TcpStream::connect(target_addr)
+            .await
+            .map_err(|e| format!("tcp connect failed: {e}"))?;
 
-    let server_name = ServerName::try_from(parsed.host.clone())
-        .map_err(|_| "invalid TLS server name".to_owned())?;
-    let mut tls = tokio::time::timeout(PUSH_TIMEOUT, connector.connect(server_name, tcp))
-        .await
-        .map_err(|_| "tls handshake timeout".to_owned())?
-        .map_err(|e| format!("tls handshake failed: {e}"))?;
+        let server_name = ServerName::try_from(parsed.host.clone())
+            .map_err(|_| "invalid TLS server name".to_owned())?;
+        let mut tls = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| format!("tls handshake failed: {e}"))?;
 
-    let host_hdr = if parsed.port == 443 {
-        parsed.host.clone()
-    } else {
-        format!("{}:{}", parsed.host, parsed.port)
+        let req_head = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nTTL: 86400\r\nUrgency: high\r\nContent-Encoding: aes128gcm\r\nContent-Type: application/octet-stream\r\nAuthorization: {auth_header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            parsed.path_and_query,
+            parsed.host,
+            body.len()
+        );
+
+        tls.write_all(req_head.as_bytes())
+            .await
+            .map_err(|e| format!("push write failed: {e}"))?;
+        tls.write_all(&body)
+            .await
+            .map_err(|e| format!("push body write failed: {e}"))?;
+        tls.flush()
+            .await
+            .map_err(|e| format!("push flush failed: {e}"))?;
+
+        let mut resp_buf = [0_u8; 512];
+        let mut total = 0_usize;
+        while total < resp_buf.len() {
+            let chunk = resp_buf.get_mut(total..).unwrap_or(&mut []);
+            let n = tls
+                .read(chunk)
+                .await
+                .map_err(|e| format!("push read failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n);
+            if resp_buf.get(..total).is_some_and(|b| b.contains(&b'\n')) {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(resp_buf.get(..total).unwrap_or(&[])).into_owned();
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(502);
+        Ok((status, head))
     };
-    let req_head = format!(
-        "POST {} HTTP/1.1\r\nHost: {host_hdr}\r\nTTL: 86400\r\nUrgency: high\r\nContent-Encoding: aes128gcm\r\nContent-Type: application/octet-stream\r\nAuthorization: {auth_header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        parsed.path_and_query,
-        body.len()
-    );
 
-    tokio::time::timeout(PUSH_TIMEOUT, async {
-        tls.write_all(req_head.as_bytes()).await?;
-        tls.write_all(&body).await?;
-        tls.flush().await
-    })
-    .await
-    .map_err(|_| "push write timeout".to_owned())?
-    .map_err(|e| format!("push write failed: {e}"))?;
-
-    let mut resp_buf = [0_u8; 512];
-    let n = tokio::time::timeout(PUSH_TIMEOUT, tls.read(&mut resp_buf))
+    tokio::time::timeout(PUSH_TIMEOUT, io_fut)
         .await
-        .map_err(|_| "push read timeout".to_owned())?
-        .map_err(|e| format!("push read failed: {e}"))?;
-    let head = String::from_utf8_lossy(resp_buf.get(..n).unwrap_or(&[])).into_owned();
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .unwrap_or(502);
-    Ok((status, head))
+        .map_err(|_| "push request timeout".to_owned())?
 }
 
 /// Sends a JSON push notification payload to all registered subscriptions and prunes 404/410s.
@@ -509,47 +648,57 @@ pub async fn send_json_to_all(
     if subs.is_empty() || pkcs8.is_empty() {
         return PushDispatchSummary::default();
     }
-    let Ok(roots) = load_system_roots() else {
+    let Ok(connector) = cached_tls_connector() else {
         return PushDispatchSummary {
             sent: 0,
             failed: subs.len(),
             pruned: 0,
         };
     };
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let Ok(cfg_builder) =
-        rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()
-    else {
-        return PushDispatchSummary {
-            sent: 0,
-            failed: subs.len(),
-            pruned: 0,
-        };
-    };
-    let tls_cfg = Arc::new(
-        cfg_builder
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    );
-    let connector = TlsConnector::from(tls_cfg);
+    let log_tag = payload
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let log_title = payload
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
     let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let sem = PUSH_SEMAPHORE.get_or_init(|| Semaphore::new(MAX_CONCURRENT_PUSHES));
+
+    let futs = subs.iter().map(|sub| {
+        let pkcs8_ref = &pkcs8;
+        let payload_ref = &payload_bytes;
+        async move {
+            let _permit = sem.acquire().await.ok();
+            let res = send_single_push(connector, pkcs8_ref, sub, payload_ref, now_secs).await;
+            (sub.endpoint.clone(), res)
+        }
+    });
+    let results = futures_util::future::join_all(futs).await;
 
     let mut sent = 0_usize;
     let mut failed = 0_usize;
     let mut gone = Vec::new();
-    for sub in &subs {
-        match send_single_push(&connector, &pkcs8, sub, &payload_bytes, now_secs).await {
+    for (endpoint, res) in results {
+        match res {
             Ok((code, _)) if (200..300).contains(&code) => {
-                tracing::info!(status = code, "web push delivered");
+                tracing::info!(
+                    status = code,
+                    tag = %log_tag,
+                    title = %log_title,
+                    "web push delivered"
+                );
                 sent = sent.saturating_add(1);
             }
             Ok((code @ (404 | 410), body)) => {
                 tracing::warn!(status = code, body = %body, "web push subscription expired; pruning");
-                gone.push(sub.endpoint.clone());
+                gone.push(endpoint);
             }
             Ok((code, body)) => {
                 tracing::warn!(status = code, body = %body, "web push endpoint rejected request");
@@ -561,10 +710,17 @@ pub async fn send_json_to_all(
             }
         }
     }
-    let pruned = if let Ok(mut g) = store.lock() {
-        g.prune_endpoints(&gone)
-    } else {
+    let pruned = if gone.is_empty() {
         0
+    } else {
+        let store_clone = Arc::clone(store);
+        tokio::task::spawn_blocking(move || {
+            store_clone
+                .lock()
+                .map_or(0, |mut g| g.prune_endpoints(&gone))
+        })
+        .await
+        .unwrap_or(0)
     };
     PushDispatchSummary {
         sent,
@@ -600,8 +756,6 @@ pub async fn dispatch_attention_push(
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
-
     use super::*;
 
     #[test]
@@ -625,7 +779,8 @@ mod tests {
     }
 
     #[test]
-    fn aes128gcm_encrypts_with_expected_header() -> Result<(), Box<dyn std::error::Error>> {
+    fn aes128gcm_encrypts_with_expected_header_and_rejects_oversize(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let rng = SystemRandom::new();
         let ua_priv = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
             .map_err(|_| "keygen")?;
@@ -635,15 +790,19 @@ mod tests {
         assert!(encrypted.len() > 86);
         assert_eq!(encrypted.get(16..20), Some(&4096_u32.to_be_bytes()[..]));
         assert_eq!(encrypted.get(20), Some(&65_u8));
+
+        let too_big = vec![b'a'; MAX_PLAINTEXT_BYTES + 1];
+        assert!(encrypt_aes128gcm(ua_pub.as_ref(), &auth, &too_big).is_err());
         Ok(())
     }
 
     #[test]
-    fn subscription_validation_rejects_ssrf_and_bad_keys() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn subscription_validation_rejects_ssrf_crlf_ports_and_bad_keys(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("cockpit-sub-{}", Uuid::new_v4()));
         let mut store = PushStore::load(dir.clone());
         let good_pub = B64_URL.encode([4_u8; 65]);
+        let bad_prefix_pub = B64_URL.encode([2_u8; 65]);
         let good_auth = B64_URL.encode([9_u8; 16]);
 
         for bad_ep in [
@@ -651,6 +810,13 @@ mod tests {
             "https://localhost/push",
             "https://127.0.0.1/push",
             "https://192.168.1.10/push",
+            "https://100.64.0.1/push",
+            "https://[::ffff:127.0.0.1]/push",
+            "https://[fd7a:115c:a1e0::1]/push",
+            "https://[fe80::1]/push",
+            "https://fcm.googleapis.com:8443/push",
+            "https://fcm.googleapis.com/push\r\nEvil: 1",
+            "https://fcm.googleapis.com/push#frag",
         ] {
             let sub = PushSubscription {
                 endpoint: bad_ep.to_owned(),
@@ -661,6 +827,16 @@ mod tests {
             };
             assert!(store.subscribe(sub).is_err(), "expected {bad_ep} to fail");
         }
+
+        assert!(store
+            .subscribe(PushSubscription {
+                endpoint: "https://fcm.googleapis.com/fcm/send/bad-key".to_owned(),
+                keys: PushKeys {
+                    p256dh: bad_prefix_pub,
+                    auth: good_auth.clone(),
+                },
+            })
+            .is_err());
 
         let valid = PushSubscription {
             endpoint: "https://fcm.googleapis.com/fcm/send/test-token".to_owned(),

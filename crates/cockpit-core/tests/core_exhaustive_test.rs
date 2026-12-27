@@ -359,6 +359,9 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
             needs_input_title_cues: vec!["ASK".to_owned()],
             working_title_cues: vec!["RUN".to_owned()],
             ready_title_cues: vec!["DONE".to_owned()],
+            detect_bell: false,
+            detect_pane_activity: false,
+            detect_idle_silence: false,
             notify_on: vec![
                 cockpit_core::AttentionState::NeedsInput,
                 cockpit_core::AttentionState::Working,
@@ -422,6 +425,10 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     mig_state.register_session(s_b, ws_m, "b", "bash")?;
     let susp_b = mig_state.suspend_session(s_b, 999)?;
     assert_eq!(mig_state.registry().active_session(), Some(s_a));
+    assert!(matches!(
+        mig_state.register_session(s_b, ws_m, "dup-susp", "bash"),
+        Err(DomainError::DuplicateSessionId { .. })
+    ));
     assert!(!mig_state.gc_empty_context_if_unused(susp_b.session.navigation_context_id));
     let susp_json = serde_json::to_string(&mig_state)?;
     let _parsed_susp: CockpitState = serde_json::from_str(&susp_json)?;

@@ -21,6 +21,46 @@ use uuid::Uuid;
 use super::ApiError;
 use crate::state::AppState;
 
+fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiError> {
+    if agent.detect_fd_globs.len() > 16 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "detect_fd_globs exceeds maximum of 16 entries",
+        ));
+    }
+    for (label, list) in [
+        ("start_extra_argv", &agent.start_extra_argv),
+        ("resume_argv", &agent.resume_argv),
+        ("needs_input_title_cues", &agent.needs_input_title_cues),
+        ("working_title_cues", &agent.working_title_cues),
+        ("ready_title_cues", &agent.ready_title_cues),
+    ] {
+        if list.len() > 32 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                format!("{label} exceeds maximum of 32 entries"),
+            ));
+        }
+    }
+    for item in agent
+        .detect_fd_globs
+        .iter()
+        .chain(agent.start_extra_argv.iter())
+        .chain(agent.resume_argv.iter())
+        .chain(agent.needs_input_title_cues.iter())
+        .chain(agent.working_title_cues.iter())
+        .chain(agent.ready_title_cues.iter())
+    {
+        if item.len() > 256 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "agent behavior entry exceeds 256 bytes",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct CreateSessionRequest {
     pub workspace_id: Uuid,
@@ -59,6 +99,7 @@ pub async fn create_session(
             "session name must not be empty",
         ));
     }
+    validate_agent_behavior(&req.agent)?;
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
@@ -88,7 +129,12 @@ pub async fn create_session(
 
     let workspace_dir = match req.working_dir.as_deref().map(str::trim) {
         Some(custom) if !custom.is_empty() => {
-            let p = std::path::PathBuf::from(custom);
+            let raw_path = std::path::PathBuf::from(custom);
+            let p = if raw_path.is_absolute() {
+                raw_path
+            } else {
+                workspace_root.join(raw_path)
+            };
             if !p.is_dir() {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
@@ -267,18 +313,16 @@ pub async fn rename_session(
 
 #[derive(Deserialize)]
 pub struct SessionRuntimeSettingsRequest {
-    pub supports_image_paste: bool,
-    pub image_paste_mode: ImagePasteMode,
-    #[serde(default)]
-    pub resume_argv: Vec<String>,
-    #[serde(default)]
-    pub detect_fd_globs: Vec<String>,
-    #[serde(default)]
-    pub needs_input_title_cues: Vec<String>,
-    #[serde(default)]
-    pub working_title_cues: Vec<String>,
-    #[serde(default)]
-    pub ready_title_cues: Vec<String>,
+    pub supports_image_paste: Option<bool>,
+    pub image_paste_mode: Option<ImagePasteMode>,
+    pub resume_argv: Option<Vec<String>>,
+    pub detect_fd_globs: Option<Vec<String>>,
+    pub needs_input_title_cues: Option<Vec<String>>,
+    pub working_title_cues: Option<Vec<String>>,
+    pub ready_title_cues: Option<Vec<String>>,
+    pub detect_bell: Option<bool>,
+    pub detect_pane_activity: Option<bool>,
+    pub detect_idle_silence: Option<bool>,
     pub notify_on: Option<Vec<AttentionState>>,
 }
 
@@ -288,18 +332,66 @@ pub async fn update_session_settings(
     Json(req): Json<SessionRuntimeSettingsRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
-    app.mutate_and_save_async(move |guard| {
+    if let Some(ref globs) = req.detect_fd_globs {
+        if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid detect_fd_globs bounds",
+            ));
+        }
+    }
+    for list in [
+        &req.resume_argv,
+        &req.needs_input_title_cues,
+        &req.working_title_cues,
+        &req.ready_title_cues,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if list.len() > 32 || list.iter().any(|s| s.len() > 256) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "agent behavior list exceeds bounds",
+            ));
+        }
+    }
+
+    app.mutate_and_save_async(move |guard| -> Result<(), DomainError> {
+        let current = guard
+            .sessions()
+            .iter()
+            .find(|s| s.id == session_id)
+            .cloned()
+            .ok_or(DomainError::SessionNotFound {
+                session: session_id,
+            })?;
         guard.update_session_runtime_settings(
             session_id,
             cockpit_core::SessionRuntimeSettings {
-                supports_image_paste: req.supports_image_paste,
-                image_paste_mode: req.image_paste_mode,
-                resume_argv: req.resume_argv,
-                detect_fd_globs: req.detect_fd_globs,
-                needs_input_title_cues: req.needs_input_title_cues,
-                working_title_cues: req.working_title_cues,
-                ready_title_cues: req.ready_title_cues,
-                notify_on: req.notify_on.unwrap_or_else(default_notify_on),
+                supports_image_paste: req
+                    .supports_image_paste
+                    .unwrap_or(current.supports_image_paste),
+                image_paste_mode: req.image_paste_mode.unwrap_or(current.image_paste_mode),
+                resume_argv: req.resume_argv.unwrap_or(current.agent.resume_argv),
+                detect_fd_globs: req.detect_fd_globs.unwrap_or(current.agent.detect_fd_globs),
+                needs_input_title_cues: req
+                    .needs_input_title_cues
+                    .unwrap_or(current.agent.needs_input_title_cues),
+                working_title_cues: req
+                    .working_title_cues
+                    .unwrap_or(current.agent.working_title_cues),
+                ready_title_cues: req
+                    .ready_title_cues
+                    .unwrap_or(current.agent.ready_title_cues),
+                detect_bell: req.detect_bell.unwrap_or(current.agent.detect_bell),
+                detect_pane_activity: req
+                    .detect_pane_activity
+                    .unwrap_or(current.agent.detect_pane_activity),
+                detect_idle_silence: req
+                    .detect_idle_silence
+                    .unwrap_or(current.agent.detect_idle_silence),
+                notify_on: req.notify_on.unwrap_or(current.notify_on),
             },
         )
     })
@@ -348,6 +440,9 @@ pub async fn delete_session(
     }
     if let Ok(mut warnings) = app.restore_warnings.lock() {
         warnings.remove(&session_id);
+    }
+    if let Ok(mut notified) = app.last_notified.lock() {
+        notified.retain(|(sid, _), _| *sid != session_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -427,7 +522,7 @@ pub async fn restore_recoverable_sessions(
             &app,
             rec,
             &ws_root,
-            target_nav_id,
+            RestoreNavTarget::Existing(target_nav_id),
             req.command_overrides.get(&raw_id).map(String::as_str),
             false,
         )
@@ -459,11 +554,19 @@ pub(crate) struct RestoreOutcome {
     pub warning: Option<String>,
 }
 
+pub(crate) enum RestoreNavTarget {
+    Existing(NavigationContextId),
+    ResolveOrCreate {
+        preferred_nav_id: NavigationContextId,
+        fallback_name: String,
+    },
+}
+
 pub(crate) async fn launch_and_register_recoverable(
     app: &Arc<AppState>,
     rec: RecoverableSession,
     ws_root: &str,
-    target_nav_id: NavigationContextId,
+    nav_target: RestoreNavTarget,
     command_override: Option<&str>,
     set_active: bool,
 ) -> Result<RestoreOutcome, ApiError> {
@@ -537,12 +640,28 @@ pub(crate) async fn launch_and_register_recoverable(
     let final_resume_id = new_resume_id.or_else(|| rec.resume_id.clone());
     let save_res = app
         .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
+            let resolved_nav_id = match nav_target {
+                RestoreNavTarget::Existing(id) => id,
+                RestoreNavTarget::ResolveOrCreate {
+                    preferred_nav_id,
+                    fallback_name,
+                } => {
+                    if staged
+                        .navigation_context(preferred_nav_id)
+                        .is_some_and(|c| c.workspace_id() == rec.workspace_id)
+                    {
+                        preferred_nav_id
+                    } else {
+                        staged.create_navigation_context(fallback_name, rec.workspace_id)?
+                    }
+                }
+            };
             let _ = staged.take_recoverable_session(sid);
             let _ = staged.take_suspended_session(sid);
             staged.register_session_in_context(
                 sid,
                 rec.workspace_id,
-                target_nav_id,
+                resolved_nav_id,
                 rec.name,
                 saved_command,
             )?;
@@ -629,9 +748,16 @@ async fn sync_probe_live_session(app: &Arc<AppState>, session_id: SessionId) {
         .pane_current_path
         .filter(|p| p != cur_dir.as_deref().unwrap_or(""));
     let probed_id = if !fd_globs.is_empty() {
-        info.pane_pid
-            .and_then(|pid| crate::adapters::detect_fd_globs(pid, &fd_globs))
-            .filter(|id| Some(id.as_str()) != cur_resume_id.as_deref())
+        if let Some(pid) = info.pane_pid {
+            let globs_owned = fd_globs.clone();
+            tokio::task::spawn_blocking(move || crate::adapters::detect_fd_globs(pid, &globs_owned))
+                .await
+                .ok()
+                .flatten()
+                .filter(|id| Some(id.as_str()) != cur_resume_id.as_deref())
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -651,6 +777,8 @@ pub async fn suspend_session(
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
     sync_probe_live_session(&app, session_id).await;
 
     let readiness = app
@@ -696,6 +824,9 @@ pub async fn suspend_session(
     if let Ok(mut warnings) = app.restore_warnings.lock() {
         warnings.remove(&session_id);
     }
+    if let Ok(mut notified) = app.last_notified.lock() {
+        notified.retain(|(sid, _), _| *sid != session_id);
+    }
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(StatusCode::NO_CONTENT)
 }
@@ -705,6 +836,8 @@ pub async fn resume_session(
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<Json<super::archives::ResumeSessionResponse>, ApiError> {
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
     let (susp, ws_root, target_nav_id) = app
         .read_state_async(move |guard| -> Result<_, ApiError> {
             let susp = guard
@@ -735,9 +868,15 @@ pub async fn resume_session(
         })
         .await??;
 
-    let outcome =
-        launch_and_register_recoverable(&app, susp.session, &ws_root, target_nav_id, None, true)
-            .await?;
+    let outcome = launch_and_register_recoverable(
+        &app,
+        susp.session,
+        &ws_root,
+        RestoreNavTarget::Existing(target_nav_id),
+        None,
+        true,
+    )
+    .await?;
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(Json(super::archives::ResumeSessionResponse {
         session_id: outcome.session_id,
@@ -750,6 +889,8 @@ pub async fn archive_session(
     AxumPath(raw_id): AxumPath<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
     let is_live = app
         .read_state_async(move |guard| guard.sessions().iter().any(|s| s.id == session_id))
         .await?;
@@ -806,26 +947,39 @@ pub async fn archive_session(
 
     let ws_id = archived.session.workspace_id;
     let nav_id = archived.session.navigation_context_id;
-    {
-        let mut guard = app
-            .archives
+    let archives_add = Arc::clone(&app.archives);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = archives_add
             .lock()
             .map_err(|_| ApiError::internal("archive lock poisoned"))?;
         guard
             .add(archived)
-            .map_err(|e| ApiError::internal(format!("failed to persist archive: {e}")))?;
-    }
-
-    app.mutate_and_save_async(move |guard| -> Result<(), DomainError> {
-        if was_live {
-            guard.remove_session(session_id)?;
-        } else {
-            let _ = guard.remove_suspended_session(session_id);
-        }
-        guard.gc_empty_context_if_unused(nav_id);
-        Ok(())
+            .map_err(|e| ApiError::internal(format!("failed to persist archive: {e}")))
     })
-    .await?;
+    .await
+    .map_err(|_| ApiError::internal("archive persist task failed"))??;
+
+    let state_res = app
+        .mutate_and_save_async(move |guard| -> Result<(), DomainError> {
+            if was_live {
+                guard.remove_session(session_id)?;
+            } else {
+                let _ = guard.remove_suspended_session(session_id);
+            }
+            guard.gc_empty_context_if_unused(nav_id);
+            Ok(())
+        })
+        .await;
+    if let Err(err) = state_res {
+        let archives_rb = Arc::clone(&app.archives);
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut guard) = archives_rb.lock() {
+                let _ = guard.remove(session_id);
+            }
+        })
+        .await;
+        return Err(err.into());
+    }
 
     if was_live {
         let _ = app
@@ -839,6 +993,9 @@ pub async fn archive_session(
         }
         if let Ok(mut warnings) = app.restore_warnings.lock() {
             warnings.remove(&session_id);
+        }
+        if let Ok(mut notified) = app.last_notified.lock() {
+            notified.retain(|(sid, _), _| *sid != session_id);
         }
     }
 
@@ -932,6 +1089,9 @@ pub async fn dismiss_session_warning(
     let session_id = SessionId(raw_id);
     if let Ok(mut warnings) = app.restore_warnings.lock() {
         warnings.remove(&session_id);
+    }
+    if let Ok(mut notified) = app.last_notified.lock() {
+        notified.retain(|(sid, _), _| *sid != session_id);
     }
     Ok(StatusCode::NO_CONTENT)
 }

@@ -969,6 +969,9 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
                 "needs_input_title_cues": ["INPUT"],
                 "working_title_cues": ["WORK"],
                 "ready_title_cues": ["DONE"],
+                "detect_bell": false,
+                "detect_pane_activity": false,
+                "detect_idle_silence": false,
                 "notify_on": ["needs_input", "working"]
             })),
         )
@@ -1004,8 +1007,58 @@ async fn patch_session_settings_updates_runtime_behavior_and_rejects_unknown(
         Some("DONE")
     );
     assert_eq!(
+        sess.pointer("/agent/detect_bell").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(
+        sess.pointer("/agent/detect_pane_activity")
+            .and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(
+        sess.pointer("/agent/detect_idle_silence")
+            .and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(
         sess.pointer("/notify_on/1").and_then(|v| v.as_str()),
         Some("working")
+    );
+
+    // Partial PATCH with only notify_on preserves resume_argv and image_paste_mode
+    let (st_partial, _) = client
+        .json_req(
+            Method::PATCH,
+            &format!("/api/v1/sessions/{sess_id}/settings"),
+            Some(json!({ "notify_on": [] })),
+        )
+        .await?;
+    assert_eq!(st_partial, StatusCode::NO_CONTENT);
+    let (_, st_after_partial) = client.json_req(Method::GET, "/api/v1/state", None).await?;
+    let sess_after = st_after_partial
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(sess_id))
+        })
+        .ok_or("session missing after partial patch")?;
+    assert_eq!(
+        sess_after.get("image_paste_mode").and_then(|v| v.as_str()),
+        Some("at_path")
+    );
+    assert_eq!(
+        sess_after
+            .pointer("/agent/resume_argv/0")
+            .and_then(|v| v.as_str()),
+        Some("my-agent")
+    );
+    assert_eq!(
+        sess_after
+            .get("notify_on")
+            .and_then(|v| v.as_array())
+            .map(Vec::len),
+        Some(0)
     );
 
     let missing_id = uuid::Uuid::new_v4();
@@ -1098,6 +1151,7 @@ async fn suspend_resume_and_archive_search_lifecycle_enforces_invariants(
                 "workspace_id": ws_id,
                 "name": "resumable-task",
                 "command": "bash",
+                "env": { "SECRET_API_KEY": "super-secret" },
                 "agent": { "resume_argv": ["bash"] },
                 "notify_on": ["needs_input"]
             })),
@@ -1149,6 +1203,13 @@ async fn suspend_resume_and_archive_search_lifecycle_enforces_invariants(
         .await?;
     assert_eq!(st_search, StatusCode::OK);
     assert_eq!(search_val.get("total").and_then(|v| v.as_u64()), Some(1));
+    assert!(search_val.pointer("/archives/0/env").is_none());
+    assert_eq!(
+        search_val
+            .pointer("/archives/0/env_count")
+            .and_then(|v| v.as_u64()),
+        Some(1)
+    );
 
     let (st_arc_res, _) = client
         .json_req(
@@ -1200,22 +1261,30 @@ async fn web_push_vapid_subscribe_and_ssrf_guards_work() -> Result<(), Box<dyn s
         .ok_or("missing public_key")?;
     assert!(!pub_key.is_empty());
 
-    // Valid 65-byte p256dh + 16-byte auth in base64url (no padding)
+    // Valid 65-byte uncompressed P-256 point (starts with 0x04 -> 'B' in base64url) + 16-byte auth
     let p256dh =
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let auth = "AAAAAAAAAAAAAAAAAAAAAA";
 
-    let (st_bad, _) = client
-        .json_req(
-            Method::POST,
-            "/api/v1/push/subscribe",
-            Some(json!({
-                "endpoint": "https://127.0.0.1/push",
-                "keys": { "p256dh": p256dh, "auth": auth }
-            })),
-        )
-        .await?;
-    assert_eq!(st_bad, StatusCode::BAD_REQUEST);
+    for bad_ep in [
+        "https://127.0.0.1/push",
+        "https://100.64.0.1/push",
+        "https://[::ffff:127.0.0.1]/push",
+        "https://fcm.googleapis.com:8443/push",
+        "https://fcm.googleapis.com/push\r\nEvil: 1",
+    ] {
+        let (st_bad, _) = client
+            .json_req(
+                Method::POST,
+                "/api/v1/push/subscribe",
+                Some(json!({
+                    "endpoint": bad_ep,
+                    "keys": { "p256dh": p256dh, "auth": auth }
+                })),
+            )
+            .await?;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected {bad_ep} to fail");
+    }
 
     let (st_sub, _) = client
         .json_req(

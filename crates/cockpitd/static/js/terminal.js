@@ -3,7 +3,7 @@ import { api, getActiveSession, getActiveWorkspace, reconnectEventStream, refres
 import { setMobilePane } from "./app.js";
 import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
-import { escapeHtml } from "./modals.js";
+import { escapeHtml } from "./utils.js";
 import { flushUnsavedEditorChanges } from "./split-markdown.js";
 
 // --- xterm.js Initialization ---
@@ -553,40 +553,62 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
+function uint8ArraysEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export async function syncWebPushSubscription(enabled) {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
   if (typeof Notification === "undefined") return;
   if (enabled && Notification.permission !== "granted") return;
-  if (lastSyncedPushState === enabled) return;
-  lastSyncedPushState = enabled;
   try {
     const reg = await navigator.serviceWorker.ready;
-    const existing = await reg.pushManager.getSubscription();
+    let existing = await reg.pushManager.getSubscription();
     if (!enabled) {
+      if (lastSyncedPushState === "disabled" && !existing) return;
       if (existing) {
         const endpoint = existing.endpoint;
         await existing.unsubscribe().catch(() => {});
         await api("/api/v1/push/unsubscribe", { method: "POST", body: JSON.stringify({ endpoint }) }).catch(() => {});
       }
+      lastSyncedPushState = "disabled";
       return;
     }
-    let sub = existing;
-    if (!sub) {
-      const { public_key: publicKey } = await api("/api/v1/push/vapid-key");
-      if (!publicKey) return;
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
-      });
+    const { public_key: publicKey } = await api("/api/v1/push/vapid-key");
+    if (!publicKey) return;
+    const syncKey = `enabled:${Notification.permission}:${publicKey}`;
+    const expectedKeyBytes = urlBase64ToUint8Array(publicKey);
+    const existingKeyBytes = existing && existing.options && existing.options.applicationServerKey
+      ? new Uint8Array(existing.options.applicationServerKey)
+      : null;
+    if (lastSyncedPushState === syncKey && existing && uint8ArraysEqual(existingKeyBytes, expectedKeyBytes)) {
+      return;
     }
+    if (existing && existingKeyBytes && !uint8ArraysEqual(existingKeyBytes, expectedKeyBytes)) {
+      const oldEndpoint = existing.endpoint;
+      await existing.unsubscribe().catch(() => {});
+      await api("/api/v1/push/unsubscribe", { method: "POST", body: JSON.stringify({ endpoint: oldEndpoint }) }).catch(() => {});
+      existing = null;
+    }
+    const sub = existing || await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: expectedKeyBytes,
+    });
     const json = sub.toJSON();
     if (json && json.endpoint && json.keys && json.keys.p256dh && json.keys.auth) {
       await api("/api/v1/push/subscribe", {
         method: "POST",
         body: JSON.stringify({ endpoint: json.endpoint, keys: json.keys }),
       });
+      lastSyncedPushState = syncKey;
     }
-  } catch (_) {}
+  } catch (_) {
+    lastSyncedPushState = null;
+  }
 }
 
 export async function toggleIdleNotifications() {

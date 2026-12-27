@@ -37,6 +37,7 @@ import {
   renderArchiveResults,
   saveProfileForm,
   saveSessionSettings,
+  scheduleArchiveSearch,
   setArchiveScope,
   submitSession,
   submitWorkspace,
@@ -524,7 +525,7 @@ document.addEventListener("input", (ev) => {
   if (!el) return;
   switch (el.dataset.inputAction) {
     case "archive-search":
-      renderArchiveResults();
+      scheduleArchiveSearch();
       break;
     case "file-filter":
       onFileFilterInput();

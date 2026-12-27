@@ -682,6 +682,9 @@
           <div class="field"><label>Start Extra Args (space-separated)</label><input id="sess-agent-start-extra" placeholder="e.g. --continue" /></div>
           <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="sess-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
           <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="sess-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="sess-agent-detect-bell" checked /> Trigger Needs Input on terminal bell (BEL)</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="sess-agent-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="sess-agent-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
           <div class="field"><label>Needs Input Title Cues</label><textarea id="sess-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
           <div class="field"><label>Working Title Cues</label><textarea id="sess-agent-working-cues" rows="2" placeholder="Working"></textarea></div>
           <div class="field"><label>Ready Title Cues</label><textarea id="sess-agent-ready-cues" rows="2" placeholder="Ready"></textarea></div>
@@ -757,6 +760,9 @@
             <div class="field"><label>Start Extra Args (space-separated)</label><input id="prof-agent-start-extra" placeholder="e.g. --continue" /></div>
             <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="prof-agent-resume" placeholder="e.g. agy --resume {session_id}" /></div>
             <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="prof-agent-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="prof-agent-detect-bell" checked /> Trigger Needs Input on terminal bell (BEL)</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="prof-agent-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="prof-agent-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
             <div class="field"><label>Needs Input Title Cues</label><textarea id="prof-agent-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
             <div class="field"><label>Working Title Cues</label><textarea id="prof-agent-working-cues" rows="2" placeholder="Working"></textarea></div>
             <div class="field"><label>Ready Title Cues</label><textarea id="prof-agent-ready-cues" rows="2" placeholder="Ready"></textarea></div>
@@ -835,6 +841,9 @@
         <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced Agent Detection (FD &amp; Cues)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
           <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-bell" checked /> Trigger Needs Input on terminal bell (BEL)</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
           <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
           <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
           <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
