@@ -483,7 +483,7 @@ impl CockpitState {
                     default_dir: None,
                     env: HashMap::from([(
                         "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
-                        "5%".to_owned(),
+                        "80k".to_owned(),
                     )]),
                     mouse_mode: true,
                     supports_image_paste: true,

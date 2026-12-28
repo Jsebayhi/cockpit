@@ -1721,7 +1721,7 @@ mod tests {
     #[test]
     fn validate_env_enforces_bounds_and_key_rules() {
         let mut valid = HashMap::new();
-        valid.insert("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(), "5%".to_owned());
+        valid.insert("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(), "80k".to_owned());
         assert!(validate_env(&valid).is_ok());
 
         let mut too_many = HashMap::new();
