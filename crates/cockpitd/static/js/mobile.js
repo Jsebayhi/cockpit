@@ -5,11 +5,11 @@ import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
 import { focusTabInCurrentContext } from "./media-viewer.js";
-import { openArchiveModal, openProfilesModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { openArchiveModal, openProfilesModal, openSessionEnvModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml } from "./utils.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
-import { archiveSessionById, fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, resumeSuspendedSession, sessionAttentionBadgeHtml, setMobileDockExpanded, suspendSessionById, syncMobileKeyboardCursorOffset } from "./terminal.js";
+import { archiveSessionById, fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, restartSessionById, resumeSuspendedSession, sessionAttentionBadgeHtml, setMobileDockExpanded, suspendSessionById, syncMobileKeyboardCursorOffset } from "./terminal.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -177,6 +177,15 @@ function openMobileRowLifecycleSheet(s) {
       b.onclick = () => { closeMobileSheet(); onClick(); };
       body.appendChild(b);
     };
+    addBtn("🔁", s.can_suspend ? "Restart Session" : "Restart (needs Resume Argv)", s.can_suspend ? "Suspend & resume with current env" : "Set Resume Argv in Settings ›", async () => {
+      if (s.can_suspend) await restartSessionById(s.id);
+      else {
+        setClientSession(s.id);
+        await refreshState();
+        openSessionSettingsModal(true);
+      }
+    });
+    addBtn("🌐", "Environment Variables", "Applies on next Restart or Resume", () => openSessionEnvModal(s.id, s.name, "live"));
     addBtn("🌙", s.can_suspend ? "Suspend (free RAM)" : "Suspend (needs Resume Argv)", s.can_suspend ? "Stops tmux · resume anytime" : "Set Resume Argv in Settings ›", async () => {
       if (s.can_suspend) await suspendSessionById(s.id);
       else {
@@ -379,6 +388,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
                   inner.appendChild(b);
                 };
                 addOpt("▶", "Resume Session", () => resumeSuspendedSession(s.id));
+                addOpt("🌐", "Environment Variables", () => openSessionEnvModal(s.id, s.name, "suspended"));
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
             };
@@ -396,12 +406,16 @@ export function openMobileSessionsSheet(tabOverride = null) {
             more.title = "Suspended session actions";
             more.onclick = () => {
               openMobileSheet(s.name, "", (inner) => {
-                const b = document.createElement("button");
-                b.type = "button";
-                b.className = "mob-sheet-row";
-                b.innerHTML = '<span>📦</span><span class="mob-sheet-row-title">Move to Archive</span>';
-                b.onclick = () => { closeMobileSheet(); archiveSessionById(s.id, s.name, true); };
-                inner.appendChild(b);
+                const addOpt = (icon, label, fn) => {
+                  const b = document.createElement("button");
+                  b.type = "button";
+                  b.className = "mob-sheet-row";
+                  b.innerHTML = `<span>${icon}</span><span class="mob-sheet-row-title">${escapeHtml(label)}</span>`;
+                  b.onclick = () => { closeMobileSheet(); fn(); };
+                  inner.appendChild(b);
+                };
+                addOpt("🌐", "Environment Variables", () => openSessionEnvModal(s.id, s.name, "suspended"));
+                addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
             };
             actions.appendChild(resBtn);
@@ -453,6 +467,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
                     setMobilePane("terminal");
                     await refreshState();
                   });
+                  addOpt("🌐", "Environment Variables", () => openSessionEnvModal(a.id, a.name, "archived"));
                   addOpt("🗑️", "Delete Permanently", () => {
                     openMobileConfirmSheet(`Delete "${a.name}" permanently?`, "Confirm Delete", async () => {
                       await api(`/api/v1/archives/${a.id}`, { method: "DELETE" });

@@ -1,7 +1,7 @@
 import { pluginLogsCache, store } from "./state.js";
 import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
-import { archiveSessionById, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
+import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
@@ -1189,6 +1189,12 @@ export async function renderArchiveResults() {
         await refreshState();
         setMobilePane("terminal");
       };
+      const envBtn = document.createElement("button");
+      envBtn.type = "button";
+      envBtn.className = "xs-btn";
+      envBtn.textContent = "🌐";
+      envBtn.title = "Environment Variables";
+      envBtn.onclick = () => openSessionEnvModal(a.id, a.name, "archived");
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "xs-btn danger";
@@ -1201,6 +1207,7 @@ export async function renderArchiveResults() {
         await renderArchiveResults();
       };
       acts.appendChild(resBtn);
+      acts.appendChild(envBtn);
       acts.appendChild(delBtn);
     } else if (r.kind === "suspended") {
       const s = r.item;
@@ -1210,12 +1217,19 @@ export async function renderArchiveResults() {
       resBtn.className = "xs-btn primary";
       resBtn.textContent = "▶ Resume";
       resBtn.onclick = async () => { closeModals(); await resumeSuspendedSession(s.id); };
+      const envBtn = document.createElement("button");
+      envBtn.type = "button";
+      envBtn.className = "xs-btn";
+      envBtn.textContent = "🌐";
+      envBtn.title = "Environment Variables";
+      envBtn.onclick = () => openSessionEnvModal(s.id, s.name, "suspended");
       const arcBtn = document.createElement("button");
       arcBtn.type = "button";
       arcBtn.className = "xs-btn";
       arcBtn.textContent = "⏹ Archive";
       arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(resBtn);
+      acts.appendChild(envBtn);
       acts.appendChild(arcBtn);
     } else {
       const s = r.item;
@@ -1231,6 +1245,12 @@ export async function renderArchiveResults() {
         await refreshState();
         setMobilePane("terminal");
       };
+      const envBtn = document.createElement("button");
+      envBtn.type = "button";
+      envBtn.className = "xs-btn";
+      envBtn.textContent = "🌐";
+      envBtn.title = "Environment Variables";
+      envBtn.onclick = () => openSessionEnvModal(s.id, s.name, "live");
       if (s.can_suspend) {
         const suspBtn = document.createElement("button");
         suspBtn.type = "button";
@@ -1247,11 +1267,51 @@ export async function renderArchiveResults() {
       arcBtn.title = "Stop & Archive";
       arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(focusBtn);
+      acts.appendChild(envBtn);
       acts.appendChild(arcBtn);
     }
     row.appendChild(main);
     row.appendChild(acts);
     listEl.appendChild(row);
   }
+}
+
+export async function openSessionEnvModal(sessionId, sessionName, kind = "live") {
+  closeSuspendedPopover();
+  closeModals();
+  document.getElementById("env-modal-sess-id").value = sessionId;
+  document.getElementById("env-modal-title").textContent = `🌐 Env: ${sessionName || "Session"}`;
+  document.getElementById("env-modal-hint").style.display = kind === "live" ? "block" : "none";
+  const rows = document.getElementById("env-edit-rows");
+  rows.innerHTML = "";
+  const data = await api(`/api/v1/sessions/${sessionId}/env`);
+  const envMap = (data && data.env) || {};
+  const keys = Object.keys(envMap).sort();
+  if (keys.length === 0) {
+    addEnvRow("env-edit-rows", "", "");
+  } else {
+    for (const k of keys) {
+      addEnvRow("env-edit-rows", k, envMap[k]);
+    }
+  }
+  document.getElementById("env-modal").classList.add("open");
+}
+
+export async function openActiveSessionEnvModal() {
+  const sess = getActiveSession();
+  if (!sess) return;
+  await openSessionEnvModal(sess.id, sess.name, "live");
+}
+
+export async function saveSessionEnv() {
+  const sessId = document.getElementById("env-modal-sess-id").value;
+  if (!sessId) return;
+  const env = collectEnvRows("env-edit-rows");
+  await api(`/api/v1/sessions/${sessId}/env`, {
+    method: "PUT",
+    body: JSON.stringify({ env }),
+  });
+  closeModals();
+  await refreshState();
 }
 

@@ -908,6 +908,7 @@ export async function renameSessionById(id, currentName) {
 
 export function updateSessionHeaderControls() {
   const active = getActiveSession();
+  const restartBtn = document.getElementById("btn-restart-session");
   const suspBtn = document.getElementById("btn-suspend-session");
   const arcBtn = document.getElementById("btn-archive-session");
   const arcMenuBtn = document.getElementById("btn-archive-menu");
@@ -915,6 +916,21 @@ export function updateSessionHeaderControls() {
   if (settingsBtn) settingsBtn.disabled = !active;
   if (arcBtn) arcBtn.disabled = !active;
   if (arcMenuBtn) arcMenuBtn.disabled = !active;
+  if (restartBtn) {
+    if (!active) {
+      restartBtn.disabled = true;
+      restartBtn.title = "No active session";
+    } else if (active.can_suspend) {
+      restartBtn.disabled = false;
+      restartBtn.title = "Restart session (suspend & resume with current env)";
+    } else if (active.resume_readiness === "missing_resume_id") {
+      restartBtn.disabled = true;
+      restartBtn.title = "Waiting for agent session ID to be captured before restarting";
+    } else {
+      restartBtn.disabled = true;
+      restartBtn.title = "Configure Resume Argv in ⚙️ Settings to enable Restart";
+    }
+  }
   if (!suspBtn) return;
   if (!active) {
     suspBtn.disabled = true;
@@ -976,6 +992,15 @@ export function renderSuspendedPopover() {
     main.innerHTML = `<span class="suspended-row-title">${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span><span class="suspended-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")} · ${escapeHtml(s.command || "shell")}</span>`;
     const actions = document.createElement("div");
     actions.style.cssText = "display:flex;gap:4px;flex-shrink:0";
+    const envBtn = document.createElement("button");
+    envBtn.type = "button";
+    envBtn.className = "xs-btn";
+    envBtn.textContent = "🌐";
+    envBtn.title = "Environment Variables";
+    envBtn.dataset.action = "open-session-env";
+    envBtn.dataset.arg = s.id;
+    envBtn.dataset.arg2 = s.name;
+    envBtn.dataset.arg3 = "suspended";
     const resBtn = document.createElement("button");
     resBtn.type = "button";
     resBtn.className = "xs-btn primary";
@@ -987,6 +1012,7 @@ export function renderSuspendedPopover() {
     arcBtn.textContent = "⏹";
     arcBtn.title = "Move to Archive";
     arcBtn.onclick = () => archiveSessionById(s.id, s.name, true);
+    actions.appendChild(envBtn);
     actions.appendChild(resBtn);
     actions.appendChild(arcBtn);
     row.appendChild(main);
@@ -1013,6 +1039,30 @@ export async function suspendActiveSession() {
   const active = getActiveSession();
   if (!active) return;
   await suspendSessionById(active.id);
+}
+
+export async function restartSessionById(id) {
+  try {
+    const res = await api(`/api/v1/sessions/${id}/restart`, { method: "POST" });
+    if (res && res.session_id) {
+      setClientSession(res.session_id);
+    }
+    await refreshState();
+    setMobilePane("terminal");
+  } catch (err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes("resume_id_not_captured")) {
+      alert("Cannot restart yet: agent session ID has not been captured yet. Wait a few seconds or check Detect FD Globs in ⚙️ Settings.");
+    } else {
+      alert(`Restart failed: ${msg}`);
+    }
+  }
+}
+
+export async function restartActiveSession() {
+  const active = getActiveSession();
+  if (!active) return;
+  await restartSessionById(active.id);
 }
 
 export async function resumeSuspendedSession(id) {
