@@ -90,6 +90,32 @@ impl ArchiveStore {
         Ok(true)
     }
 
+    pub fn update_runtime_settings(
+        &mut self,
+        id: SessionId,
+        settings: cockpit_core::SessionRuntimeSettings,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        entry.session.supports_image_paste = settings.supports_image_paste;
+        entry.session.image_paste_mode = settings.image_paste_mode;
+        entry.session.agent.resume_argv = settings.resume_argv;
+        entry.session.agent.detect_fd_globs = settings.detect_fd_globs;
+        entry.session.agent.needs_input_title_cues = settings.needs_input_title_cues;
+        entry.session.agent.working_title_cues = settings.working_title_cues;
+        entry.session.agent.ready_title_cues = settings.ready_title_cues;
+        entry.session.agent.bell_action = settings.bell_action;
+        entry.session.agent.detect_pane_activity = settings.detect_pane_activity;
+        entry.session.agent.detect_idle_silence = settings.detect_idle_silence;
+        entry.session.agent.exit_policy = settings.exit_policy;
+        entry.session.notify_on = cockpit_core::dedup_attention_states(settings.notify_on);
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
     /// Searches archived sessions using case-insensitive multi-token matching and pagination.
     #[must_use]
     pub fn search(
@@ -243,6 +269,62 @@ mod tests {
 
         let reloaded = ArchiveStore::load(path);
         assert_eq!(reloaded.get(entry_id).map(|e| &e.session.env), Some(&env));
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_store_update_runtime_settings_persists_and_handles_missing() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cockpit-arc-cfg-{}", Uuid::new_v4()));
+        let path = dir.join("archives.json");
+        let ws = WorkspaceId::new();
+
+        let mut store = ArchiveStore::load(path.clone());
+        let entry = sample_archive("cfg-agent", ws, "cockpit", 400);
+        let entry_id = entry.session.id;
+        store.add(entry)?;
+
+        let settings = cockpit_core::SessionRuntimeSettings {
+            supports_image_paste: false,
+            image_paste_mode: ImagePasteMode::BracketedPath,
+            resume_argv: vec!["agy".to_owned(), "--resume".to_owned()],
+            detect_fd_globs: vec!["*.log".to_owned()],
+            needs_input_title_cues: vec!["input".to_owned()],
+            working_title_cues: vec!["work".to_owned()],
+            ready_title_cues: vec!["done".to_owned()],
+            bell_action: Some(cockpit_core::AttentionState::NeedsInput),
+            detect_pane_activity: false,
+            detect_idle_silence: true,
+            exit_policy: cockpit_core::ExitCodePolicy::default(),
+            notify_on: vec![
+                cockpit_core::AttentionState::NeedsInput,
+                cockpit_core::AttentionState::NeedsInput,
+            ],
+        };
+        assert!(store.update_runtime_settings(entry_id, settings.clone())?);
+        assert!(!store.update_runtime_settings(SessionId::new(), settings)?);
+
+        let reloaded = ArchiveStore::load(path);
+        let saved = reloaded
+            .get(entry_id)
+            .ok_or_else(|| io::Error::other("archived entry exists"))?;
+        assert!(!saved.session.supports_image_paste);
+        assert_eq!(
+            saved.session.image_paste_mode,
+            ImagePasteMode::BracketedPath
+        );
+        assert_eq!(
+            saved.session.agent.resume_argv,
+            vec!["agy".to_owned(), "--resume".to_owned()]
+        );
+        assert_eq!(
+            saved.session.agent.bell_action,
+            Some(cockpit_core::AttentionState::NeedsInput)
+        );
+        assert_eq!(
+            saved.session.notify_on,
+            vec![cockpit_core::AttentionState::NeedsInput]
+        );
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

@@ -5,7 +5,7 @@ import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
 import { closeTabsMatchingPath, collapseAllDirs, fileIcon, openInlineCreate, reloadTree, renameFsEntry, selectWorkspace } from "./files.js";
 import { focusTabInCurrentContext } from "./media-viewer.js";
-import { openArchiveModal, openProfilesModal, openSessionEnvModal, openSessionSettingsModal, openSessionWizard, openWorkspaceModal } from "./modals.js";
+import { openArchiveModal, openProfilesModal, openSessionSettingsModal, openSessionSettingsModalFor, openSessionWizard, openWorkspaceModal } from "./modals.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml } from "./utils.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
@@ -185,7 +185,6 @@ function openMobileRowLifecycleSheet(s) {
         openSessionSettingsModal(true);
       }
     });
-    addBtn("🌐", "Environment Variables", "Applies on next Restart or Resume", () => openSessionEnvModal(s.id, s.name, "live"));
     addBtn("🌙", s.can_suspend ? "Suspend (free RAM)" : "Suspend (needs Resume Argv)", s.can_suspend ? "Stops tmux · resume anytime" : "Set Resume Argv in Settings ›", async () => {
       if (s.can_suspend) await suspendSessionById(s.id);
       else {
@@ -195,10 +194,8 @@ function openMobileRowLifecycleSheet(s) {
       }
     });
     addBtn("📦", "Archive Session", "Stops process · searchable in Archive", () => archiveSessionById(s.id, s.name, false, s.attention));
-    addBtn("⚙️", "Session Settings", "Alerts, Resume Argv & Paste", async () => {
-      setClientSession(s.id);
-      await refreshState();
-      openSessionSettingsModal(false);
+    addBtn("⚙️", "Session Settings", "Alerts, Resume Argv, Env & Paste", () => {
+      openSessionSettingsModalFor(s.id, "live", "runtime", s);
     });
   });
 }
@@ -388,7 +385,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
                   inner.appendChild(b);
                 };
                 addOpt("▶", "Resume Session", () => resumeSuspendedSession(s.id));
-                addOpt("🌐", "Environment Variables", () => openSessionEnvModal(s.id, s.name, "suspended"));
+                addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(s.id, "suspended", "launch", s));
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
             };
@@ -414,7 +411,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
                   b.onclick = () => { closeMobileSheet(); fn(); };
                   inner.appendChild(b);
                 };
-                addOpt("🌐", "Environment Variables", () => openSessionEnvModal(s.id, s.name, "suspended"));
+                addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(s.id, "suspended", "launch", s));
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
             };
@@ -467,7 +464,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
                     setMobilePane("terminal");
                     await refreshState();
                   });
-                  addOpt("🌐", "Environment Variables", () => openSessionEnvModal(a.id, a.name, "archived"));
+                  addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(a.id, "archived", "launch", a));
                   addOpt("🗑️", "Delete Permanently", () => {
                     openMobileConfirmSheet(`Delete "${a.name}" permanently?`, "Confirm Delete", async () => {
                       await api(`/api/v1/archives/${a.id}`, { method: "DELETE" });

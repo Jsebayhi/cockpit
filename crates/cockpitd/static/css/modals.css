@@ -132,6 +132,14 @@
       border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
     }
     .archive-scope-tab.active { background: #1f6feb26; border-color: #388bfd; color: var(--text); font-weight: 600; }
+    .settings-tabs { display: flex; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .settings-tab {
+      padding: 5px 12px; border-radius: 99px; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    }
+    .settings-tab.active { background: #1f6feb26; border-color: #388bfd; color: var(--text); font-weight: 600; }
+    .settings-tab-pane { display: none; flex-direction: column; gap: 10px; }
+    .settings-tab-pane.active { display: flex; }
     .archive-row {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
       padding: 8px 12px; border-bottom: 1px solid var(--border);

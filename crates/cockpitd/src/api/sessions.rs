@@ -357,7 +357,7 @@ where
     Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct SessionRuntimeSettingsRequest {
     pub supports_image_paste: Option<bool>,
     pub image_paste_mode: Option<ImagePasteMode>,
@@ -391,7 +391,7 @@ pub async fn update_session_settings(
             ));
         }
     }
-    let notify_on_req = req.notify_on.map(normalize_notify_on).transpose()?;
+    let notify_on_req = req.notify_on.clone().map(normalize_notify_on).transpose()?;
     if let Some(ref globs) = req.detect_fd_globs {
         if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
             return Err(ApiError::new(
@@ -417,47 +417,116 @@ pub async fn update_session_settings(
         }
     }
 
-    app.mutate_and_save_async(move |guard| -> Result<(), DomainError> {
-        let current = guard
-            .sessions()
-            .iter()
-            .find(|s| s.id == session_id)
-            .cloned()
-            .ok_or(DomainError::SessionNotFound {
-                session: session_id,
-            })?;
-        guard.update_session_runtime_settings(
+    let req_state = req.clone();
+    let notify_state = notify_on_req.clone();
+    match app
+        .mutate_and_save_async(move |guard| -> Result<(), DomainError> {
+            let current = guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| {
+                    (
+                        s.supports_image_paste,
+                        s.image_paste_mode,
+                        s.agent.clone(),
+                        s.notify_on.clone(),
+                    )
+                })
+                .or_else(|| {
+                    guard
+                        .suspended_sessions()
+                        .iter()
+                        .find(|s| s.session.id == session_id)
+                        .map(|s| {
+                            (
+                                s.session.supports_image_paste,
+                                s.session.image_paste_mode,
+                                s.session.agent.clone(),
+                                s.session.notify_on.clone(),
+                            )
+                        })
+                })
+                .ok_or(DomainError::SessionNotFound {
+                    session: session_id,
+                })?;
+            guard.update_session_runtime_settings(
+                session_id,
+                merge_runtime_settings(req_state, notify_state, current),
+            )
+        })
+        .await
+    {
+        Ok(()) => {
+            app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        Err(e) => {
+            let err: ApiError = e.into();
+            if err.status != StatusCode::NOT_FOUND {
+                return Err(err);
+            }
+        }
+    }
+
+    let archives = Arc::clone(&app.archives);
+    let found = tokio::task::spawn_blocking(move || {
+        let mut guard = archives
+            .lock()
+            .map_err(|_| std::io::Error::other("archive lock poisoned"))?;
+        let Some(entry) = guard.get(session_id) else {
+            return Ok::<_, std::io::Error>(false);
+        };
+        let current = (
+            entry.session.supports_image_paste,
+            entry.session.image_paste_mode,
+            entry.session.agent.clone(),
+            entry.session.notify_on.clone(),
+        );
+        guard.update_runtime_settings(
             session_id,
-            cockpit_core::SessionRuntimeSettings {
-                supports_image_paste: req
-                    .supports_image_paste
-                    .unwrap_or(current.supports_image_paste),
-                image_paste_mode: req.image_paste_mode.unwrap_or(current.image_paste_mode),
-                resume_argv: req.resume_argv.unwrap_or(current.agent.resume_argv),
-                detect_fd_globs: req.detect_fd_globs.unwrap_or(current.agent.detect_fd_globs),
-                needs_input_title_cues: req
-                    .needs_input_title_cues
-                    .unwrap_or(current.agent.needs_input_title_cues),
-                working_title_cues: req
-                    .working_title_cues
-                    .unwrap_or(current.agent.working_title_cues),
-                ready_title_cues: req
-                    .ready_title_cues
-                    .unwrap_or(current.agent.ready_title_cues),
-                bell_action: req.bell_action.unwrap_or(current.agent.bell_action),
-                detect_pane_activity: req
-                    .detect_pane_activity
-                    .unwrap_or(current.agent.detect_pane_activity),
-                detect_idle_silence: req
-                    .detect_idle_silence
-                    .unwrap_or(current.agent.detect_idle_silence),
-                exit_policy: req.exit_policy.unwrap_or(current.agent.exit_policy),
-                notify_on: notify_on_req.unwrap_or(current.notify_on),
-            },
+            merge_runtime_settings(req, notify_on_req, current),
         )
     })
-    .await?;
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    if !found {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
+    }
+    app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn merge_runtime_settings(
+    req: SessionRuntimeSettingsRequest,
+    notify_on_req: Option<Vec<AttentionState>>,
+    current: (
+        bool,
+        ImagePasteMode,
+        cockpit_core::AgentBehavior,
+        Vec<AttentionState>,
+    ),
+) -> cockpit_core::SessionRuntimeSettings {
+    let (supports_image_paste, image_paste_mode, agent, notify_on) = current;
+    cockpit_core::SessionRuntimeSettings {
+        supports_image_paste: req.supports_image_paste.unwrap_or(supports_image_paste),
+        image_paste_mode: req.image_paste_mode.unwrap_or(image_paste_mode),
+        resume_argv: req.resume_argv.unwrap_or(agent.resume_argv),
+        detect_fd_globs: req.detect_fd_globs.unwrap_or(agent.detect_fd_globs),
+        needs_input_title_cues: req
+            .needs_input_title_cues
+            .unwrap_or(agent.needs_input_title_cues),
+        working_title_cues: req.working_title_cues.unwrap_or(agent.working_title_cues),
+        ready_title_cues: req.ready_title_cues.unwrap_or(agent.ready_title_cues),
+        bell_action: req.bell_action.unwrap_or(agent.bell_action),
+        detect_pane_activity: req
+            .detect_pane_activity
+            .unwrap_or(agent.detect_pane_activity),
+        detect_idle_silence: req.detect_idle_silence.unwrap_or(agent.detect_idle_silence),
+        exit_policy: req.exit_policy.unwrap_or(agent.exit_policy),
+        notify_on: notify_on_req.unwrap_or(notify_on),
+    }
 }
 
 pub async fn delete_session(

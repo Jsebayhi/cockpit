@@ -1,7 +1,7 @@
 import { pluginLogsCache, store } from "./state.js";
 import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
-import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
+import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, restartSessionById, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
@@ -1031,24 +1031,120 @@ export async function submitSession() {
   setMobilePane("terminal");
 }
 
-export function openSessionSettingsModal(focusResume = false) {
-  const sess = getActiveSession();
+let sessionSettingsSeq = 0;
+let sessionSettingsEnvLoaded = false;
+let sessionSettingsTarget = null;
+
+export function setSessionSettingsTab(tab = "runtime") {
+  const activeTab = tab === "launch" ? "launch" : "runtime";
+  document.querySelectorAll("#session-settings-tabs .settings-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.arg === activeTab);
+  });
+  document.getElementById("session-settings-pane-runtime")?.classList.toggle("active", activeTab === "runtime");
+  document.getElementById("session-settings-pane-launch")?.classList.toggle("active", activeTab === "launch");
+}
+
+async function resolveSessionForSettings(sessionId, kind, itemOverride) {
+  if (itemOverride) return itemOverride;
+  if (kind === "live") {
+    return (store.appState.sessions || []).find((s) => s.id === sessionId) || null;
+  }
+  if (kind === "suspended") {
+    return (store.appState.suspended_sessions || []).find((s) => s.id === sessionId) || null;
+  }
+  try {
+    const data = await api("/api/v1/archives?limit=200");
+    return (data.archives || []).find((a) => a.id === sessionId) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function openSessionSettingsModalFor(sessionId, kind = "live", initialTab = "runtime", itemOverride = null) {
+  if (!sessionId) return;
+  closeSuspendedPopover();
+  closeModals();
+  const sess = await resolveSessionForSettings(sessionId, kind, itemOverride);
   if (!sess) return;
-  document.getElementById("live-sess-id").value = sess.id;
+
+  document.getElementById("live-sess-id").value = sessionId;
+  document.getElementById("live-sess-kind").value = kind;
   document.getElementById("session-settings-title").textContent = `⚙️ Session Settings: ${sess.name}`;
   renderNotifyTriggerChips("live-sess-notify-chips", sess.notify_on || DEFAULT_NOTIFY_ON);
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
   writeAgentBehaviorFields("live-sess", sess.agent, false);
+
+  const hintEl = document.getElementById("live-sess-env-hint");
+  if (hintEl) hintEl.style.display = kind === "live" ? "block" : "none";
+
+  const applyBtn = document.getElementById("btn-save-apply-session-settings");
+  if (applyBtn) {
+    if (kind === "live" && sess.can_suspend) {
+      applyBtn.style.display = "";
+      applyBtn.textContent = "Save & Restart";
+    } else if (kind === "suspended" || kind === "archived") {
+      applyBtn.style.display = "";
+      applyBtn.textContent = "Save & Resume";
+    } else {
+      applyBtn.style.display = "none";
+    }
+  }
+
+  sessionSettingsTarget = { id: sessionId, kind, canSuspend: Boolean(sess.can_suspend) };
+  setSessionSettingsTab(initialTab);
   document.getElementById("session-settings-modal").classList.add("open");
+
+  const seq = ++sessionSettingsSeq;
+  sessionSettingsEnvLoaded = false;
+  const rows = document.getElementById("live-sess-env-rows");
+  const statusEl = document.getElementById("live-sess-env-status");
+  if (rows) rows.innerHTML = "";
+  if (statusEl) {
+    statusEl.style.display = "block";
+    statusEl.style.color = "var(--muted)";
+    statusEl.textContent = "Loading environment variables…";
+  }
+
+  try {
+    const data = await api(`/api/v1/sessions/${sessionId}/env`);
+    if (seq !== sessionSettingsSeq) return;
+    if (statusEl) statusEl.style.display = "none";
+    const envMap = (data && data.env) || {};
+    const keys = Object.keys(envMap).sort();
+    if (keys.length === 0) {
+      addEnvRow("live-sess-env-rows", "", "");
+    } else {
+      for (const k of keys) {
+        addEnvRow("live-sess-env-rows", k, envMap[k]);
+      }
+    }
+    sessionSettingsEnvLoaded = true;
+  } catch (err) {
+    if (seq !== sessionSettingsSeq) return;
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "var(--red, #f85149)";
+      statusEl.textContent = `Failed to load environment variables: ${String(err && err.message ? err.message : err)}`;
+    }
+    sessionSettingsEnvLoaded = false;
+  }
+}
+
+export function openSessionSettingsModal(focusResume = false) {
+  const sess = getActiveSession();
+  if (!sess) return;
+  openSessionSettingsModalFor(sess.id, "live", focusResume ? "launch" : "runtime", sess);
   if (focusResume) {
     setTimeout(() => document.getElementById("live-sess-resume")?.focus(), 40);
   }
 }
 
-export async function saveSessionSettings() {
+export async function saveSessionSettings(applyAction = false) {
   const sessId = document.getElementById("live-sess-id").value;
   if (!sessId) return;
+  const kind = document.getElementById("live-sess-kind")?.value || sessionSettingsTarget?.kind || "live";
+  const canSuspend = sessionSettingsTarget?.id === sessId ? sessionSettingsTarget.canSuspend : false;
   const agent = readAgentBehaviorFields("live-sess", false);
   const notify_on = readNotifyTriggerChips("live-sess-notify-chips");
   await api(`/api/v1/sessions/${sessId}/settings`, {
@@ -1060,7 +1156,31 @@ export async function saveSessionSettings() {
       ...agent,
     }),
   });
+  if (sessionSettingsEnvLoaded) {
+    const env = collectEnvRows("live-sess-env-rows");
+    await api(`/api/v1/sessions/${sessId}/env`, {
+      method: "PUT",
+      body: JSON.stringify({ env }),
+    });
+  }
   closeModals();
+  if (applyAction) {
+    if (kind === "live" && canSuspend) {
+      await restartSessionById(sessId);
+      return;
+    }
+    if (kind === "suspended") {
+      await resumeSuspendedSession(sessId);
+      return;
+    }
+    if (kind === "archived") {
+      const res = await api(`/api/v1/archives/${sessId}/resume`, { method: "POST" });
+      if (res && res.session_id) setClientSession(res.session_id);
+      await refreshState();
+      setMobilePane("terminal");
+      return;
+    }
+  }
   await refreshState();
 }
 
@@ -1189,12 +1309,12 @@ export async function renderArchiveResults() {
         await refreshState();
         setMobilePane("terminal");
       };
-      const envBtn = document.createElement("button");
-      envBtn.type = "button";
-      envBtn.className = "xs-btn";
-      envBtn.textContent = "🌐";
-      envBtn.title = "Environment Variables";
-      envBtn.onclick = () => openSessionEnvModal(a.id, a.name, "archived");
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "xs-btn";
+      settingsBtn.textContent = "⚙️";
+      settingsBtn.title = "Session Settings & Env";
+      settingsBtn.onclick = () => openSessionSettingsModalFor(a.id, "archived", "runtime", a);
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "xs-btn danger";
@@ -1207,7 +1327,7 @@ export async function renderArchiveResults() {
         await renderArchiveResults();
       };
       acts.appendChild(resBtn);
-      acts.appendChild(envBtn);
+      acts.appendChild(settingsBtn);
       acts.appendChild(delBtn);
     } else if (r.kind === "suspended") {
       const s = r.item;
@@ -1217,19 +1337,19 @@ export async function renderArchiveResults() {
       resBtn.className = "xs-btn primary";
       resBtn.textContent = "▶ Resume";
       resBtn.onclick = async () => { closeModals(); await resumeSuspendedSession(s.id); };
-      const envBtn = document.createElement("button");
-      envBtn.type = "button";
-      envBtn.className = "xs-btn";
-      envBtn.textContent = "🌐";
-      envBtn.title = "Environment Variables";
-      envBtn.onclick = () => openSessionEnvModal(s.id, s.name, "suspended");
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "xs-btn";
+      settingsBtn.textContent = "⚙️";
+      settingsBtn.title = "Session Settings & Env";
+      settingsBtn.onclick = () => openSessionSettingsModalFor(s.id, "suspended", "runtime", s);
       const arcBtn = document.createElement("button");
       arcBtn.type = "button";
       arcBtn.className = "xs-btn";
       arcBtn.textContent = "⏹ Archive";
       arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(resBtn);
-      acts.appendChild(envBtn);
+      acts.appendChild(settingsBtn);
       acts.appendChild(arcBtn);
     } else {
       const s = r.item;
@@ -1245,12 +1365,12 @@ export async function renderArchiveResults() {
         await refreshState();
         setMobilePane("terminal");
       };
-      const envBtn = document.createElement("button");
-      envBtn.type = "button";
-      envBtn.className = "xs-btn";
-      envBtn.textContent = "🌐";
-      envBtn.title = "Environment Variables";
-      envBtn.onclick = () => openSessionEnvModal(s.id, s.name, "live");
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.className = "xs-btn";
+      settingsBtn.textContent = "⚙️";
+      settingsBtn.title = "Session Settings & Env";
+      settingsBtn.onclick = () => openSessionSettingsModalFor(s.id, "live", "runtime", s);
       if (s.can_suspend) {
         const suspBtn = document.createElement("button");
         suspBtn.type = "button";
@@ -1267,7 +1387,7 @@ export async function renderArchiveResults() {
       arcBtn.title = "Stop & Archive";
       arcBtn.onclick = async () => { await archiveSessionById(s.id, s.name, false, s.attention); await renderArchiveResults(); };
       acts.appendChild(focusBtn);
-      acts.appendChild(envBtn);
+      acts.appendChild(settingsBtn);
       acts.appendChild(arcBtn);
     }
     row.appendChild(main);
@@ -1276,42 +1396,4 @@ export async function renderArchiveResults() {
   }
 }
 
-export async function openSessionEnvModal(sessionId, sessionName, kind = "live") {
-  closeSuspendedPopover();
-  closeModals();
-  document.getElementById("env-modal-sess-id").value = sessionId;
-  document.getElementById("env-modal-title").textContent = `🌐 Env: ${sessionName || "Session"}`;
-  document.getElementById("env-modal-hint").style.display = kind === "live" ? "block" : "none";
-  const rows = document.getElementById("env-edit-rows");
-  rows.innerHTML = "";
-  const data = await api(`/api/v1/sessions/${sessionId}/env`);
-  const envMap = (data && data.env) || {};
-  const keys = Object.keys(envMap).sort();
-  if (keys.length === 0) {
-    addEnvRow("env-edit-rows", "", "");
-  } else {
-    for (const k of keys) {
-      addEnvRow("env-edit-rows", k, envMap[k]);
-    }
-  }
-  document.getElementById("env-modal").classList.add("open");
-}
-
-export async function openActiveSessionEnvModal() {
-  const sess = getActiveSession();
-  if (!sess) return;
-  await openSessionEnvModal(sess.id, sess.name, "live");
-}
-
-export async function saveSessionEnv() {
-  const sessId = document.getElementById("env-modal-sess-id").value;
-  if (!sessId) return;
-  const env = collectEnvRows("env-edit-rows");
-  await api(`/api/v1/sessions/${sessId}/env`, {
-    method: "PUT",
-    body: JSON.stringify({ env }),
-  });
-  closeModals();
-  await refreshState();
-}
 

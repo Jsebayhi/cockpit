@@ -865,89 +865,85 @@
     </div>
   </div>
 
-  <!-- Live Session Settings Modal -->
+  <!-- Unified Session Settings Modal -->
   <div id="session-settings-modal" class="modal-bg" data-action="backdrop-close-modals">
-    <div class="modal" style="max-width:520px">
+    <div class="modal" style="max-width:540px">
       <div class="modal-hdr">
         <span id="session-settings-title">⚙️ Session Settings</span>
         <button type="button" class="icon-btn" data-action="close-modals">✕</button>
       </div>
       <input type="hidden" id="live-sess-id" />
-      <div id="live-sess-notify-chips"></div>
-      <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
-        <input type="checkbox" id="live-sess-image-paste" />
-        Supports image pasting (enables Whiteboard)
-      </label>
-      <div class="field">
-        <label>Image Paste Mode</label>
-        <select id="live-sess-image-paste-mode">
-          <option value="auto">Auto (infer from command)</option>
-          <option value="bracketed_path">Bracketed Path (agy)</option>
-          <option value="at_path">@Path (gemini)</option>
-          <option value="disabled">Disabled</option>
-        </select>
+      <input type="hidden" id="live-sess-kind" value="live" />
+      <div id="session-settings-tabs" class="settings-tabs">
+        <button type="button" class="settings-tab active" data-action="session-settings-tab" data-arg="runtime">⚙️ Runtime</button>
+        <button type="button" class="settings-tab" data-action="session-settings-tab" data-arg="launch">🚀 Launch &amp; Env</button>
       </div>
-      <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="live-sess-resume" placeholder="e.g. agy --resume {session_id}" /></div>
-      <button type="button" id="btn-open-live-env" data-action="open-active-session-env" style="align-self:flex-start">🌐 Environment Variables…</button>
-      <details id="live-sess-advanced-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced Agent Detection (FD &amp; Cues)</summary>
-        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-          <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
-          <div class="field">
-            <label>Terminal Bell (BEL) Action</label>
-            <select id="live-sess-bell-action">
-              <option value="needs_input">Needs Input (✋)</option>
-              <option value="idle">Idle / Done (💤)</option>
-              <option value="working">Working (⚙️)</option>
-              <option value="">Ignore (Disabled)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>On Clean Exit (code 0)</label>
-            <select id="live-sess-exit-zero">
-              <option value="close">Close session</option>
-              <option value="suspend">Auto-suspend</option>
-              <option value="archive">Auto-archive</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>On Error / Crash (non-zero)</label>
-            <select id="live-sess-exit-nonzero">
-              <option value="suspend">Auto-suspend (keep resumable)</option>
-              <option value="close">Close session</option>
-              <option value="archive">Auto-archive</option>
-            </select>
-          </div>
-          <div class="field"><label>Exit Code Overrides (code=action)</label><input id="live-sess-exit-overrides" placeholder="e.g. 130=close, 137=archive" /></div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
-          <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
-          <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
-          <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+      <div id="session-settings-pane-runtime" class="settings-tab-pane active">
+        <div id="live-sess-notify-chips"></div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="live-sess-image-paste" />
+          Supports image pasting (enables Whiteboard)
+        </label>
+        <div class="field">
+          <label>Image Paste Mode</label>
+          <select id="live-sess-image-paste-mode">
+            <option value="auto">Auto (infer from command)</option>
+            <option value="bracketed_path">Bracketed Path (agy)</option>
+            <option value="at_path">@Path (gemini)</option>
+            <option value="disabled">Disabled</option>
+          </select>
         </div>
-      </details>
+        <details id="live-sess-advanced-details" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2)">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:600">Advanced Agent Detection (FD &amp; Cues)</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+            <div class="field"><label>Detect FD Globs (one per line or comma-separated)</label><textarea id="live-sess-fd-globs" rows="2" placeholder="*/.agent/sessions/{session_id}*"></textarea></div>
+            <div class="field">
+              <label>Terminal Bell (BEL) Action</label>
+              <select id="live-sess-bell-action">
+                <option value="needs_input">Needs Input (✋)</option>
+                <option value="idle">Idle / Done (💤)</option>
+                <option value="working">Working (⚙️)</option>
+                <option value="">Ignore (Disabled)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>On Clean Exit (code 0)</label>
+              <select id="live-sess-exit-zero">
+                <option value="close">Close session</option>
+                <option value="suspend">Auto-suspend</option>
+                <option value="archive">Auto-archive</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>On Error / Crash (non-zero)</label>
+              <select id="live-sess-exit-nonzero">
+                <option value="suspend">Auto-suspend (keep resumable)</option>
+                <option value="close">Close session</option>
+                <option value="archive">Auto-archive</option>
+              </select>
+            </div>
+            <div class="field"><label>Exit Code Overrides (code=action)</label><input id="live-sess-exit-overrides" placeholder="e.g. 130=close, 137=archive" /></div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-pane-activity" checked /> Detect pane output changes (TUI activity)</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer"><input type="checkbox" id="live-sess-detect-idle-silence" checked /> Trigger Idle after silence timeout</label>
+            <div class="field"><label>Needs Input Title Cues</label><textarea id="live-sess-needs-input-cues" rows="2" placeholder="Action Required"></textarea></div>
+            <div class="field"><label>Working Title Cues</label><textarea id="live-sess-working-cues" rows="2" placeholder="Working"></textarea></div>
+            <div class="field"><label>Ready Title Cues</label><textarea id="live-sess-ready-cues" rows="2" placeholder="Ready"></textarea></div>
+          </div>
+        </details>
+      </div>
+      <div id="session-settings-pane-launch" class="settings-tab-pane">
+        <div class="field"><label>Resume Argv (space-separated, supports {session_id})</label><input id="live-sess-resume" placeholder="e.g. agy --resume {session_id}" /></div>
+        <div id="live-sess-env-hint" style="font-size:12px;color:var(--muted);display:none">Changes to Resume Argv or Environment Variables apply on the next Restart or Resume.</div>
+        <div id="live-sess-env-status" style="font-size:12px;color:var(--muted);display:none"></div>
+        <div id="live-sess-env-rows" style="display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow-y:auto"></div>
+        <div>
+          <button type="button" class="xs-btn" data-action="add-env-row" data-arg="live-sess-env-rows">+ Add Variable</button>
+        </div>
+      </div>
       <div class="modal-ftr">
         <button type="button" data-action="close-modals">Cancel</button>
+        <button type="button" id="btn-save-apply-session-settings" data-action="save-and-apply-session-settings" style="display:none">Save &amp; Restart</button>
         <button type="button" id="btn-save-session-settings" class="primary" data-action="save-session-settings">Save Settings</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="env-modal" class="modal-bg" data-action="backdrop-close-modals">
-    <div class="modal" style="max-width:520px">
-      <div class="modal-hdr">
-        <span id="env-modal-title">🌐 Environment Variables</span>
-        <button type="button" class="icon-btn" data-action="close-modals">✕</button>
-      </div>
-      <input type="hidden" id="env-modal-sess-id" />
-      <div id="env-modal-hint" style="font-size:12px;color:var(--muted);display:none">Changes to an active session apply on the next Restart or Resume.</div>
-      <div id="env-edit-rows" style="display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow-y:auto"></div>
-      <div>
-        <button type="button" class="xs-btn" data-action="add-env-row" data-arg="env-edit-rows">+ Add Variable</button>
-      </div>
-      <div class="modal-ftr">
-        <button type="button" data-action="close-modals">Cancel</button>
-        <button type="button" id="btn-save-session-env" class="primary" data-action="save-session-env">Save</button>
       </div>
     </div>
   </div>

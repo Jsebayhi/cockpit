@@ -177,11 +177,16 @@ def test_profile_agent_behavior_and_live_session_settings_modal(ensure_demo_work
     page.locator("#btn-session-settings").click()
     expect(page.locator("#session-settings-modal")).to_be_visible()
     page.locator("#live-sess-notify-chips .notify-chip", has_text="Working").click()
-    expect(page.locator("#live-sess-resume")).to_have_value("wrapper --resume {session_id}")
     page.check("#live-sess-image-paste")
     page.select_option("#live-sess-image-paste-mode", "bracketed_path")
     page.locator("#live-sess-advanced-details summary").click()
     page.fill("#live-sess-ready-cues", "READY")
+    page.locator('#session-settings-tabs button[data-arg="launch"]').click()
+    expect(page.locator("#live-sess-resume")).to_have_value("wrapper --resume {session_id}")
+    expect(page.locator("#live-sess-env-rows .env-row")).not_to_have_count(0)
+    env_row = page.locator("#live-sess-env-rows .env-row").first
+    env_row.locator(".env-k").fill("FOO_TEST")
+    env_row.locator(".env-v").fill("bar_123")
     page.locator("#btn-save-session-settings").click()
     expect(page.locator("#session-settings-modal")).not_to_be_visible()
 
@@ -193,7 +198,10 @@ def test_profile_agent_behavior_and_live_session_settings_modal(ensure_demo_work
     expect(page.locator("#live-sess-image-paste-mode")).to_have_value("bracketed_path")
     page.locator("#live-sess-advanced-details summary").click()
     expect(page.locator("#live-sess-ready-cues")).to_have_value("READY")
-    page.locator("#session-settings-modal .icon-btn").click()
+    page.locator('#session-settings-tabs button[data-arg="launch"]').click()
+    expect(page.locator("#live-sess-env-rows .env-row .env-k").first).to_have_value("FOO_TEST")
+    expect(page.locator("#live-sess-env-rows .env-row .env-v").first).to_have_value("bar_123")
+    page.locator("#session-settings-modal .modal-hdr .icon-btn").click()
 
 
 def test_suspend_resume_and_archive_search_lifecycle(ensure_demo_workspace: str, page: Page) -> None:

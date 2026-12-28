@@ -26,6 +26,6 @@ pub use session::{
     ExitCodeAction, ExitCodePolicy, ImagePasteMode, RecoverableSession, ResumeReadiness,
     SessionMetadata, SessionProfile, SessionRegistry, SessionRuntimeSettings, SuspendedSession,
 };
-pub use state::{CockpitState, STATE_SCHEMA_VERSION};
+pub use state::{dedup_attention_states, CockpitState, STATE_SCHEMA_VERSION};
 pub use viewport::{ViewportGeometry, ViewportLease};
 pub use workspace::Workspace;

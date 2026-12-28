@@ -483,7 +483,7 @@ impl CockpitState {
                     default_dir: None,
                     env: HashMap::from([(
                         "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
-                        "80k".to_owned(),
+                        "100k".to_owned(),
                     )]),
                     mouse_mode: true,
                     supports_image_paste: true,
@@ -864,24 +864,44 @@ impl CockpitState {
         session_id: SessionId,
         settings: crate::SessionRuntimeSettings,
     ) -> Result<(), DomainError> {
-        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
-            return Err(DomainError::SessionNotFound {
-                session: session_id,
-            });
-        };
-        meta.supports_image_paste = settings.supports_image_paste;
-        meta.image_paste_mode = settings.image_paste_mode;
-        meta.agent.resume_argv = settings.resume_argv;
-        meta.agent.detect_fd_globs = settings.detect_fd_globs;
-        meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
-        meta.agent.working_title_cues = settings.working_title_cues;
-        meta.agent.ready_title_cues = settings.ready_title_cues;
-        meta.agent.bell_action = settings.bell_action;
-        meta.agent.detect_pane_activity = settings.detect_pane_activity;
-        meta.agent.detect_idle_silence = settings.detect_idle_silence;
-        meta.agent.exit_policy = settings.exit_policy;
-        meta.notify_on = dedup_attention_states(settings.notify_on);
-        Ok(())
+        let deduped_notify = dedup_attention_states(settings.notify_on);
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.supports_image_paste = settings.supports_image_paste;
+            meta.image_paste_mode = settings.image_paste_mode;
+            meta.agent.resume_argv = settings.resume_argv;
+            meta.agent.detect_fd_globs = settings.detect_fd_globs;
+            meta.agent.needs_input_title_cues = settings.needs_input_title_cues;
+            meta.agent.working_title_cues = settings.working_title_cues;
+            meta.agent.ready_title_cues = settings.ready_title_cues;
+            meta.agent.bell_action = settings.bell_action;
+            meta.agent.detect_pane_activity = settings.detect_pane_activity;
+            meta.agent.detect_idle_silence = settings.detect_idle_silence;
+            meta.agent.exit_policy = settings.exit_policy;
+            meta.notify_on = deduped_notify;
+            return Ok(());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.supports_image_paste = settings.supports_image_paste;
+            suspended.session.image_paste_mode = settings.image_paste_mode;
+            suspended.session.agent.resume_argv = settings.resume_argv;
+            suspended.session.agent.detect_fd_globs = settings.detect_fd_globs;
+            suspended.session.agent.needs_input_title_cues = settings.needs_input_title_cues;
+            suspended.session.agent.working_title_cues = settings.working_title_cues;
+            suspended.session.agent.ready_title_cues = settings.ready_title_cues;
+            suspended.session.agent.bell_action = settings.bell_action;
+            suspended.session.agent.detect_pane_activity = settings.detect_pane_activity;
+            suspended.session.agent.detect_idle_silence = settings.detect_idle_silence;
+            suspended.session.agent.exit_policy = settings.exit_policy;
+            suspended.session.notify_on = deduped_notify;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
     }
 
     #[must_use]
@@ -1232,7 +1252,7 @@ impl CockpitState {
     }
 }
 
-fn dedup_attention_states(states: Vec<AttentionState>) -> Vec<AttentionState> {
+pub fn dedup_attention_states(states: Vec<AttentionState>) -> Vec<AttentionState> {
     let mut out = Vec::with_capacity(states.len());
     for st in states {
         if !out.contains(&st) {
