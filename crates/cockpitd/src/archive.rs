@@ -75,6 +75,21 @@ impl ArchiveStore {
         Ok(Some(removed))
     }
 
+    pub fn set_env(
+        &mut self,
+        id: SessionId,
+        env: std::collections::HashMap<String, String>,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        entry.session.env = env;
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
     /// Searches archived sessions using case-insensitive multi-token matching and pagination.
     #[must_use]
     pub fn search(
@@ -206,6 +221,28 @@ mod tests {
         let removed = store.remove(a2_id)?;
         assert!(removed.is_some());
         assert_eq!(store.count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_store_set_env_updates_persists_and_handles_missing() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("cockpit-arc-env-{}", Uuid::new_v4()));
+        let path = dir.join("archives.json");
+        let ws = WorkspaceId::new();
+
+        let mut store = ArchiveStore::load(path.clone());
+        let entry = sample_archive("env-agent", ws, "cockpit", 300);
+        let entry_id = entry.session.id;
+        store.add(entry)?;
+
+        let mut env = HashMap::new();
+        env.insert("FOO".to_owned(), "bar".to_owned());
+        assert!(store.set_env(entry_id, env.clone())?);
+        assert!(!store.set_env(SessionId::new(), HashMap::new())?);
+
+        let reloaded = ArchiveStore::load(path);
+        assert_eq!(reloaded.get(entry_id).map(|e| &e.session.env), Some(&env));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

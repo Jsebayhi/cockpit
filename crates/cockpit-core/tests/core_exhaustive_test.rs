@@ -1453,3 +1453,49 @@ fn cockpit_state_mutant_killers() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(state.registry().active_session(), Some(s2_new));
     Ok(())
 }
+
+#[test]
+fn set_session_env_updates_live_suspended_and_rejects_missing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut state = CockpitState::default();
+    let ws = Workspace::new("env-ws", "/tmp/env-ws")?;
+    let ws_id = ws.id();
+    state.add_workspace(ws)?;
+    let ctx_id = state
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .ok_or("missing env-ws ctx")?
+        .id();
+    let sid = SessionId::new();
+    state.register_session_in_context(sid, ws_id, ctx_id, "env-session", "bash")?;
+
+    let missing = SessionId::new();
+    assert_eq!(
+        state.set_session_env(missing, HashMap::new()),
+        Err(DomainError::SessionNotFound { session: missing })
+    );
+
+    let mut live_env = HashMap::new();
+    live_env.insert("FOO".to_string(), "bar".to_string());
+    state.set_session_env(sid, live_env.clone())?;
+    let live_meta = state
+        .sessions()
+        .iter()
+        .find(|s| s.id == sid)
+        .ok_or("missing live session")?;
+    assert_eq!(live_meta.env, live_env);
+
+    state.suspend_session(sid, 1234)?;
+    let mut suspended_env = HashMap::new();
+    suspended_env.insert("BAZ".to_string(), "qux".to_string());
+    state.set_session_env(sid, suspended_env.clone())?;
+    let suspended_meta = state
+        .suspended_sessions()
+        .iter()
+        .find(|s| s.session.id == sid)
+        .ok_or("missing suspended session")?;
+    assert_eq!(suspended_meta.session.env, suspended_env);
+
+    Ok(())
+}

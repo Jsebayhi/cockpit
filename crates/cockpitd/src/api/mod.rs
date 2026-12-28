@@ -58,12 +58,13 @@ pub use push::{
 };
 pub use sessions::{
     archive_session, create_session, delete_session, discard_recoverable_sessions,
-    dismiss_session_warning, get_session_scrollback, rename_session, restore_recoverable_sessions,
-    resume_session, send_session_input, session_ws, suspend_session, switch_session,
-    update_session_image_paste, update_session_settings, CreateSessionRequest,
-    CreateSessionResponse, DiscardRecoveryRequest, RenameSessionRequest, RestoreRecoveryRequest,
-    RestoreRecoveryResponse, ScrollbackQuery, ScrollbackResponse, SessionImagePasteRequest,
-    SessionInputRequest, SessionRuntimeSettingsRequest, WsQuery,
+    dismiss_session_warning, get_session_env, get_session_scrollback, put_session_env,
+    rename_session, restart_session, restore_recoverable_sessions, resume_session,
+    send_session_input, session_ws, suspend_session, switch_session, update_session_image_paste,
+    update_session_settings, CreateSessionRequest, CreateSessionResponse, DiscardRecoveryRequest,
+    RenameSessionRequest, RestoreRecoveryRequest, RestoreRecoveryResponse, ScrollbackQuery,
+    ScrollbackResponse, SessionImagePasteRequest, SessionInputRequest,
+    SessionRuntimeSettingsRequest, WsQuery,
 };
 pub use whiteboard::{
     commit_whiteboard_version, get_session_whiteboard, get_whiteboard_version_doc,

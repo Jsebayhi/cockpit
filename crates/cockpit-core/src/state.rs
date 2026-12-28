@@ -1089,6 +1089,28 @@ impl CockpitState {
         changed
     }
 
+    pub fn set_session_env(
+        &mut self,
+        session_id: SessionId,
+        env: HashMap<String, String>,
+    ) -> Result<(), DomainError> {
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.env = env;
+            return Ok(());
+        }
+        if let Some(s) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            s.session.env = env;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
     pub fn set_session_launch_metadata(
         &mut self,
         session_id: SessionId,

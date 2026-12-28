@@ -934,6 +934,108 @@ pub async fn resume_session(
     }))
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct SessionEnvBody {
+    pub env: std::collections::HashMap<String, String>,
+}
+
+fn validate_env(env: &std::collections::HashMap<String, String>) -> Result<(), ApiError> {
+    if env.len() > 64
+        || env.iter().any(|(k, v)| {
+            k.is_empty() || k.len() > 128 || v.len() > 4096 || k.contains('=') || k.contains('\0')
+        })
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid env bounds"));
+    }
+    Ok(())
+}
+
+pub async fn get_session_env(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<Json<SessionEnvBody>, ApiError> {
+    let session_id = SessionId(raw_id);
+    let live = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.env.clone())
+                .or_else(|| {
+                    guard
+                        .suspended_sessions()
+                        .iter()
+                        .find(|s| s.session.id == session_id)
+                        .map(|s| s.session.env.clone())
+                })
+        })
+        .await?;
+    if let Some(env) = live {
+        return Ok(Json(SessionEnvBody { env }));
+    }
+    let archives = Arc::clone(&app.archives);
+    let archived = tokio::task::spawn_blocking(move || {
+        archives
+            .lock()
+            .ok()
+            .and_then(|a| a.get(session_id).map(|e| e.session.env.clone()))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    archived
+        .map(|env| Json(SessionEnvBody { env }))
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "session not found"))
+}
+
+pub async fn put_session_env(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(body): Json<SessionEnvBody>,
+) -> Result<StatusCode, ApiError> {
+    validate_env(&body.env)?;
+    let session_id = SessionId(raw_id);
+    let env = body.env.clone();
+    match app
+        .mutate_and_save_async(move |guard| guard.set_session_env(session_id, env))
+        .await
+    {
+        Ok(()) => {
+            app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        Err(e) => {
+            let err: ApiError = e.into();
+            if err.status != StatusCode::NOT_FOUND {
+                return Err(err);
+            }
+        }
+    }
+    let archives = Arc::clone(&app.archives);
+    let env = body.env;
+    let found = tokio::task::spawn_blocking(move || {
+        archives
+            .lock()
+            .map_err(|_| std::io::Error::other("archive lock poisoned"))
+            .and_then(|mut a| a.set_env(session_id, env))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    if !found {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn restart_session(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<Json<super::archives::ResumeSessionResponse>, ApiError> {
+    suspend_session(State(Arc::clone(&app)), AxumPath(raw_id)).await?;
+    resume_session(State(app), AxumPath(raw_id)).await
+}
+
 pub async fn archive_session(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
@@ -1609,4 +1711,43 @@ async fn reap_single_session(app: &AppState, session_id: SessionId) {
         })
         .await;
     app.cleanup_ephemeral_session_maps(&[session_id]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_env;
+    use std::collections::HashMap;
+
+    #[test]
+    fn validate_env_enforces_bounds_and_key_rules() {
+        let mut valid = HashMap::new();
+        valid.insert("AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(), "5%".to_owned());
+        assert!(validate_env(&valid).is_ok());
+
+        let mut too_many = HashMap::new();
+        for i in 0..65 {
+            too_many.insert(format!("K{i}"), "v".to_owned());
+        }
+        assert!(validate_env(&too_many).is_err());
+
+        let mut empty_key = HashMap::new();
+        empty_key.insert(String::new(), "v".to_owned());
+        assert!(validate_env(&empty_key).is_err());
+
+        let mut eq_key = HashMap::new();
+        eq_key.insert("A=B".to_owned(), "v".to_owned());
+        assert!(validate_env(&eq_key).is_err());
+
+        let mut nul_key = HashMap::new();
+        nul_key.insert("A\0B".to_owned(), "v".to_owned());
+        assert!(validate_env(&nul_key).is_err());
+
+        let mut long_key = HashMap::new();
+        long_key.insert("K".repeat(129), "v".to_owned());
+        assert!(validate_env(&long_key).is_err());
+
+        let mut long_val = HashMap::new();
+        long_val.insert("K".to_owned(), "V".repeat(4097));
+        assert!(validate_env(&long_val).is_err());
+    }
 }
