@@ -1866,5 +1866,19 @@ fn acp_profile_config_deserializes_legacy_provider_and_custom_command(
     }))?;
     assert_eq!(custom.command, "/opt/custom-acp");
     assert_eq!(custom.args, vec!["--stdio".to_owned(), "--fast".to_owned()]);
+
+    let empty_obj: AcpProfileConfig = serde_json::from_value(serde_json::json!({}))?;
+    assert_eq!(empty_obj, AcpProfileConfig::agy());
+
+    let explicit_empty: AcpProfileConfig =
+        serde_json::from_value(serde_json::json!({ "command": "   " }))?;
+    assert_eq!(explicit_empty.command, "");
+
+    let empty_cmd_with_legacy: AcpProfileConfig = serde_json::from_value(serde_json::json!({
+        "command": "",
+        "provider": "gemini"
+    }))?;
+    assert_eq!(empty_cmd_with_legacy.command, "gemini");
+    assert_eq!(empty_cmd_with_legacy.args, vec!["--acp".to_owned()]);
     Ok(())
 }

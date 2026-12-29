@@ -807,7 +807,51 @@ async fn profiles_api_accepts_custom_acp_command_and_rejects_empty(
                 "args": []
             }
         }))?))?;
-    let bad_resp = h.router.oneshot(bad_req).await?;
+    let bad_resp = h.router.clone().oneshot(bad_req).await?;
     assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    for bad_body in [
+        json!({ "name": "Missing ACP", "kind": "acp" }),
+        json!({
+            "name": "Relative ACP",
+            "kind": "acp",
+            "acp": { "command": "./evil-acp", "args": [] }
+        }),
+        json!({
+            "name": "Ctrl ACP",
+            "kind": "acp",
+            "acp": { "command": "agy\n--x", "args": [] }
+        }),
+        json!({
+            "name": "Long Cmd ACP",
+            "kind": "acp",
+            "acp": { "command": "a".repeat(513), "args": [] }
+        }),
+        json!({
+            "name": "Many Args ACP",
+            "kind": "acp",
+            "acp": { "command": "my-acp", "args": vec!["x"; 65] }
+        }),
+        json!({
+            "name": "Long Model ACP",
+            "kind": "acp",
+            "acp": { "command": "my-acp", "args": [], "default_model": "m".repeat(257) }
+        }),
+        json!({
+            "name": "Nul Env ACP",
+            "kind": "acp",
+            "acp": { "command": "my-acp", "args": [] },
+            "env": { "FOO": "bar\u{0000}baz" }
+        }),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/profiles")
+            .header("content-type", "application/json")
+            .extension(IngressChannel::Loopback)
+            .body(Body::from(serde_json::to_vec(&bad_body)?))?;
+        let resp = h.router.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body: {bad_body}");
+    }
     Ok(())
 }

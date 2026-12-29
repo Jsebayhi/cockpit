@@ -54,18 +54,42 @@ pub(crate) fn normalize_notify_on(
 }
 
 pub(crate) fn validate_acp_config(cfg: &cockpit_core::AcpProfileConfig) -> Result<(), ApiError> {
-    if cfg.command.trim().is_empty() || cfg.command.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+    let cmd = cfg.command.trim();
+    if cmd.is_empty()
+        || cmd.len() > 512
+        || cfg.command.chars().any(char::is_control)
+        || (cmd.contains('/') && !std::path::Path::new(cmd).is_absolute())
     {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "acp command must be a non-empty executable name or path",
+            "acp command must be a non-empty executable name or absolute path without control characters",
         ));
     }
-    if cfg.args.iter().any(|arg| arg.contains('\0')) {
+    if cfg.args.len() > 64
+        || cfg
+            .args
+            .iter()
+            .any(|arg| arg.len() > 1024 || arg.contains('\0'))
+    {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "acp args cannot contain NUL bytes",
+            "acp args exceed bounds or contain NUL bytes",
         ));
+    }
+    for opt in [
+        &cfg.default_model,
+        &cfg.default_mode,
+        &cfg.default_thought_level,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if opt.len() > 256 || opt.chars().any(char::is_control) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "acp default option exceeds 256 bytes or contains control characters",
+            ));
+        }
     }
     Ok(())
 }
@@ -837,6 +861,8 @@ pub(crate) async fn launch_and_register_recoverable(
             .acp
             .clone()
             .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing acp config"))?;
+        validate_acp_config(&acp_cfg)?;
+        validate_acp_env(&rec.env)?;
         let mut restore_warning: Option<String> = None;
         if let Some(ref orig_dir) = rec.working_dir {
             if !std::path::Path::new(orig_dir).is_dir() {
@@ -1234,7 +1260,12 @@ pub(crate) fn validate_env(
 ) -> Result<(), ApiError> {
     if env.len() > 64
         || env.iter().any(|(k, v)| {
-            k.is_empty() || k.len() > 128 || v.len() > 4096 || k.contains('=') || k.contains('\0')
+            k.is_empty()
+                || k.len() > 128
+                || v.len() > 4096
+                || k.contains('=')
+                || k.contains('\0')
+                || v.contains('\0')
         })
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid env bounds"));

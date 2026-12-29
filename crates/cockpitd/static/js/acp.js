@@ -12,6 +12,8 @@ import {
   transcriptEntriesToMarkdown,
 } from "./acp-render.js";
 
+const MAX_TIMELINE_ITEMS = 512;
+
 const acpState = {
   sessionId: null,
   eventSource: null,
@@ -22,6 +24,7 @@ const acpState = {
   items: [],
   toolNodes: new Map(),
   cardOpenState: new Map(),
+  renderRafId: null,
   permSubmitting: false,
   pendingPermissions: [],
   slashCommands: [],
@@ -187,6 +190,18 @@ function renderEmptyTimeline(sess) {
   box.appendChild(title);
   box.appendChild(sub);
   tl.appendChild(box);
+}
+
+function scheduleAcpTimelineRender() {
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    if (acpState.renderRafId !== null) return;
+    acpState.renderRafId = window.requestAnimationFrame(() => {
+      acpState.renderRafId = null;
+      renderTimelineItems();
+    });
+    return;
+  }
+  renderTimelineItems();
 }
 
 function renderTimelineItems() {
@@ -358,8 +373,12 @@ function ingestEvent(ev, renderImmediately) {
     }
   }
 
+  if (acpState.items.length > MAX_TIMELINE_ITEMS) {
+    acpState.items.splice(0, acpState.items.length - MAX_TIMELINE_ITEMS);
+  }
+
   if (renderImmediately) {
-    renderTimelineItems();
+    scheduleAcpTimelineRender();
   }
 }
 

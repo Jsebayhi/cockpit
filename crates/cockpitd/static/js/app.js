@@ -40,6 +40,7 @@ import {
   saveSessionSettings,
   scheduleArchiveSearch,
   setArchiveScope,
+  setProfileFormKind,
   setSessionSettingsTab,
   setSessionWizardKind,
   submitSession,
@@ -526,6 +527,9 @@ document.addEventListener("change", (ev) => {
       break;
     case "acp-config-thought":
       onAcpConfigSelectChange("thought_level", el.value);
+      break;
+    case "prof-kind-change":
+      setProfileFormKind(el.value);
       break;
     case "save-profile-toggle": {
       const wrap = document.getElementById("save-profile-wrap");

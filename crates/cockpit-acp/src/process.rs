@@ -25,7 +25,7 @@ const STRIPPED_INHERITED_ENV_KEYS: [&str; 9] = [
     "_JAVA_OPTIONS",
 ];
 
-const DENIED_ENV_KEYS: [&str; 15] = [
+const DENIED_ENV_KEYS: [&str; 23] = [
     "PATH",
     "ENV",
     "BASH_ENV",
@@ -33,6 +33,14 @@ const DENIED_ENV_KEYS: [&str; 15] = [
     "NODE_OPTIONS",
     "NODE_EXTRA_CA_CERTS",
     "NODE_PATH",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "OPENSSL_CONF",
+    "OPENSSL_ENGINES",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SHELLOPTS",
+    "IFS",
+    "GCONV_PATH",
     "RUBYOPT",
     "RUBYLIB",
     "JAVA_TOOL_OPTIONS",

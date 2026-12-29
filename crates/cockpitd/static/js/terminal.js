@@ -997,7 +997,7 @@ export function renderSuspendedPopover() {
     const main = document.createElement("div");
     main.className = "suspended-row-main";
     const kindPrefix = s.kind === "acp" ? "✦ " : "";
-    const subLabel = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+    const subLabel = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (s.command || "shell");
     main.innerHTML = `<span class="suspended-row-title">${kindPrefix}${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span><span class="suspended-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")} · ${escapeHtml(subLabel)}</span>`;
     const actions = document.createElement("div");
     actions.style.cssText = "display:flex;gap:4px;flex-shrink:0";

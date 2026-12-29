@@ -645,10 +645,10 @@
       </div>
       <div id="sess-acp-fields" style="display:none;flex-direction:column;gap:8px">
         <div class="row-2">
-          <div class="field"><label>Default Model (optional)</label><input id="sess-acp-model" placeholder="Provider default" /></div>
-          <div class="field"><label>Default Mode (optional)</label><input id="sess-acp-mode" placeholder="Provider default" /></div>
+          <div class="field"><label>Default Model (optional)</label><input id="sess-acp-model" placeholder="Agent default" /></div>
+          <div class="field"><label>Default Mode (optional)</label><input id="sess-acp-mode" placeholder="Agent default" /></div>
         </div>
-        <div class="field"><label>Thought Level (optional)</label><input id="sess-acp-thought" placeholder="Provider default" /></div>
+        <div class="field"><label>Thought Level (optional)</label><input id="sess-acp-thought" placeholder="Agent default" /></div>
       </div>
       <div class="row-2">
         <div class="field"><label>Arguments (optional)</label><input id="sess-args" placeholder="e.g. --model pro" /></div>
@@ -788,9 +788,23 @@
           <div class="field"><label>Icon</label><input id="prof-icon" value="⚡" maxlength="4" style="text-align:center" /></div>
           <div class="field"><label>Profile Name</label><input id="prof-name" placeholder="e.g. Agy Rust" /></div>
         </div>
+        <div class="field">
+          <label>Session Kind</label>
+          <select id="prof-kind" data-change-action="prof-kind-change">
+            <option value="tmux">⌨️ Terminal (tmux)</option>
+            <option value="acp">✦ Agent (ACP)</option>
+          </select>
+        </div>
         <div class="row-2">
-          <div class="field"><label>Command</label><input id="prof-cmd" placeholder="e.g. bash, agy, gemini" /></div>
+          <div class="field" id="prof-cmd-field"><label>Command</label><input id="prof-cmd" placeholder="e.g. bash, agy, gemini" /></div>
           <div class="field"><label>Arguments</label><input id="prof-args" placeholder="e.g. --model pro" /></div>
+        </div>
+        <div id="prof-acp-fields" style="display:none;flex-direction:column;gap:8px">
+          <div class="row-2">
+            <div class="field"><label>Default Model (optional)</label><input id="prof-acp-model" placeholder="Agent default" /></div>
+            <div class="field"><label>Default Mode (optional)</label><input id="prof-acp-mode" placeholder="Agent default" /></div>
+          </div>
+          <div class="field"><label>Thought Level (optional)</label><input id="prof-acp-thought" placeholder="Agent default" /></div>
         </div>
         <div class="field"><label>Default Directory (optional)</label><input id="prof-dir" placeholder="/path/to/project" /></div>
         <div class="field">

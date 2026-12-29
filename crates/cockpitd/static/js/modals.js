@@ -363,18 +363,24 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
   document.getElementById("sess-modal").classList.add("open");
 }
 
-export function setSessionWizardKind(kind) {
+export function setSessionWizardKind(kind, opts = {}) {
   const isAcp = kind === "acp";
+  const nextKind = isAcp ? "acp" : "tmux";
+  const prevKind = document.querySelector("#sess-kind-toggle .seg-btn.active")?.dataset.arg || "tmux";
   document.querySelectorAll("#sess-kind-toggle .seg-btn").forEach((btn) => {
-    btn.classList.toggle("active", (btn.dataset.arg || "tmux") === (isAcp ? "acp" : "tmux"));
+    btn.classList.toggle("active", (btn.dataset.arg || "tmux") === nextKind);
   });
   const acpFields = document.getElementById("sess-acp-fields");
   if (acpFields) acpFields.style.display = isAcp ? "flex" : "none";
   const cmdLabel = document.querySelector("#sess-cmd-field label");
   if (cmdLabel) cmdLabel.textContent = isAcp ? "ACP Command" : "Command (blank = shell)";
   const cmdInput = document.getElementById("sess-cmd");
-  if (cmdInput) cmdInput.placeholder = isAcp ? "e.g. agy / gemini / claude-code-acp" : "bash / agy / gemini";
   const argsInput = document.getElementById("sess-args");
+  if (!opts.keepFields && prevKind !== nextKind) {
+    if (cmdInput) cmdInput.value = "";
+    if (argsInput) argsInput.value = "";
+  }
+  if (cmdInput) cmdInput.placeholder = isAcp ? "e.g. agy / gemini / claude-code-acp" : "bash / agy / gemini";
   if (argsInput) argsInput.placeholder = isAcp ? "e.g. acp or --acp" : "e.g. --model pro";
   const toggleDisplay = (el, hide) => {
     if (el) el.style.display = hide ? "none" : "";
@@ -540,7 +546,7 @@ export function applyPreset(preset) {
   envWrap.innerHTML = "";
   for (const [k, v] of Object.entries(preset.env || {})) addEnvRow("env-rows", k, v);
   if (preset.kind === "acp" || preset.acp) {
-    setSessionWizardKind("acp");
+    setSessionWizardKind("acp", { keepFields: true });
     const cmdInput = document.getElementById("sess-cmd");
     const argsInput = document.getElementById("sess-args");
     const model = document.getElementById("sess-acp-model");
@@ -552,7 +558,13 @@ export function applyPreset(preset) {
     if (mode) mode.value = preset.acp?.default_mode || "";
     if (thought) thought.value = preset.acp?.default_thought_level || "";
   } else {
-    setSessionWizardKind("tmux");
+    setSessionWizardKind("tmux", { keepFields: true });
+    const model = document.getElementById("sess-acp-model");
+    const mode = document.getElementById("sess-acp-mode");
+    const thought = document.getElementById("sess-acp-thought");
+    if (model) model.value = "";
+    if (mode) mode.value = "";
+    if (thought) thought.value = "";
   }
 }
 
@@ -946,25 +958,54 @@ export function renderProfilesGrid() {
   }
 }
 
+export function setProfileFormKind(kind) {
+  const isAcp = kind === "acp";
+  const kindSel = document.getElementById("prof-kind");
+  if (kindSel && kindSel.value !== (isAcp ? "acp" : "tmux")) {
+    kindSel.value = isAcp ? "acp" : "tmux";
+  }
+  const acpFields = document.getElementById("prof-acp-fields");
+  if (acpFields) acpFields.style.display = isAcp ? "flex" : "none";
+  const cmdLabel = document.querySelector("#prof-cmd-field label");
+  if (cmdLabel) cmdLabel.textContent = isAcp ? "ACP Command" : "Command";
+  const cmdInput = document.getElementById("prof-cmd");
+  if (cmdInput) cmdInput.placeholder = isAcp ? "e.g. agy / gemini / claude-code-acp" : "e.g. bash, agy, gemini";
+  const argsInput = document.getElementById("prof-args");
+  if (argsInput) argsInput.placeholder = isAcp ? "e.g. acp or --acp" : "e.g. --model pro";
+  const toggleDisplay = (el, hide) => {
+    if (el) el.style.display = hide ? "none" : "";
+  };
+  toggleDisplay(document.getElementById("prof-mouse")?.closest("label"), isAcp);
+  toggleDisplay(document.getElementById("prof-image-paste")?.closest("label"), isAcp);
+  toggleDisplay(document.getElementById("prof-image-paste-mode")?.closest(".field"), isAcp);
+  toggleDisplay(document.getElementById("prof-agent-details"), isAcp);
+}
+
 export function openProfileForm(profile) {
   const form = document.getElementById("profile-form-card");
   form.classList.add("open");
   document.getElementById("prof-env-rows").innerHTML = "";
   const editIdEl = document.getElementById("prof-edit-id");
   if (profile) {
-    editIdEl.dataset.kind = profile.kind || "tmux";
+    const kind = profile.kind || "tmux";
+    const isAcpProf = kind === "acp";
     editIdEl.dataset.acp = profile.acp ? JSON.stringify(profile.acp) : "";
     document.getElementById("profile-form-title").textContent = `Edit Profile: ${profile.name}`;
     editIdEl.value = profile.id;
     document.getElementById("prof-icon").value = profile.icon || "⚡";
     document.getElementById("prof-name").value = profile.name;
-    const isAcpProf = (profile.kind || "tmux") === "acp";
     document.getElementById("prof-cmd").value = isAcpProf
       ? (profile.acp?.command || profile.command || "")
       : (profile.command || "");
     document.getElementById("prof-args").value = isAcpProf
       ? (profile.acp?.args || []).join(" ")
       : (profile.args || []).join(" ");
+    const acpModel = document.getElementById("prof-acp-model");
+    const acpMode = document.getElementById("prof-acp-mode");
+    const acpThought = document.getElementById("prof-acp-thought");
+    if (acpModel) acpModel.value = profile.acp?.default_model || "";
+    if (acpMode) acpMode.value = profile.acp?.default_mode || "";
+    if (acpThought) acpThought.value = profile.acp?.default_thought_level || "";
     document.getElementById("prof-dir").value = profile.default_dir || "";
     document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
     document.getElementById("prof-image-paste").checked = Boolean(profile.supports_image_paste);
@@ -972,8 +1013,8 @@ export function openProfileForm(profile) {
     writeAgentBehaviorFields("prof-agent", profile.agent);
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
+    setProfileFormKind(kind);
   } else {
-    editIdEl.dataset.kind = "tmux";
     editIdEl.dataset.acp = "";
     document.getElementById("profile-form-title").textContent = "Create New Profile";
     editIdEl.value = "";
@@ -981,12 +1022,19 @@ export function openProfileForm(profile) {
     document.getElementById("prof-name").value = "";
     document.getElementById("prof-cmd").value = "";
     document.getElementById("prof-args").value = "";
+    const acpModel = document.getElementById("prof-acp-model");
+    const acpMode = document.getElementById("prof-acp-mode");
+    const acpThought = document.getElementById("prof-acp-thought");
+    if (acpModel) acpModel.value = "";
+    if (acpMode) acpMode.value = "";
+    if (acpThought) acpThought.value = "";
     document.getElementById("prof-dir").value = "";
     document.getElementById("prof-mouse").checked = true;
     document.getElementById("prof-image-paste").checked = false;
     document.getElementById("prof-image-paste-mode").value = "auto";
     writeAgentBehaviorFields("prof-agent", null);
     renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
+    setProfileFormKind("tmux");
   }
 }
 
@@ -997,17 +1045,21 @@ export function closeProfileForm() {
 export async function saveProfileForm() {
   const editIdEl = document.getElementById("prof-edit-id");
   const editId = editIdEl.value.trim();
-  const kind = editIdEl.dataset.kind || "tmux";
+  const kind = document.getElementById("prof-kind")?.value || "tmux";
   const rawCmd = document.getElementById("prof-cmd").value.trim();
   const rawArgs = document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean);
   let acp = null;
   if (kind === "acp") {
     if (!rawCmd) { alert("ACP command is required."); return; }
-    const existingAcp = editIdEl.dataset.acp ? JSON.parse(editIdEl.dataset.acp) : {};
+    const defaultModel = document.getElementById("prof-acp-model")?.value.trim() || null;
+    const defaultMode = document.getElementById("prof-acp-mode")?.value.trim() || null;
+    const defaultThought = document.getElementById("prof-acp-thought")?.value.trim() || null;
     acp = {
-      ...existingAcp,
       command: rawCmd,
       args: rawArgs,
+      default_model: defaultModel,
+      default_mode: defaultMode,
+      default_thought_level: defaultThought,
     };
   }
   const payload = {
@@ -1444,7 +1496,7 @@ export async function renderArchiveResults() {
     } else if (r.kind === "suspended") {
       const s = r.item;
       const kindPrefix = s.kind === "acp" ? "✦ " : "";
-      const subCmd = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+      const subCmd = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (s.command || "shell");
       main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">⏸ Suspended</span><strong>${kindPrefix}${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(subCmd)}</div>`;
       if (s.kind === "acp") {
         const viewBtn = document.createElement("button");
@@ -1477,7 +1529,7 @@ export async function renderArchiveResults() {
     } else {
       const s = r.item;
       const kindPrefix = s.kind === "acp" ? "✦ " : "";
-      const subCmd = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+      const subCmd = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (s.command || "shell");
       main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">🟢 Live</span><strong>${kindPrefix}${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(subCmd)}</div>`;
       const focusBtn = document.createElement("button");
       focusBtn.type = "button";

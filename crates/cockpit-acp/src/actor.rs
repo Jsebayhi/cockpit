@@ -352,6 +352,12 @@ pub struct AcpHandle {
 
 impl AcpHandle {
     pub async fn spawn(args: AcpSpawnArgs) -> Result<(Self, Vec<String>), AcpError> {
+        if args.command.trim().is_empty()
+            || args.command.chars().any(char::is_control)
+            || args.args.iter().any(|a| a.contains('\0'))
+        {
+            return Err(AcpError::Protocol("invalid ACP command or args".to_owned()));
+        }
         let cmd = build_acp_command(
             &args.command,
             &args.args,
@@ -646,7 +652,8 @@ impl AcpHandle {
                                 let _ = store.flush();
                             }
                             if !closed {
-                                if let Some(usage_val) = val.get("usage") {
+                                if let Some(usage_val) = val.get("usage").filter(|v| v.is_object())
+                                {
                                     apply_usage_fields(&mut guard.token_usage, usage_val);
                                     guard.push_event(
                                         "usage_update",
@@ -1015,7 +1022,7 @@ impl AcpHandle {
         let mut guard = self.shared.lock().await;
         if let Some(models) = val.get("models") {
             if let Some(current) = models.get("currentModelId").and_then(Value::as_str) {
-                guard.current_model = Some(current.to_owned());
+                guard.current_model = Some(cap_metadata_string(current));
             }
             if let Some(avail) = models.get("availableModels").and_then(Value::as_array) {
                 guard.available_models = cap_and_redact_array(avail);
@@ -1023,7 +1030,7 @@ impl AcpHandle {
         }
         if let Some(modes) = val.get("modes") {
             if let Some(current) = modes.get("currentModeId").and_then(Value::as_str) {
-                guard.current_mode = Some(current.to_owned());
+                guard.current_mode = Some(cap_metadata_string(current));
             }
             if let Some(avail) = modes.get("availableModes").and_then(Value::as_array) {
                 guard.available_modes = cap_and_redact_array(avail);
@@ -1054,7 +1061,7 @@ impl AcpHandle {
             }
             "current_mode_update" => {
                 if let Some(mode_id) = update.get("currentModeId").and_then(Value::as_str) {
-                    guard.current_mode = Some(mode_id.to_owned());
+                    guard.current_mode = Some(cap_metadata_string(mode_id));
                 }
             }
             "config_option_update" => {
@@ -1087,20 +1094,28 @@ impl AcpHandle {
             .as_ref()
             .and_then(|tc| tc.get("title"))
             .and_then(Value::as_str)
-            .map(redact_sensitive);
+            .map(|s| cap_metadata_string(&redact_sensitive(s)));
+        if let Some(tc) = tool_call.as_ref() {
+            if serde_json::to_string(tc).map_or(0, |s| s.len()) > MAX_CHUNK_BYTES {
+                tool_call = Some(json!({ "truncated": true }));
+            }
+        }
         let options: Vec<PermissionOptionView> = params
             .get("options")
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
+                    .take(32)
                     .filter_map(|item| {
-                        let option_id = item.get("optionId")?.as_str()?.to_owned();
+                        let option_id = cap_metadata_string(item.get("optionId")?.as_str()?);
                         let name = item
                             .get("name")
                             .and_then(Value::as_str)
-                            .unwrap_or(&option_id)
-                            .to_owned();
-                        let kind = item.get("kind").and_then(Value::as_str).map(str::to_owned);
+                            .map_or_else(|| option_id.clone(), cap_metadata_string);
+                        let kind = item
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .map(cap_metadata_string);
                         Some(PermissionOptionView {
                             option_id,
                             name,
@@ -1222,7 +1237,6 @@ impl AcpHandle {
 fn apply_usage_fields(usage: &mut TokenUsage, obj: &Value) {
     usage.input_tokens = obj
         .get("inputTokens")
-        .or_else(|| obj.get("used"))
         .and_then(Value::as_u64)
         .or(usage.input_tokens);
     usage.output_tokens = obj
@@ -1241,6 +1255,17 @@ fn apply_usage_fields(usage: &mut TokenUsage, obj: &Value) {
         .or(usage.context_limit);
 }
 
+fn cap_metadata_string(s: &str) -> String {
+    if s.len() <= 256 {
+        return s.to_owned();
+    }
+    let mut end = 256;
+    while end > 0 && !s.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    s.get(..end).unwrap_or_default().to_owned()
+}
+
 fn apply_config_options(guard: &mut SharedState, opts: &[Value]) -> Vec<Value> {
     let capped = cap_and_redact_array(opts);
     for opt in &capped {
@@ -1249,11 +1274,11 @@ fn apply_config_options(guard: &mut SharedState, opts: &[Value]) -> Vec<Value> {
         let cur = opt.get("currentValue").and_then(Value::as_str);
         if let Some(value) = cur {
             if id == Some("thought_level") {
-                guard.current_thought_level = Some(value.to_owned());
+                guard.current_thought_level = Some(cap_metadata_string(value));
             } else if category == Some("model") || id == Some("model") {
-                guard.current_model = Some(value.to_owned());
+                guard.current_model = Some(cap_metadata_string(value));
             } else if category == Some("mode") || id == Some("mode") {
-                guard.current_mode = Some(value.to_owned());
+                guard.current_mode = Some(cap_metadata_string(value));
             }
         }
     }
@@ -1262,15 +1287,19 @@ fn apply_config_options(guard: &mut SharedState, opts: &[Value]) -> Vec<Value> {
 }
 
 fn cap_and_redact_array(items: &[Value]) -> Vec<Value> {
-    items
-        .iter()
-        .take(MAX_METADATA_ITEMS)
-        .cloned()
-        .map(|mut item| {
-            redact_json_value(&mut item);
-            item
-        })
-        .collect()
+    let mut out = Vec::with_capacity(items.len().min(MAX_METADATA_ITEMS));
+    let mut total_bytes = 0_usize;
+    for raw in items.iter().take(MAX_METADATA_ITEMS) {
+        let mut item = raw.clone();
+        redact_json_value(&mut item);
+        let item_bytes = serde_json::to_string(&item).map_or(0, |s| s.len());
+        if total_bytes.saturating_add(item_bytes) > MAX_CHUNK_BYTES {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(item_bytes);
+        out.push(item);
+    }
+    out
 }
 
 fn spawn_stdout_reader(

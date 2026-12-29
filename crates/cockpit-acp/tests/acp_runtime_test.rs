@@ -144,6 +144,14 @@ fn denied_env_keys_match_loader_injection_set() {
         "PATH",
         "HOME",
         "ENV",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "OPENSSL_CONF",
+        "OPENSSL_ENGINES",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SHELLOPTS",
+        "IFS",
+        "GCONV_PATH",
         "ld_preload",
     ] {
         assert!(is_denied_env_key(key), "expected denied: {key}");
@@ -734,8 +742,38 @@ done
     assert_eq!(snap.current_thought_level.as_deref(), Some("high"));
     assert_eq!(snap.token_usage.context_limit, Some(200_000));
     assert_eq!(snap.token_usage.total_tokens, Some(4096));
+    assert_eq!(snap.token_usage.input_tokens, None);
     assert_eq!(snap.available_commands.len(), 1);
     handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_handle_spawn_rejects_empty_control_or_nul_command_and_args(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("spawn-validation")?;
+    for (command, extra_args) in [
+        ("   ", vec![]),
+        ("agy\n--bad", vec![]),
+        ("agy", vec!["--bad\0arg".to_owned()]),
+    ] {
+        let res = AcpHandle::spawn(AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: command.to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: extra_args,
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        })
+        .await;
+        assert!(matches!(res, Err(AcpError::Protocol(_))));
+    }
     Ok(())
 }
 

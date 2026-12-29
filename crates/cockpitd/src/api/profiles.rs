@@ -72,11 +72,21 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
     crate::api::sessions::validate_env(&req.env)?;
     let acp = if req.kind == SessionKind::Acp {
         crate::api::sessions::validate_acp_env(&req.env)?;
-        let cfg = req.acp.unwrap_or_default();
+        let cfg = req.acp.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "acp configuration is required for ACP profiles",
+            )
+        })?;
         crate::api::sessions::validate_acp_config(&cfg)?;
         Some(cfg)
     } else {
         None
+    };
+    let command = if req.kind == SessionKind::Acp {
+        String::new()
+    } else {
+        req.command.trim().to_owned()
     };
     let notify_on =
         crate::api::sessions::normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
@@ -86,7 +96,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         icon,
         kind: req.kind,
         acp,
-        command: req.command.trim().to_owned(),
+        command,
         args,
         default_dir,
         env: req.env,

@@ -293,7 +293,36 @@ pub struct AcpProfileConfig {
 impl From<AcpProfileConfigWire> for AcpProfileConfig {
     fn from(wire: AcpProfileConfigWire) -> Self {
         let (command, args) = match wire.command {
-            Some(cmd) => (cmd.trim().to_owned(), wire.args.unwrap_or_default()),
+            Some(cmd) if !cmd.trim().is_empty() => {
+                (cmd.trim().to_owned(), wire.args.unwrap_or_default())
+            }
+            Some(_)
+                if wire
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|p| !p.is_empty()) =>
+            {
+                match wire.provider.as_deref().map(str::trim) {
+                    Some("gemini") => {
+                        let args = match wire.args {
+                            Some(a) if !a.is_empty() => a,
+                            _ => vec!["--acp".to_owned()],
+                        };
+                        ("gemini".to_owned(), args)
+                    }
+                    Some("agy") => {
+                        let args = match wire.args {
+                            Some(a) if !a.is_empty() => a,
+                            _ => vec!["acp".to_owned()],
+                        };
+                        ("agy".to_owned(), args)
+                    }
+                    Some(other) => (other.to_owned(), wire.args.unwrap_or_default()),
+                    None => (String::new(), wire.args.unwrap_or_default()),
+                }
+            }
+            Some(_) => (String::new(), wire.args.unwrap_or_default()),
             None => match wire.provider.as_deref().map(str::trim) {
                 Some("gemini") => {
                     let args = match wire.args {
