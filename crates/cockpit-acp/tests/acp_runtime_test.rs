@@ -1,0 +1,351 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use cockpit_acp::actor::AcpSpawnArgs;
+use cockpit_acp::protocol::{initialize_params, redact_json_value};
+use cockpit_acp::{
+    delete_transcript, is_denied_env_key, read_bounded_line, read_transcript_page,
+    redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError, AcpHandle, BoundedLine,
+    PermissionReply, TranscriptEntry, TranscriptStore, MAX_INCOMING_LINE_BYTES,
+};
+use cockpit_core::{AcpProvider, SessionId};
+use serde_json::json;
+use tokio::io::BufReader;
+use tokio::process::Command;
+use uuid::Uuid;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Result<Self, std::io::Error> {
+        let path = std::env::temp_dir().join(format!("cockpit-acp-{label}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[tokio::test]
+async fn read_bounded_line_accepts_normal_and_rejects_oversize(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let input = b"{\"ok\":true}\n";
+    let mut reader = BufReader::new(std::io::Cursor::new(&input[..]));
+    let mut buf = Vec::new();
+    let res = read_bounded_line(&mut reader, &mut buf, 1024).await?;
+    assert_eq!(res, BoundedLine::Line);
+    assert_eq!(buf, input);
+    let eof = read_bounded_line(&mut reader, &mut buf, 1024).await?;
+    assert_eq!(eof, BoundedLine::Eof);
+
+    let mut huge = vec![b'a'; MAX_INCOMING_LINE_BYTES.saturating_add(128)];
+    huge.push(b'\n');
+    let mut huge_reader = BufReader::new(std::io::Cursor::new(huge));
+    let mut bounded_buf = Vec::new();
+    let status =
+        read_bounded_line(&mut huge_reader, &mut bounded_buf, MAX_INCOMING_LINE_BYTES).await?;
+    assert_eq!(status, BoundedLine::TooLong);
+    assert!(bounded_buf.is_empty());
+    Ok(())
+}
+
+#[test]
+fn redact_sensitive_scrubs_all_secret_families() {
+    let secrets = [
+        "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----",
+        "https://alice:supersecret@example.com/repo",
+        "Authorization: Bearer abcdef123456",
+        "Authorization: Basic dXNlcjpwYXNz",
+        "token=ya29.a0AfH6SMFakeToken",
+        "refresh=1//0gFakeRefreshToken",
+        "key=AIzaSyFakeGoogleKey12345",
+        "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig",
+        "gh=ghp_FakeGitHubPat123456",
+        "gh=gho_FakeGitHubOauth123",
+        "gh=ghu_FakeGitHubUser1234",
+        "gh=ghs_FakeGitHubServer12",
+        "gh=github_pat_FakeFineGrained123",
+        "gl=glpat-FakeGitLabToken123",
+        "ai=sk-ant-FakeAnthropicKey123",
+        "ai=sk-FakeOpenAiKey1234567",
+        "aws=AKIAIOSFODNN7EXAMPLE",
+        "aws=ASIAIOSFODNN7EXAMPLE",
+        "cookie=__Host-cockpit_lan=deadbeefcafe",
+    ];
+    let markers = [
+        "MIIEvgIBADANBg",
+        "supersecret",
+        "abcdef123456",
+        "dXNlcjpwYXNz",
+        "a0AfH6SMFakeToken",
+        "0gFakeRefreshToken",
+        "SyFakeGoogleKey12345",
+        "eyJzdWIiOiIxIn0",
+        "FakeGitHubPat123456",
+        "FakeGitHubOauth123",
+        "FakeGitHubUser1234",
+        "FakeGitHubServer12",
+        "FakeFineGrained123",
+        "FakeGitLabToken123",
+        "FakeAnthropicKey123",
+        "FakeOpenAiKey1234567",
+        "IOSFODNN7EXAMPLE",
+        "IOSFODNN7EXAMPLE",
+        "deadbeefcafe",
+    ];
+    for (raw, marker) in secrets.iter().zip(markers.iter()) {
+        let scrubbed = redact_sensitive(raw);
+        assert!(
+            !scrubbed.contains(marker),
+            "secret marker leaked for input: {raw} -> {scrubbed}"
+        );
+    }
+
+    let mut payload = json!({
+        "nested": {
+            "header": "Bearer topsecret999"
+        },
+        "list": ["https://bob:pass123@host.local"]
+    });
+    redact_json_value(&mut payload);
+    let serialized = serde_json::to_string(&payload).unwrap_or_default();
+    assert!(!serialized.contains("topsecret999"));
+    assert!(!serialized.contains("pass123"));
+}
+
+#[test]
+fn denied_env_keys_match_loader_injection_set() {
+    for key in [
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FRAMEWORK_PATH",
+        "NODE_OPTIONS",
+        "PYTHONPATH",
+        "RUBYOPT",
+        "BASH_ENV",
+        "ld_preload",
+    ] {
+        assert!(is_denied_env_key(key), "expected denied: {key}");
+    }
+    assert!(!is_denied_env_key("COCKPIT_TEST_OK"));
+    assert!(!is_denied_env_key("PATH"));
+}
+
+#[test]
+fn transcript_store_coalesces_redacts_paginates_and_sweeps(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("transcript")?;
+    let dir = tmp.path().join("transcripts");
+    let sid = SessionId::new();
+    let orphan_sid = SessionId::new();
+
+    {
+        let mut store = TranscriptStore::open(&dir, sid)?;
+        let dir_mode = fs::metadata(&dir)?.permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let file_mode = fs::metadata(store.path())?.permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+
+        store.append(TranscriptEntry {
+            seq: 1,
+            ts_ms: 100,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "Hello " } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 2,
+            ts_ms: 110,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "world! Bearer secret123" } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 3,
+            ts_ms: 120,
+            kind: "agent_thought_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "think 1 " } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 4,
+            ts_ms: 130,
+            kind: "agent_thought_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "think 2" } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 5,
+            ts_ms: 140,
+            kind: "turn_end".to_owned(),
+            payload: json!({ "stopReason": "end_turn" }),
+        })?;
+        store.flush()?;
+    }
+
+    let raw = fs::read_to_string(transcript_path(&dir, sid))?;
+    assert!(!raw.contains("secret123"));
+    assert_eq!(raw.lines().count(), 3);
+
+    let page1 = read_transcript_page(&dir, sid, None, 2)?;
+    assert_eq!(page1.entries.len(), 2);
+    assert!(page1.has_more);
+    let page2 = read_transcript_page(&dir, sid, page1.next_before_seq, 2)?;
+    assert_eq!(page2.entries.len(), 1);
+    assert!(!page2.has_more);
+
+    let mut orphan_store = TranscriptStore::open(&dir, orphan_sid)?;
+    orphan_store.append(TranscriptEntry {
+        seq: 1,
+        ts_ms: 1,
+        kind: "turn_end".to_owned(),
+        payload: json!({}),
+    })?;
+    orphan_store.flush()?;
+    drop(orphan_store);
+
+    let mut known = HashSet::new();
+    known.insert(sid);
+    let swept = sweep_orphan_transcripts(&dir, &known)?;
+    assert_eq!(swept, 1);
+    assert!(transcript_path(&dir, sid).exists());
+    assert!(!transcript_path(&dir, orphan_sid).exists());
+
+    delete_transcript(&dir, sid)?;
+    assert!(!transcript_path(&dir, sid).exists());
+    Ok(())
+}
+
+#[test]
+fn initialize_params_disable_client_fs_and_terminal() {
+    let params = initialize_params();
+    assert_eq!(
+        params
+            .pointer("/clientCapabilities/fs/readTextFile")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        params
+            .pointer("/clientCapabilities/fs/writeTextFile")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        params
+            .pointer("/clientCapabilities/terminal")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn mock_acp_handles_handshake_permission_cancel_and_shutdown(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("mock-acp")?;
+    let script_path = tmp.path().join("mock_acp.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-1","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"Model One"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"toolCall":{"title":"Run ls"},"options":[{"optionId":"allow_once","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"streaming while permission pending"}}}}\n'
+      ;;
+    *'"method":"session/cancel"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "999"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let session_id = SessionId::new();
+    let args = AcpSpawnArgs {
+        session_id,
+        provider: AcpProvider::Agy,
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: tmp.path().join("transcripts"),
+        resume_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+    };
+
+    let (handle, warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    assert!(warnings.is_empty());
+
+    handle.send_prompt("hello").await?;
+
+    let mut perm_id = None;
+    let mut saw_stream = false;
+    for _ in 0..40 {
+        let snap = handle.snapshot().await;
+        if let Some(p) = snap.pending_permissions.first() {
+            perm_id = Some(p.id);
+        }
+        if snap
+            .recent_events
+            .iter()
+            .any(|e| e.kind == "agent_message_chunk")
+        {
+            saw_stream = true;
+        }
+        if perm_id.is_some() && saw_stream {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let pid = perm_id.ok_or("expected pending permission")?;
+    assert!(saw_stream);
+
+    let bad = handle
+        .reply_permission(
+            pid,
+            PermissionReply::Selected {
+                option_id: "bogus".to_owned(),
+            },
+        )
+        .await;
+    assert!(matches!(bad, Err(AcpError::InvalidPermissionOption)));
+
+    handle.cancel().await?;
+
+    let after_cancel = handle
+        .reply_permission(pid, PermissionReply::Cancelled)
+        .await;
+    assert!(matches!(after_cancel, Err(AcpError::PermissionNotFound)));
+
+    handle.shutdown().await;
+    Ok(())
+}

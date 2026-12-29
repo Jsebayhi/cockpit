@@ -4,6 +4,7 @@ members = [
     "crates/cockpit-core",
     "crates/cockpit-session",
     "crates/cockpit-ingress",
+    "crates/cockpit-acp",
     "crates/cockpitd",
     "crates/cockpit-testing",
 ]
@@ -35,6 +36,7 @@ arithmetic_side_effects = "warn"
 cockpit-core = { path = "crates/cockpit-core" }
 cockpit-session = { path = "crates/cockpit-session" }
 cockpit-ingress = { path = "crates/cockpit-ingress" }
+cockpit-acp = { path = "crates/cockpit-acp" }
 cockpitd = { path = "crates/cockpitd" }
 axum = { version = "0.8", features = ["ws"] }
 argon2 = "0.5"
@@ -51,7 +53,7 @@ rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "fs", "io-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
