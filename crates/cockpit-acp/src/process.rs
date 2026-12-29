@@ -5,31 +5,68 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use cockpit_core::AcpProvider;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
-use crate::protocol::redact_sensitive;
+use crate::protocol::{read_bounded_line, redact_sensitive, BoundedLine};
 
 pub const MAX_STDERR_LINES: usize = 200;
+const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 
-const DENIED_ENV_KEYS: [&str; 9] = [
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FRAMEWORK_PATH",
-    "NODE_OPTIONS",
-    "PYTHONPATH",
-    "RUBYOPT",
+const DENIED_ENV_KEYS: [&str; 15] = [
+    "PATH",
+    "ENV",
     "BASH_ENV",
+    "HOME",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_PATH",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+];
+
+const DENIED_ENV_PREFIXES: [&str; 7] = [
+    "LD_",
+    "DYLD_",
+    "BASH_FUNC_",
+    "PYTHON",
+    "PERL",
+    "GIT_",
+    "XDG_",
 ];
 
 #[must_use]
 pub fn is_denied_env_key(key: &str) -> bool {
-    DENIED_ENV_KEYS
+    let trimmed = key.trim();
+    if DENIED_ENV_KEYS
         .iter()
-        .any(|denied| denied.eq_ignore_ascii_case(key))
+        .any(|denied| denied.eq_ignore_ascii_case(trimmed))
+    {
+        return true;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    DENIED_ENV_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+}
+
+fn resolve_program_path(program: &str) -> String {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    program.to_owned()
 }
 
 fn has_systemd_user_scope() -> bool {
@@ -49,24 +86,24 @@ fn has_systemd_user_scope() -> bool {
 #[must_use]
 pub fn build_acp_command(
     provider: AcpProvider,
-    extra_args: &[String],
+    _extra_args: &[String],
     cwd: Option<&Path>,
     env: &HashMap<String, String>,
 ) -> Command {
-    let (program, base_arg) = match provider {
+    let (program_name, base_arg) = match provider {
         AcpProvider::Agy => ("agy", "acp"),
         AcpProvider::Gemini => ("gemini", "--acp"),
     };
+    let program = resolve_program_path(program_name);
     let mut cmd = if has_systemd_user_scope() {
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--scope", "--quiet", "--", program, base_arg]);
+        c.args(["--user", "--scope", "--quiet", "--", &program, base_arg]);
         c
     } else {
-        let mut c = Command::new(program);
+        let mut c = Command::new(&program);
         c.arg(base_arg);
         c
     };
-    cmd.args(extra_args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -79,7 +116,8 @@ pub fn build_acp_command(
             cmd.env(trimmed, v);
         }
     }
-    cmd.stdin(Stdio::piped())
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
@@ -111,14 +149,33 @@ impl AcpChildProcess {
         let stderr_ring = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)));
         let ring_clone = Arc::clone(&stderr_ring);
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                let clean = redact_sensitive(&line);
-                let mut ring = ring_clone.lock().await;
-                if ring.len() >= MAX_STDERR_LINES {
-                    ring.pop_front();
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::with_capacity(1024);
+            loop {
+                let Ok(status) =
+                    read_bounded_line(&mut reader, &mut buf, MAX_STDERR_LINE_BYTES).await
+                else {
+                    break;
+                };
+                match status {
+                    BoundedLine::Eof => break,
+                    BoundedLine::TooLong => {
+                        let mut ring = ring_clone.lock().await;
+                        if ring.len() >= MAX_STDERR_LINES {
+                            ring.pop_front();
+                        }
+                        ring.push_back("[stderr line truncated]".to_owned());
+                    }
+                    BoundedLine::Line => {
+                        let line = String::from_utf8_lossy(&buf);
+                        let clean = redact_sensitive(line.trim_end_matches(['\r', '\n']));
+                        let mut ring = ring_clone.lock().await;
+                        if ring.len() >= MAX_STDERR_LINES {
+                            ring.pop_front();
+                        }
+                        ring.push_back(clean);
+                    }
                 }
-                ring.push_back(clean);
             }
         });
 

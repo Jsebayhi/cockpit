@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cockpit_core::{AcpProfileConfig, SessionId};
 use tokio::sync::RwLock;
+use tokio::task::JoinSet;
 
-use crate::actor::{AcpError, AcpHandle, AcpNotifyCallback, AcpSpawnArgs};
+use crate::actor::{AcpError, AcpExitCallback, AcpHandle, AcpNotifyCallback, AcpSpawnArgs};
 
 pub const MAX_LIVE_ACP_SESSIONS: usize = 8;
 
@@ -26,16 +28,28 @@ pub struct AcpStartResult {
 }
 
 pub struct AcpRuntime {
-    sessions: RwLock<HashMap<SessionId, AcpHandle>>,
+    sessions: Arc<RwLock<HashMap<SessionId, AcpHandle>>>,
+    in_flight_spawns: AtomicUsize,
     transcripts_dir: PathBuf,
     notify_cb: Mutex<Option<AcpNotifyCallback>>,
+}
+
+struct SpawnSlotGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for SpawnSlotGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl AcpRuntime {
     #[must_use]
     pub fn new(transcripts_dir: PathBuf, notify_cb: Option<AcpNotifyCallback>) -> Self {
         Self {
-            sessions: RwLock::new(HashMap::new()),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            in_flight_spawns: AtomicUsize::new(0),
             transcripts_dir,
             notify_cb: Mutex::new(notify_cb),
         }
@@ -53,7 +67,20 @@ impl AcpRuntime {
     }
 
     pub async fn live_session_ids(&self) -> HashSet<SessionId> {
-        self.sessions.read().await.keys().copied().collect()
+        let entries: Vec<(SessionId, AcpHandle)> = self
+            .sessions
+            .read()
+            .await
+            .iter()
+            .map(|(id, h)| (*id, h.clone()))
+            .collect();
+        let mut live = HashSet::new();
+        for (id, handle) in entries {
+            if !handle.is_closed().await {
+                live.insert(id);
+            }
+        }
+        live
     }
 
     #[doc(hidden)]
@@ -80,9 +107,15 @@ impl AcpRuntime {
     }
 
     async fn start_internal(&self, launch: AcpSessionLaunch) -> Result<AcpStartResult, AcpError> {
+        let prev_in_flight = self.in_flight_spawns.fetch_add(1, Ordering::AcqRel);
+        let _slot = SpawnSlotGuard {
+            counter: &self.in_flight_spawns,
+        };
         {
             let guard = self.sessions.read().await;
-            if guard.len() >= MAX_LIVE_ACP_SESSIONS && !guard.contains_key(&launch.session_id) {
+            let live_count = guard.len();
+            let replacing = guard.contains_key(&launch.session_id);
+            if !replacing && live_count.saturating_add(prev_in_flight) >= MAX_LIVE_ACP_SESSIONS {
                 return Err(AcpError::LimitReached(MAX_LIVE_ACP_SESSIONS));
             }
         }
@@ -94,6 +127,19 @@ impl AcpRuntime {
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(Arc::clone));
+        let sessions_ref = Arc::clone(&self.sessions);
+        let on_exit: AcpExitCallback = Arc::new(move |sid, exited_instance_id| {
+            let sessions = Arc::clone(&sessions_ref);
+            tokio::spawn(async move {
+                let mut guard = sessions.write().await;
+                if guard
+                    .get(&sid)
+                    .is_some_and(|h| h.instance_id() == exited_instance_id)
+                {
+                    guard.remove(&sid);
+                }
+            });
+        });
         let session_id = launch.session_id;
         let (handle, warnings) = AcpHandle::spawn(AcpSpawnArgs {
             session_id,
@@ -104,6 +150,7 @@ impl AcpRuntime {
             resume_acp_session_id: launch.resume_acp_session_id,
             transcripts_dir: self.transcripts_dir.clone(),
             notify_cb,
+            on_exit: Some(on_exit),
             default_model: launch.config.default_model,
             default_mode: launch.config.default_mode,
             default_thought_level: launch.config.default_thought_level,
@@ -133,10 +180,14 @@ impl AcpRuntime {
             let mut guard = self.sessions.write().await;
             guard.drain().map(|(_, h)| h).collect()
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
-            for handle in handles {
+        let mut set = JoinSet::new();
+        for handle in handles {
+            set.spawn(async move {
                 handle.shutdown().await;
-            }
+            });
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            while set.join_next().await.is_some() {}
         })
         .await;
     }

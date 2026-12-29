@@ -9,8 +9,8 @@ use cockpit_acp::actor::AcpSpawnArgs;
 use cockpit_acp::protocol::{initialize_params, redact_json_value};
 use cockpit_acp::{
     delete_transcript, is_denied_env_key, read_bounded_line, read_transcript_page,
-    redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError, AcpHandle, BoundedLine,
-    PermissionReply, TranscriptEntry, TranscriptStore, MAX_INCOMING_LINE_BYTES,
+    redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError, AcpHandle, AcpRuntime,
+    BoundedLine, PermissionReply, TranscriptEntry, TranscriptStore, MAX_INCOMING_LINE_BYTES,
 };
 use cockpit_core::{AcpProvider, SessionId};
 use serde_json::json;
@@ -137,14 +137,27 @@ fn denied_env_keys_match_loader_injection_set() {
         "DYLD_FRAMEWORK_PATH",
         "NODE_OPTIONS",
         "PYTHONPATH",
+        "PYTHONHOME",
         "RUBYOPT",
         "BASH_ENV",
+        "PATH",
+        "HOME",
+        "ENV",
         "ld_preload",
     ] {
         assert!(is_denied_env_key(key), "expected denied: {key}");
     }
     assert!(!is_denied_env_key("COCKPIT_TEST_OK"));
-    assert!(!is_denied_env_key("PATH"));
+}
+
+#[test]
+fn redact_sensitive_preserves_benign_words_and_scrubs_db_urls_and_case_insensitive_bearer() {
+    assert_eq!(redact_sensitive("task-runner"), "task-runner");
+    assert_eq!(redact_sensitive("risk-analysis"), "risk-analysis");
+    let bearer_lc = redact_sensitive("authorization: bearer supersecrettoken99");
+    assert!(!bearer_lc.contains("supersecrettoken99"));
+    let db = redact_sensitive("postgres://admin:topsecret@db.internal:5432/app");
+    assert!(!db.contains("topsecret"));
 }
 
 #[test]
@@ -199,6 +212,27 @@ fn transcript_store_coalesces_redacts_paginates_and_sweeps(
     assert!(!raw.contains("secret123"));
     assert_eq!(raw.lines().count(), 3);
 
+    let split_sid = SessionId::new();
+    {
+        let mut split_store = TranscriptStore::open(&dir, split_sid)?;
+        split_store.append(TranscriptEntry {
+            seq: 10,
+            ts_ms: 200,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "Bearer " } }),
+        })?;
+        split_store.append(TranscriptEntry {
+            seq: 11,
+            ts_ms: 201,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": "splitsecret789" } }),
+        })?;
+        split_store.flush()?;
+    }
+    let raw_after_split = fs::read_to_string(transcript_path(&dir, split_sid))?;
+    assert!(!raw_after_split.contains("splitsecret789"));
+    delete_transcript(&dir, split_sid)?;
+
     let page1 = read_transcript_page(&dir, sid, None, 2)?;
     assert_eq!(page1.entries.len(), 2);
     assert!(page1.has_more);
@@ -225,6 +259,19 @@ fn transcript_store_coalesces_redacts_paginates_and_sweeps(
 
     delete_transcript(&dir, sid)?;
     assert!(!transcript_path(&dir, sid).exists());
+
+    let del_sid = SessionId::new();
+    let mut del_store = TranscriptStore::open(&dir, del_sid)?;
+    del_store.mark_deleted();
+    delete_transcript(&dir, del_sid)?;
+    del_store.append(TranscriptEntry {
+        seq: 1,
+        ts_ms: 1,
+        kind: "turn_end".to_owned(),
+        payload: json!({}),
+    })?;
+    del_store.flush()?;
+    assert!(!transcript_path(&dir, del_sid).exists());
     Ok(())
 }
 
@@ -299,12 +346,15 @@ done
         default_mode: None,
         default_thought_level: None,
         notify_cb: None,
+        on_exit: None,
     };
 
     let (handle, warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
     assert!(warnings.is_empty());
 
     handle.send_prompt("hello").await?;
+    let busy = handle.send_prompt("second prompt").await;
+    assert!(matches!(busy, Err(AcpError::Busy)));
 
     let mut perm_id = None;
     let mut saw_stream = false;
@@ -347,5 +397,64 @@ done
     assert!(matches!(after_cancel, Err(AcpError::PermissionNotFound)));
 
     handle.shutdown().await;
+
+    let runtime = AcpRuntime::new(tmp.path().join("transcripts"), None);
+    runtime.register_handle(handle.clone()).await;
+    assert!(!runtime.live_session_ids().await.contains(&session_id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mock_acp_load_replay_does_not_duplicate_into_transcript(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("mock-acp-replay")?;
+    let script_path = tmp.path().join("mock_replay.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed text"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"prev-1"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let session_id = SessionId::new();
+    let transcripts_dir = tmp.path().join("transcripts");
+    let args = AcpSpawnArgs {
+        session_id,
+        provider: AcpProvider::Agy,
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: transcripts_dir.clone(),
+        resume_acp_session_id: Some("prev-1".to_owned()),
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+        on_exit: None,
+    };
+
+    let (handle, warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    assert!(warnings.is_empty());
+    handle.shutdown().await;
+
+    let page = read_transcript_page(&transcripts_dir, session_id, None, 20)?;
+    assert!(page.entries.is_empty());
     Ok(())
 }

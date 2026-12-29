@@ -164,11 +164,16 @@ pub fn parse_incoming_line(line: &str) -> Result<IncomingMessage, String> {
     let id = val.get("id").cloned();
 
     match (method, id) {
-        (Some(m), Some(req_id)) => Ok(IncomingMessage::ServerRequest {
-            id: req_id,
-            method: m,
-            params: val.get("params").cloned().unwrap_or(Value::Null),
-        }),
+        (Some(m), Some(req_id)) => {
+            if !req_id.is_string() && !req_id.is_number() {
+                return Err("server request id must be string or number".to_owned());
+            }
+            Ok(IncomingMessage::ServerRequest {
+                id: req_id,
+                method: m,
+                params: val.get("params").cloned().unwrap_or(Value::Null),
+            })
+        }
         (Some(m), None) => Ok(IncomingMessage::Notification {
             method: m,
             params: val.get("params").cloned().unwrap_or(Value::Null),
@@ -291,28 +296,26 @@ pub fn permission_selected_result(option_id: &str) -> Value {
 pub fn redact_sensitive(raw: &str) -> String {
     let mut out = redact_pem_blocks(raw);
     out = redact_url_userinfo(&out);
-    for prefix in [
-        "Bearer ",
-        "bearer ",
-        "Basic ",
-        "basic ",
-        "ya29.",
-        "1//",
-        "AIza",
-        "eyJ",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "github_pat_",
-        "glpat-",
-        "sk-ant-",
-        "sk-",
-        "AKIA",
-        "ASIA",
-        "__Host-cockpit_lan=",
+    for (prefix, case_insensitive, require_boundary) in [
+        ("Bearer ", true, false),
+        ("Basic ", true, false),
+        ("ya29.", false, true),
+        ("1//", false, true),
+        ("AIza", false, true),
+        ("eyJ", false, true),
+        ("ghp_", false, true),
+        ("gho_", false, true),
+        ("ghu_", false, true),
+        ("ghs_", false, true),
+        ("github_pat_", false, true),
+        ("glpat-", false, true),
+        ("sk-ant-", false, true),
+        ("sk-", false, true),
+        ("AKIA", false, true),
+        ("ASIA", false, true),
+        ("__Host-cockpit_lan=", false, false),
     ] {
-        out = redact_token_prefix(&out, prefix);
+        out = redact_token_prefix(&out, prefix, case_insensitive, require_boundary);
     }
     out
 }
@@ -341,75 +344,99 @@ pub fn redact_json_value(value: &mut Value) {
 
 fn redact_pem_blocks(input: &str) -> String {
     const BEGIN_PREFIX: &str = "-----BEGIN ";
+    const PRIVATE_KEY_MARKER: &str = "PRIVATE KEY-----";
     const END_PREFIX: &str = "-----END ";
     let mut result = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(BEGIN_PREFIX) {
-        if let Some(before) = rest.get(..start) {
+    let mut pos = 0_usize;
+    let bytes_len = input.len();
+    while pos < bytes_len {
+        let Some(tail) = input.get(pos..) else {
+            break;
+        };
+        let Some(rel_start) = tail.find(BEGIN_PREFIX) else {
+            result.push_str(tail);
+            break;
+        };
+        let start = pos.saturating_add(rel_start);
+        if let Some(before) = input.get(pos..start) {
             result.push_str(before);
         }
-        let after_begin = rest.get(start..).unwrap_or("");
-        if let Some(header_end) = after_begin.find("PRIVATE KEY-----") {
-            let search_from = header_end.saturating_add("PRIVATE KEY-----".len());
-            let tail = after_begin.get(search_from..).unwrap_or("");
-            if let Some(end_idx) = tail.find(END_PREFIX) {
-                let end_tail = tail.get(end_idx..).unwrap_or("");
-                let close_offset = end_tail
+        let header_search_start = start.saturating_add(BEGIN_PREFIX.len());
+        let header_tail = input.get(header_search_start..).unwrap_or("");
+        let next_line_end = header_tail.find('\n').unwrap_or(header_tail.len());
+        let header_slice = header_tail.get(..next_line_end).unwrap_or("");
+        if let Some(rel_marker) = header_slice.find(PRIVATE_KEY_MARKER) {
+            let body_start = header_search_start
+                .saturating_add(rel_marker)
+                .saturating_add(PRIVATE_KEY_MARKER.len());
+            let body_tail = input.get(body_start..).unwrap_or("");
+            if let Some(rel_end) = body_tail.find(END_PREFIX) {
+                let end_start = body_start.saturating_add(rel_end);
+                let end_name_start = end_start.saturating_add(END_PREFIX.len());
+                let end_tail = input.get(end_name_start..).unwrap_or("");
+                let close_end = end_tail
                     .find("-----")
-                    .and_then(|_| {
-                        end_tail
-                            .get(END_PREFIX.len()..)
-                            .and_then(|s| s.find("-----"))
-                    })
-                    .map(|idx| END_PREFIX.len().saturating_add(idx).saturating_add(5))
-                    .unwrap_or(end_tail.len());
+                    .map(|idx| end_name_start.saturating_add(idx).saturating_add(5))
+                    .unwrap_or(bytes_len);
                 result.push_str("[REDACTED_PRIVATE_KEY]");
-                rest = end_tail.get(close_offset..).unwrap_or("");
+                pos = close_end;
             } else {
                 result.push_str("[REDACTED_PRIVATE_KEY]");
-                return result;
+                break;
             }
         } else {
-            if let Some(chunk) = after_begin.get(..BEGIN_PREFIX.len()) {
-                result.push_str(chunk);
-            }
-            rest = after_begin.get(BEGIN_PREFIX.len()..).unwrap_or("");
+            result.push_str(BEGIN_PREFIX);
+            pos = header_search_start;
         }
     }
-    result.push_str(rest);
     result
 }
 
-fn find_earliest_scheme(input: &str) -> Option<(usize, usize)> {
-    const SCHEMES: [&str; 7] = [
-        "https://",
-        "http://",
-        "socks5h://",
-        "socks5://",
-        "ftp://",
-        "wss://",
-        "ws://",
-    ];
-    let lower = input.to_ascii_lowercase();
-    SCHEMES
+const URL_SCHEMES: [&str; 17] = [
+    "https://",
+    "http://",
+    "socks5h://",
+    "socks5://",
+    "ftp://",
+    "wss://",
+    "ws://",
+    "postgresql://",
+    "postgres://",
+    "mysql://",
+    "redis://",
+    "rediss://",
+    "mongodb+srv://",
+    "mongodb://",
+    "amqps://",
+    "amqp://",
+    "ssh://",
+];
+
+fn find_next_scheme(lower: &str, from: usize) -> Option<(usize, usize)> {
+    let tail = lower.get(from..)?;
+    URL_SCHEMES
         .iter()
-        .filter_map(|scheme| lower.find(scheme).map(|idx| (idx, scheme.len())))
+        .filter_map(|scheme| {
+            tail.find(scheme)
+                .map(|rel| (from.saturating_add(rel), scheme.len()))
+        })
         .min_by_key(|(idx, _)| *idx)
 }
 
 fn redact_url_userinfo(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
     let mut result = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some((scheme_idx, scheme_len)) = find_earliest_scheme(rest) {
+    let mut pos = 0_usize;
+    while let Some((scheme_idx, scheme_len)) = find_next_scheme(&lower, pos) {
         let head_end = scheme_idx.saturating_add(scheme_len);
-        if let Some(head) = rest.get(..head_end) {
+        if let Some(head) = input.get(pos..head_end) {
             result.push_str(head);
         }
-        let after_scheme = rest.get(head_end..).unwrap_or("");
-        let auth_end = after_scheme
+        let after_scheme = input.get(head_end..).unwrap_or("");
+        let auth_end_rel = after_scheme
             .find(|c: char| c == '/' || c.is_whitespace() || c == '"' || c == '\'')
             .unwrap_or(after_scheme.len());
-        let authority = after_scheme.get(..auth_end).unwrap_or("");
+        let authority = after_scheme.get(..auth_end_rel).unwrap_or("");
         if let Some(at_pos) = authority.rfind('@') {
             result.push_str("[REDACTED]@");
             if let Some(host_part) = authority.get(at_pos.saturating_add(1)..) {
@@ -418,21 +445,67 @@ fn redact_url_userinfo(input: &str) -> String {
         } else {
             result.push_str(authority);
         }
-        rest = after_scheme.get(auth_end..).unwrap_or("");
+        pos = head_end.saturating_add(auth_end_rel);
     }
-    result.push_str(rest);
+    if let Some(rest) = input.get(pos..) {
+        result.push_str(rest);
+    }
     result
 }
 
-fn redact_token_prefix(input: &str, prefix: &str) -> String {
+fn is_token_boundary(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => !c.is_ascii_alphanumeric() && c != '_',
+    }
+}
+
+fn redact_token_prefix(
+    input: &str,
+    prefix: &str,
+    case_insensitive: bool,
+    require_boundary: bool,
+) -> String {
+    let haystack_owned = if case_insensitive {
+        Some(input.to_ascii_lowercase())
+    } else {
+        None
+    };
+    let haystack = haystack_owned.as_deref().unwrap_or(input);
+    let needle_owned = if case_insensitive {
+        Some(prefix.to_ascii_lowercase())
+    } else {
+        None
+    };
+    let needle = needle_owned.as_deref().unwrap_or(prefix);
     let mut result = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(idx) = rest.find(prefix) {
-        let before = rest.get(..idx).unwrap_or("");
-        result.push_str(before);
-        result.push_str(prefix);
+    let mut pos = 0_usize;
+    while let Some(tail) = haystack.get(pos..) {
+        let Some(rel_idx) = tail.find(needle) else {
+            if let Some(rest) = input.get(pos..) {
+                result.push_str(rest);
+            }
+            break;
+        };
+        let abs_idx = pos.saturating_add(rel_idx);
+        let prev_char = input.get(..abs_idx).and_then(|s| s.chars().next_back());
+        if require_boundary && !is_token_boundary(prev_char) {
+            let next_pos = abs_idx.saturating_add(needle.len());
+            if let Some(chunk) = input.get(pos..next_pos) {
+                result.push_str(chunk);
+            }
+            pos = next_pos;
+            continue;
+        }
+        if let Some(before) = input.get(pos..abs_idx) {
+            result.push_str(before);
+        }
+        let matched_end = abs_idx.saturating_add(needle.len());
+        if let Some(matched) = input.get(abs_idx..matched_end) {
+            result.push_str(matched);
+        }
         result.push_str("[REDACTED]");
-        let after = rest.get(idx.saturating_add(prefix.len())..).unwrap_or("");
+        let after = input.get(matched_end..).unwrap_or("");
         let tok_end = after
             .find(|c: char| {
                 c.is_whitespace()
@@ -444,8 +517,7 @@ fn redact_token_prefix(input: &str, prefix: &str) -> String {
                     || c == ')'
             })
             .unwrap_or(after.len());
-        rest = after.get(tok_end..).unwrap_or("");
+        pos = matched_end.saturating_add(tok_end);
     }
-    result.push_str(rest);
     result
 }

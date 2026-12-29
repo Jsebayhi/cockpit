@@ -1,7 +1,7 @@
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use cockpit_core::SessionId;
@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::protocol::redact_json_value;
 
 pub const MAX_TRANSCRIPT_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_COALESCED_TEXT_BYTES: usize = 32 * 1024;
 const COALESCABLE_KINDS: [&str; 2] = ["agent_message_chunk", "agent_thought_chunk"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,12 +35,20 @@ pub fn transcript_path(dir: &Path, session_id: SessionId) -> PathBuf {
 }
 
 pub fn ensure_transcript_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transcript directory must not be a symlink",
+            ));
+        }
+    } else {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
     }
+    fs::set_permissions(dir, Permissions::from_mode(0o700))?;
     Ok(())
 }
 
@@ -49,17 +58,27 @@ pub struct TranscriptStore {
     last_seq: u64,
     pending: Option<TranscriptEntry>,
     capped: bool,
+    deleted: bool,
 }
 
 impl TranscriptStore {
     pub fn open(dir: &Path, session_id: SessionId) -> io::Result<Self> {
         ensure_transcript_dir(dir)?;
         let path = transcript_path(dir, session_id);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "transcript file must not be a symlink",
+                ));
+            }
+        }
         let file = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .open(&path)?;
+        file.set_permissions(Permissions::from_mode(0o600))?;
         let bytes_written = file.metadata().map(|m| m.len()).unwrap_or(0);
         let last_seq = read_last_seq(&path);
         Ok(Self {
@@ -68,7 +87,13 @@ impl TranscriptStore {
             last_seq,
             pending: None,
             capped: bytes_written >= MAX_TRANSCRIPT_BYTES,
+            deleted: false,
         })
+    }
+
+    pub fn mark_deleted(&mut self) {
+        self.deleted = true;
+        self.pending = None;
     }
 
     #[must_use]
@@ -82,7 +107,7 @@ impl TranscriptStore {
     }
 
     pub fn append(&mut self, mut entry: TranscriptEntry) -> io::Result<()> {
-        if self.capped {
+        if self.capped || self.deleted {
             return Ok(());
         }
         redact_json_value(&mut entry.payload);
@@ -106,14 +131,19 @@ impl TranscriptStore {
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
-        if let Some(entry) = self.pending.take() {
+        if self.deleted {
+            self.pending = None;
+            return Ok(());
+        }
+        if let Some(mut entry) = self.pending.take() {
+            redact_json_value(&mut entry.payload);
             self.write_raw(&entry)?;
         }
         Ok(())
     }
 
     fn write_raw(&mut self, entry: &TranscriptEntry) -> io::Result<()> {
-        if self.capped {
+        if self.capped || self.deleted {
             return Ok(());
         }
         let mut line = serde_json::to_string(entry)
@@ -125,9 +155,8 @@ impl TranscriptStore {
             return Ok(());
         }
         let mut file = OpenOptions::new()
-            .create(true)
+            .create(false)
             .append(true)
-            .mode(0o600)
             .open(&self.path)?;
         file.write_all(line.as_bytes())?;
         self.bytes_written = self.bytes_written.saturating_add(line_len);
@@ -146,27 +175,26 @@ fn is_coalescable(kind: &str) -> bool {
 }
 
 fn try_merge_text_delta(prev: &mut TranscriptEntry, next: &TranscriptEntry) -> bool {
-    let next_text = extract_chunk_text(&next.payload);
-    let Some(delta) = next_text else {
+    let Some(delta) = extract_chunk_text(&next.payload) else {
         return false;
     };
-    if let Some(content) = prev.payload.get_mut("content") {
-        if let Some(text_field) = content.get_mut("text").as_deref().and_then(Value::as_str) {
-            let mut merged = text_field.to_owned();
-            merged.push_str(delta);
-            if let Some(obj) = content.as_object_mut() {
-                obj.insert("text".to_owned(), Value::String(merged));
-                return true;
-            }
+    if let Some(Value::String(ref mut existing)) = prev
+        .payload
+        .get_mut("content")
+        .and_then(|c| c.get_mut("text"))
+    {
+        if existing.len().saturating_add(delta.len()) > MAX_COALESCED_TEXT_BYTES {
+            return false;
         }
+        existing.push_str(delta);
+        return true;
     }
-    if let Some(text_field) = prev.payload.get("text").and_then(Value::as_str) {
-        let mut merged = text_field.to_owned();
-        merged.push_str(delta);
-        if let Some(obj) = prev.payload.as_object_mut() {
-            obj.insert("text".to_owned(), Value::String(merged));
-            return true;
+    if let Some(Value::String(ref mut existing)) = prev.payload.get_mut("text") {
+        if existing.len().saturating_add(delta.len()) > MAX_COALESCED_TEXT_BYTES {
+            return false;
         }
+        existing.push_str(delta);
+        return true;
     }
     false
 }
@@ -198,15 +226,28 @@ pub fn read_transcript_page(
     limit: usize,
 ) -> io::Result<TranscriptPage> {
     let path = transcript_path(dir, session_id);
-    if !path.exists() {
-        return Ok(TranscriptPage {
-            entries: Vec::new(),
-            has_more: false,
-            next_before_seq: None,
-        });
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(TranscriptPage {
+                entries: Vec::new(),
+                has_more: false,
+                next_before_seq: None,
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "transcript file must not be a symlink",
+        ));
     }
     let capped_limit = limit.clamp(1, 200);
-    let content = fs::read_to_string(&path)?;
+    let file = File::open(&path)?;
+    let mut content = String::new();
+    file.take(MAX_TRANSCRIPT_BYTES.saturating_add(1))
+        .read_to_string(&mut content)?;
     let mut matching: Vec<TranscriptEntry> = content
         .lines()
         .filter_map(|line| serde_json::from_str::<TranscriptEntry>(line).ok())

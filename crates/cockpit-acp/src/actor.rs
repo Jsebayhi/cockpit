@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,7 +10,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use uuid::Uuid;
 
 use crate::process::{build_acp_command, AcpChildProcess};
@@ -25,17 +26,25 @@ use crate::transcript::{TranscriptEntry, TranscriptStore};
 
 const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const STDIN_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 const READER_CHANNEL_CAPACITY: usize = 256;
 const BROADCAST_CAPACITY: usize = 256;
 const MAX_PENDING_PERMISSIONS: usize = 16;
+const MAX_METADATA_ITEMS: usize = 128;
 const MAX_RING_EVENTS: usize = 512;
 const MAX_RING_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 64 * 1024;
+
+static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum AcpError {
     #[error("acp session not found")]
     NotFound,
+    #[error("a prompt is already in flight")]
+    Busy,
     #[error("permission request not found or already resolved")]
     PermissionNotFound,
     #[error("invalid permission option id")]
@@ -142,6 +151,15 @@ pub enum AcpNotifyEvent {
 }
 
 pub type AcpNotifyCallback = Arc<dyn Fn(AcpNotifyEvent) + Send + Sync>;
+pub type AcpExitCallback = Arc<dyn Fn(SessionId, u64) + Send + Sync>;
+
+enum DispatcherMsg {
+    Incoming(IncomingMessage),
+    EndLoadReplay {
+        discard_ring: bool,
+        ack: oneshot::Sender<()>,
+    },
+}
 
 struct PendingPermission {
     rpc_id: Value,
@@ -169,6 +187,7 @@ struct SharedState {
     next_seq: u64,
     warnings: Vec<String>,
     replaying_load: bool,
+    prompt_in_flight: bool,
     closed: bool,
 }
 
@@ -198,6 +217,7 @@ impl SharedState {
             next_seq: start_seq.saturating_add(1),
             warnings,
             replaying_load: false,
+            prompt_in_flight: false,
             closed: false,
         }
     }
@@ -219,10 +239,12 @@ impl SharedState {
                 .and_then(|c| c.get("text"))
                 .and_then(Value::as_str)
                 .map(|s| s.chars().take(MAX_CHUNK_BYTES / 2).collect::<String>());
-            if let Some(short) = truncated {
-                payload =
-                    json!({ "content": { "type": "text", "text": short }, "truncated": true });
-            }
+            payload = match truncated {
+                Some(short) => {
+                    json!({ "content": { "type": "text", "text": short }, "truncated": true })
+                }
+                None => json!({ "truncated": true, "original_bytes": serialized_len }),
+            };
         }
         let seq = self.next_seq;
         self.next_seq = seq.saturating_add(1);
@@ -284,12 +306,18 @@ impl SharedState {
         }
     }
 
-    fn events_after(&self, after_seq: u64) -> Vec<AcpEvent> {
-        self.ring
+    fn events_after_with_gap(&self, after_seq: u64) -> (Vec<AcpEvent>, bool) {
+        let gap = match self.ring.front() {
+            Some((first, _)) => first.seq > after_seq.saturating_add(1),
+            None => self.next_seq > after_seq.saturating_add(1),
+        };
+        let events = self
+            .ring
             .iter()
             .filter(|(e, _)| e.seq > after_seq)
             .map(|(e, _)| e.clone())
-            .collect()
+            .collect();
+        (events, gap)
     }
 }
 
@@ -302,6 +330,7 @@ pub struct AcpSpawnArgs {
     pub resume_acp_session_id: Option<String>,
     pub transcripts_dir: PathBuf,
     pub notify_cb: Option<AcpNotifyCallback>,
+    pub on_exit: Option<AcpExitCallback>,
     pub default_model: Option<String>,
     pub default_mode: Option<String>,
     pub default_thought_level: Option<String>,
@@ -312,6 +341,7 @@ type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, JsonRp
 #[derive(Clone)]
 pub struct AcpHandle {
     session_id: SessionId,
+    instance_id: u64,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     next_id: Arc<Mutex<u64>>,
     pending_rpcs: PendingRpcMap,
@@ -320,7 +350,9 @@ pub struct AcpHandle {
     broadcast_tx: broadcast::Sender<AcpEvent>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     notify_cb: Option<AcpNotifyCallback>,
+    on_exit: Option<AcpExitCallback>,
     shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    done_rx: watch::Receiver<bool>,
 }
 
 impl AcpHandle {
@@ -355,11 +387,14 @@ impl AcpHandle {
         let stdin_arc = Arc::new(Mutex::new(Some(stdin)));
         let next_id = Arc::new(Mutex::new(1_u64));
         let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
-        let (reader_tx, reader_rx) = mpsc::channel::<IncomingMessage>(READER_CHANNEL_CAPACITY);
+        let (reader_tx, reader_rx) = mpsc::channel::<DispatcherMsg>(READER_CHANNEL_CAPACITY);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (done_tx, done_rx) = watch::channel(false);
+        let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
 
         let handle = Self {
             session_id: args.session_id,
+            instance_id,
             stdin: stdin_arc,
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
@@ -368,11 +403,16 @@ impl AcpHandle {
             broadcast_tx: broadcast_tx.clone(),
             stderr_ring,
             notify_cb: args.notify_cb.clone(),
+            on_exit: args.on_exit.clone(),
             shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
+            done_rx,
         };
 
-        spawn_stdout_reader(stdout, pending_rpcs, reader_tx);
-        spawn_dispatcher(handle.clone(), reader_rx, shutdown_rx, proc);
+        let mut dispatch_handle = handle.clone();
+        dispatch_handle.shutdown_tx = Arc::new(Mutex::new(None));
+
+        spawn_stdout_reader(stdout, pending_rpcs, reader_tx.clone());
+        spawn_dispatcher(dispatch_handle, reader_rx, shutdown_rx, done_tx, proc);
 
         if let Err(err) = handle
             .control_rpc("initialize", Some(initialize_params()))
@@ -396,9 +436,24 @@ impl AcpHandle {
             let load_res = handle
                 .control_rpc("session/load", Some(session_load_params(prev_id, &cwd_str)))
                 .await;
+            let (ack_tx, ack_rx) = oneshot::channel();
+            let discard_ring = load_res.is_err();
+            if reader_tx
+                .send(DispatcherMsg::EndLoadReplay {
+                    discard_ring,
+                    ack: ack_tx,
+                })
+                .await
+                .is_ok()
             {
+                let _ = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+            } else {
                 let mut guard = handle.shared.lock().await;
                 guard.replaying_load = false;
+                if discard_ring {
+                    guard.ring.clear();
+                    guard.ring_bytes = 0;
+                }
             }
             match load_res {
                 Ok(val) => {
@@ -410,27 +465,45 @@ impl AcpHandle {
                         "session/load failed ({}), started a new ACP session",
                         redact_sensitive(&load_err.to_string())
                     ));
-                    let new_val = handle
+                    let new_val = match handle
                         .control_rpc("session/new", Some(session_new_params(&cwd_str)))
-                        .await?;
+                        .await
+                    {
+                        Ok(val) => val,
+                        Err(err) => {
+                            handle.shutdown().await;
+                            return Err(err);
+                        }
+                    };
                     handle.ingest_session_metadata(&new_val).await;
-                    new_val
-                        .get("sessionId")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| AcpError::Protocol("missing sessionId".to_owned()))?
-                        .to_owned()
+                    match new_val.get("sessionId").and_then(Value::as_str) {
+                        Some(sid) => sid.to_owned(),
+                        None => {
+                            handle.shutdown().await;
+                            return Err(AcpError::Protocol("missing sessionId".to_owned()));
+                        }
+                    }
                 }
             }
         } else {
-            let new_val = handle
+            let new_val = match handle
                 .control_rpc("session/new", Some(session_new_params(&cwd_str)))
-                .await?;
+                .await
+            {
+                Ok(val) => val,
+                Err(err) => {
+                    handle.shutdown().await;
+                    return Err(err);
+                }
+            };
             handle.ingest_session_metadata(&new_val).await;
-            new_val
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| AcpError::Protocol("missing sessionId".to_owned()))?
-                .to_owned()
+            match new_val.get("sessionId").and_then(Value::as_str) {
+                Some(sid) => sid.to_owned(),
+                None => {
+                    handle.shutdown().await;
+                    return Err(AcpError::Protocol("missing sessionId".to_owned()));
+                }
+            }
         };
 
         {
@@ -479,6 +552,22 @@ impl AcpHandle {
         self.session_id
     }
 
+    #[must_use]
+    pub const fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    pub async fn is_closed(&self) -> bool {
+        self.shared.lock().await.closed
+    }
+
+    pub async fn mark_transcript_deleted(&self) {
+        let mut t_guard = self.transcript.lock().await;
+        if let Some(store) = t_guard.as_mut() {
+            store.mark_deleted();
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<AcpEvent> {
         self.broadcast_tx.subscribe()
     }
@@ -494,7 +583,12 @@ impl AcpHandle {
 
     pub async fn events_after(&self, after_seq: u64) -> Vec<AcpEvent> {
         let guard = self.shared.lock().await;
-        guard.events_after(after_seq)
+        guard.events_after_with_gap(after_seq).0
+    }
+
+    pub async fn events_after_with_gap(&self, after_seq: u64) -> (Vec<AcpEvent>, bool) {
+        let guard = self.shared.lock().await;
+        guard.events_after_with_gap(after_seq)
     }
 
     pub async fn send_prompt(&self, text: &str) -> Result<(), AcpError> {
@@ -503,6 +597,10 @@ impl AcpHandle {
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
+            if guard.prompt_in_flight {
+                return Err(AcpError::Busy);
+            }
+            guard.prompt_in_flight = true;
             guard.status = "working".to_owned();
             let mut t_guard = self.transcript.lock().await;
             guard.push_event(
@@ -538,49 +636,67 @@ impl AcpHandle {
                     } else {
                         AcpLifecycleSignal::TurnCompleted
                     };
-                    {
+                    let notify_closed = {
                         let mut guard = handle.shared.lock().await;
-                        guard.status = "idle".to_owned();
+                        guard.prompt_in_flight = false;
+                        if !guard.closed {
+                            guard.status = "idle".to_owned();
+                        }
+                        let closed = guard.closed;
                         let mut t_guard = handle.transcript.lock().await;
                         if let Some(store) = t_guard.as_mut() {
                             let _ = store.flush();
                         }
-                        guard.push_event(
-                            "turn_end",
-                            json!({ "stopReason": stop_reason }),
-                            &handle.broadcast_tx,
-                            &mut t_guard,
-                        );
-                    }
-                    if let Some(cb) = &handle.notify_cb {
-                        cb(AcpNotifyEvent::Lifecycle {
-                            session_id: handle.session_id,
-                            signal,
-                        });
+                        if !closed {
+                            guard.push_event(
+                                "turn_end",
+                                json!({ "stopReason": stop_reason }),
+                                &handle.broadcast_tx,
+                                &mut t_guard,
+                            );
+                        }
+                        closed
+                    };
+                    if !notify_closed {
+                        if let Some(cb) = &handle.notify_cb {
+                            cb(AcpNotifyEvent::Lifecycle {
+                                session_id: handle.session_id,
+                                signal,
+                            });
+                        }
                     }
                 }
                 Err(err) => {
                     handle.cancel_all_pending_permissions().await;
                     let msg = redact_sensitive(&err.to_string());
-                    {
+                    let notify_closed = {
                         let mut guard = handle.shared.lock().await;
-                        guard.status = "errored".to_owned();
+                        guard.prompt_in_flight = false;
+                        let closed = guard.closed;
+                        if !closed {
+                            guard.status = "errored".to_owned();
+                        }
                         let mut t_guard = handle.transcript.lock().await;
                         if let Some(store) = t_guard.as_mut() {
                             let _ = store.flush();
                         }
-                        guard.push_event(
-                            "error",
-                            json!({ "message": msg }),
-                            &handle.broadcast_tx,
-                            &mut t_guard,
-                        );
-                    }
-                    if let Some(cb) = &handle.notify_cb {
-                        cb(AcpNotifyEvent::Lifecycle {
-                            session_id: handle.session_id,
-                            signal: AcpLifecycleSignal::ProtocolError,
-                        });
+                        if !closed {
+                            guard.push_event(
+                                "error",
+                                json!({ "message": msg }),
+                                &handle.broadcast_tx,
+                                &mut t_guard,
+                            );
+                        }
+                        closed
+                    };
+                    if !notify_closed {
+                        if let Some(cb) = &handle.notify_cb {
+                            cb(AcpNotifyEvent::Lifecycle {
+                                session_id: handle.session_id,
+                                signal: AcpLifecycleSignal::ProtocolError,
+                            });
+                        }
                     }
                 }
             }
@@ -745,11 +861,12 @@ impl AcpHandle {
     }
 
     pub async fn shutdown(&self) {
-        self.cancel_all_pending_permissions().await;
         {
             let mut guard = self.shared.lock().await;
             guard.closed = true;
             guard.status = "closed".to_owned();
+            guard.prompt_in_flight = false;
+            guard.pending_permissions.clear();
         }
         {
             let mut t_guard = self.transcript.lock().await;
@@ -757,19 +874,41 @@ impl AcpHandle {
                 let _ = store.flush();
             }
         }
-        if let Ok(mut guard) = tokio::time::timeout(Duration::from_secs(1), self.stdin.lock()).await
+        if let Ok(mut guard) =
+            tokio::time::timeout(STDIN_LOCK_TIMEOUT, self.stdin.lock()).await
         {
             drop(guard.take());
         }
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
             let _ = tx.send(());
         }
+        let mut done_rx = self.done_rx.clone();
+        let _ = tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, done_rx.wait_for(|&d| d)).await;
     }
 
     async fn cancel_all_pending_permissions(&self) {
-        let pending: Vec<PendingPermission> = {
+        let (pending, should_notify): (Vec<PendingPermission>, bool) = {
             let mut guard = self.shared.lock().await;
-            guard.pending_permissions.drain().map(|(_, v)| v).collect()
+            let drained: Vec<PendingPermission> =
+                guard.pending_permissions.drain().map(|(_, v)| v).collect();
+            let had_pending = !drained.is_empty();
+            if had_pending && !guard.closed {
+                guard.status = if guard.prompt_in_flight {
+                    "working".to_owned()
+                } else {
+                    "idle".to_owned()
+                };
+                let mut t_guard = self.transcript.lock().await;
+                for item in &drained {
+                    guard.push_event(
+                        "permission_resolved",
+                        json!({ "id": item.view.id, "outcome": "cancelled" }),
+                        &self.broadcast_tx,
+                        &mut t_guard,
+                    );
+                }
+            }
+            (drained, had_pending && !guard.closed)
         };
         for item in pending {
             let _ = self
@@ -778,6 +917,16 @@ impl AcpHandle {
                     permission_cancelled_result(),
                 ))
                 .await;
+        }
+        if should_notify {
+            if let Some(cb) = &self.notify_cb {
+                cb(AcpNotifyEvent::Lifecycle {
+                    session_id: self.session_id,
+                    signal: AcpLifecycleSignal::PermissionResolved {
+                        still_pending: false,
+                    },
+                });
+            }
         }
     }
 
@@ -828,16 +977,20 @@ impl AcpHandle {
     async fn write_json<T: Serialize>(&self, msg: &T) -> Result<(), AcpError> {
         let mut line = serde_json::to_string(msg).map_err(|e| AcpError::Protocol(e.to_string()))?;
         line.push('\n');
-        let mut guard = self.stdin.lock().await;
-        let writer = guard.as_mut().ok_or(AcpError::AlreadyClosed)?;
-        writer
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| AcpError::Io(e.to_string()))?;
-        writer
-            .flush()
-            .await
-            .map_err(|e| AcpError::Io(e.to_string()))
+        tokio::time::timeout(WRITE_TIMEOUT, async {
+            let mut guard = self.stdin.lock().await;
+            let writer = guard.as_mut().ok_or(AcpError::AlreadyClosed)?;
+            writer
+                .write_all(line.as_bytes())
+                .await
+                .map_err(|e| AcpError::Io(e.to_string()))?;
+            writer
+                .flush()
+                .await
+                .map_err(|e| AcpError::Io(e.to_string()))
+        })
+        .await
+        .map_err(|_| AcpError::Timeout("stdin write".to_owned()))?
     }
 
     async fn ingest_session_metadata(&self, val: &Value) {
@@ -847,7 +1000,7 @@ impl AcpHandle {
                 guard.current_model = Some(current.to_owned());
             }
             if let Some(avail) = models.get("availableModels").and_then(Value::as_array) {
-                guard.available_models = avail.clone();
+                guard.available_models = cap_and_redact_array(avail);
             }
         }
         if let Some(modes) = val.get("modes") {
@@ -855,18 +1008,19 @@ impl AcpHandle {
                 guard.current_mode = Some(current.to_owned());
             }
             if let Some(avail) = modes.get("availableModes").and_then(Value::as_array) {
-                guard.available_modes = avail.clone();
+                guard.available_modes = cap_and_redact_array(avail);
             }
         }
         if let Some(config_opts) = val.get("configOptions").and_then(Value::as_array) {
-            guard.config_options = config_opts.clone();
-            for opt in config_opts {
+            let capped = cap_and_redact_array(config_opts);
+            for opt in &capped {
                 if opt.get("id").and_then(Value::as_str) == Some("thought_level") {
                     if let Some(cur) = opt.get("currentValue").and_then(Value::as_str) {
                         guard.current_thought_level = Some(cur.to_owned());
                     }
                 }
             }
+            guard.config_options = capped;
         }
     }
 
@@ -885,7 +1039,7 @@ impl AcpHandle {
         match kind.as_str() {
             "available_commands_update" => {
                 if let Some(cmds) = update.get("availableCommands").and_then(Value::as_array) {
-                    guard.available_commands = cmds.clone();
+                    guard.available_commands = cap_and_redact_array(cmds);
                 }
             }
             "current_mode_update" => {
@@ -895,14 +1049,15 @@ impl AcpHandle {
             }
             "config_option_update" => {
                 if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
-                    guard.config_options = opts.clone();
-                    for opt in opts {
+                    let capped = cap_and_redact_array(opts);
+                    for opt in &capped {
                         if opt.get("id").and_then(Value::as_str) == Some("thought_level") {
                             if let Some(cur) = opt.get("currentValue").and_then(Value::as_str) {
                                 guard.current_thought_level = Some(cur.to_owned());
                             }
                         }
                     }
+                    guard.config_options = capped;
                 }
             }
             "usage_update" => {
@@ -940,7 +1095,10 @@ impl AcpHandle {
                 .await;
             return;
         }
-        let tool_call = params.get("toolCall").cloned();
+        let mut tool_call = params.get("toolCall").cloned();
+        if let Some(tc) = tool_call.as_mut() {
+            redact_json_value(tc);
+        }
         let title = tool_call
             .as_ref()
             .and_then(|tc| tc.get("title"))
@@ -1026,7 +1184,7 @@ impl AcpHandle {
 
     async fn expire_stale_permissions(&self) {
         let now = tokio::time::Instant::now();
-        let expired: Vec<(Uuid, Value)> = {
+        let (expired, became_empty): (Vec<(Uuid, Value)>, bool) = {
             let mut guard = self.shared.lock().await;
             let ids: Vec<Uuid> = guard
                 .pending_permissions
@@ -1034,14 +1192,24 @@ impl AcpHandle {
                 .filter(|(_, p)| now.duration_since(p.created_at) >= PERMISSION_TIMEOUT)
                 .map(|(id, _)| *id)
                 .collect();
-            ids.into_iter()
+            let removed: Vec<(Uuid, Value)> = ids
+                .into_iter()
                 .filter_map(|id| {
                     guard
                         .pending_permissions
                         .remove(&id)
                         .map(|p| (id, p.rpc_id))
                 })
-                .collect()
+                .collect();
+            let drained_all = !removed.is_empty() && guard.pending_permissions.is_empty();
+            if drained_all && !guard.closed {
+                guard.status = if guard.prompt_in_flight {
+                    "working".to_owned()
+                } else {
+                    "idle".to_owned()
+                };
+            }
+            (removed, drained_all && !guard.closed)
         };
         for (perm_id, rpc_id) in expired {
             let _ = self
@@ -1056,13 +1224,35 @@ impl AcpHandle {
                 &mut t_guard,
             );
         }
+        if became_empty {
+            if let Some(cb) = &self.notify_cb {
+                cb(AcpNotifyEvent::Lifecycle {
+                    session_id: self.session_id,
+                    signal: AcpLifecycleSignal::PermissionResolved {
+                        still_pending: false,
+                    },
+                });
+            }
+        }
     }
+}
+
+fn cap_and_redact_array(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .take(MAX_METADATA_ITEMS)
+        .cloned()
+        .map(|mut item| {
+            redact_json_value(&mut item);
+            item
+        })
+        .collect()
 }
 
 fn spawn_stdout_reader(
     stdout: ChildStdout,
     pending_rpcs: PendingRpcMap,
-    reader_tx: mpsc::Sender<IncomingMessage>,
+    reader_tx: mpsc::Sender<DispatcherMsg>,
 ) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
@@ -1097,7 +1287,7 @@ fn spawn_stdout_reader(
                     }
                 }
                 other => {
-                    if reader_tx.send(other).await.is_err() {
+                    if reader_tx.send(DispatcherMsg::Incoming(other)).await.is_err() {
                         break;
                     }
                 }
@@ -1109,8 +1299,9 @@ fn spawn_stdout_reader(
 
 fn spawn_dispatcher(
     handle: AcpHandle,
-    mut reader_rx: mpsc::Receiver<IncomingMessage>,
+    mut reader_rx: mpsc::Receiver<DispatcherMsg>,
     mut shutdown_rx: oneshot::Receiver<()>,
+    done_tx: watch::Sender<bool>,
     mut proc: AcpChildProcess,
 ) {
     tokio::spawn(async move {
@@ -1128,18 +1319,30 @@ fn spawn_dispatcher(
                         break;
                     };
                     match msg {
-                        IncomingMessage::Notification { method, params } => {
+                        DispatcherMsg::Incoming(IncomingMessage::Notification { method, params }) => {
                             handle.handle_notification(&method, params).await;
                         }
-                        IncomingMessage::ServerRequest { id, method, params } => {
+                        DispatcherMsg::Incoming(IncomingMessage::ServerRequest { id, method, params }) => {
                             handle.handle_server_request(id, &method, params).await;
                         }
-                        IncomingMessage::Response { .. } => {}
+                        DispatcherMsg::Incoming(IncomingMessage::Response { .. }) => {}
+                        DispatcherMsg::EndLoadReplay { discard_ring, ack } => {
+                            let mut guard = handle.shared.lock().await;
+                            guard.replaying_load = false;
+                            if discard_ring {
+                                guard.ring.clear();
+                                guard.ring_bytes = 0;
+                            }
+                            let _ = ack.send(());
+                        }
                     }
                 }
             }
         }
-        handle.cancel_all_pending_permissions().await;
+        let was_closed_before = handle.shared.lock().await.closed;
+        if !was_closed_before {
+            handle.cancel_all_pending_permissions().await;
+        }
         proc.terminate_gracefully().await;
         let clean = proc
             .child
@@ -1148,29 +1351,45 @@ fn spawn_dispatcher(
             .flatten()
             .map(|s| s.success())
             .unwrap_or(false);
-        {
+        let emit_exit = {
             let mut guard = handle.shared.lock().await;
             let was_closed = guard.closed;
             guard.closed = true;
+            guard.prompt_in_flight = false;
+            guard.pending_permissions.clear();
             if !was_closed {
                 guard.status = if clean {
                     "exited".to_owned()
                 } else {
                     "errored".to_owned()
                 };
+                let mut t_guard = handle.transcript.lock().await;
+                guard.push_event(
+                    "session_exited",
+                    json!({ "clean": clean }),
+                    &handle.broadcast_tx,
+                    &mut t_guard,
+                );
             }
-        }
+            !was_closed
+        };
         {
             let mut t_guard = handle.transcript.lock().await;
             if let Some(store) = t_guard.as_mut() {
                 let _ = store.flush();
             }
         }
-        if let Some(cb) = &handle.notify_cb {
-            cb(AcpNotifyEvent::Lifecycle {
-                session_id: handle.session_id,
-                signal: AcpLifecycleSignal::ProcessExited { clean },
-            });
+        if emit_exit {
+            if let Some(cb) = &handle.notify_cb {
+                cb(AcpNotifyEvent::Lifecycle {
+                    session_id: handle.session_id,
+                    signal: AcpLifecycleSignal::ProcessExited { clean },
+                });
+            }
+        }
+        let _ = done_tx.send(true);
+        if let Some(cb) = &handle.on_exit {
+            cb(handle.session_id, handle.instance_id);
         }
     });
 }
