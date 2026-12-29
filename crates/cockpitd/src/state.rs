@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock};
 
 use cockpit_core::{
     acp_next_attention, AttentionState, CockpitState, SessionId, ViewportGeometry, ViewportLease,
@@ -240,61 +240,59 @@ impl AppState {
     }
 
     pub fn attach_acp_bridge(self: &Arc<Self>) {
-        let weak: Weak<Self> = Arc::downgrade(self);
-        let cb: Arc<dyn Fn(cockpit_acp::AcpNotifyEvent) + Send + Sync> =
-            Arc::new(move |event: cockpit_acp::AcpNotifyEvent| {
-                let Some(app) = weak.upgrade() else {
-                    return;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<cockpit_acp::AcpNotifyEvent>();
+        let weak_app = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let Some(worker_app) = weak_app.upgrade() else {
+                    break;
                 };
                 match event {
                     cockpit_acp::AcpNotifyEvent::ResumeIdUpdated {
                         session_id,
                         acp_session_id,
                     } => {
-                        tokio::spawn(async move {
-                            let _ = app
-                                .mutate_and_save_async(
-                                    move |guard| -> Result<(), cockpit_core::DomainError> {
-                                        guard
-                                            .update_session_runtime_tracking(
-                                                session_id,
-                                                None,
-                                                Some(acp_session_id),
-                                            )
-                                            .map(|_| ())
-                                    },
-                                )
-                                .await;
-                        });
+                        let _ = worker_app
+                            .mutate_and_save_async(
+                                move |guard| -> Result<(), cockpit_core::DomainError> {
+                                    guard
+                                        .update_session_runtime_tracking(
+                                            session_id,
+                                            None,
+                                            Some(acp_session_id),
+                                        )
+                                        .map(|_| ())
+                                },
+                            )
+                            .await;
                     }
                     cockpit_acp::AcpNotifyEvent::Lifecycle { session_id, signal } => {
-                        tokio::spawn(async move {
-                            let current = app
-                                .read_state_async(move |guard| {
-                                    guard
-                                        .sessions()
-                                        .iter()
-                                        .find(|s| s.id == session_id)
-                                        .map(|s| s.attention)
-                                })
-                                .await
-                                .ok()
-                                .flatten();
-                            if let Some(current_state) = current {
-                                let next = acp_next_attention(current_state, signal);
-                                if next != current_state {
-                                    let _ =
-                                        app.update_session_attention_async(session_id, next).await;
-                                }
+                        let current = worker_app
+                            .read_state_async(move |guard| {
+                                guard
+                                    .sessions()
+                                    .iter()
+                                    .find(|s| s.id == session_id)
+                                    .map(|s| s.attention)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Some(current_state) = current {
+                            let next = acp_next_attention(current_state, signal);
+                            if next != current_state {
+                                let _ = worker_app
+                                    .update_session_attention_async(session_id, next)
+                                    .await;
                             }
-                        });
+                        }
                     }
                     cockpit_acp::AcpNotifyEvent::PermissionRequested {
                         session_id,
                         permission_id,
                         title,
                     } => {
-                        let first_time = match app.permission_notified.lock() {
+                        let first_time = match worker_app.permission_notified.lock() {
                             Ok(mut set) => {
                                 if set.len() >= 512 {
                                     set.clear();
@@ -304,55 +302,45 @@ impl AppState {
                             Err(_) => false,
                         };
                         if !first_time {
-                            return;
+                            continue;
                         }
-                        tokio::spawn(async move {
-                            let meta = app
-                                .read_state_async(move |guard| {
-                                    guard
-                                        .sessions()
-                                        .iter()
-                                        .find(|s| s.id == session_id)
-                                        .map(|s| {
-                                            (s.workspace_id, s.name.clone(), s.notify_on.clone())
-                                        })
-                                })
-                                .await
-                                .ok()
-                                .flatten();
-                            if let Some((workspace_id, name, notify_on)) = meta {
-                                let should_notify = notify_on.contains(&AttentionState::NeedsInput);
-                                let payload = serde_json::json!({
-                                    "type": "acp_permission_requested",
-                                    "session_id": session_id,
-                                    "workspace_id": workspace_id,
-                                    "name": name,
-                                    "permission_id": permission_id,
-                                    "title": title,
-                                    "should_notify": should_notify,
-                                });
-                                app.emit_event(payload.to_string());
-                                let _ = app
-                                    .update_session_attention_async(
-                                        session_id,
-                                        AttentionState::NeedsInput,
-                                    )
-                                    .await;
-                                if should_notify {
-                                    let push_store = Arc::clone(&app.push);
-                                    crate::push::dispatch_attention_push(
-                                        push_store,
-                                        session_id,
-                                        name,
-                                        AttentionState::NeedsInput,
-                                    )
-                                    .await;
-                                }
-                            }
-                        });
+                        let meta = worker_app
+                            .read_state_async(move |guard| {
+                                guard
+                                    .sessions()
+                                    .iter()
+                                    .find(|s| s.id == session_id)
+                                    .map(|s| (s.workspace_id, s.name.clone(), s.notify_on.clone()))
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                        if let Some((workspace_id, name, notify_on)) = meta {
+                            let should_notify = notify_on.contains(&AttentionState::NeedsInput);
+                            let payload = serde_json::json!({
+                                "type": "acp_permission_requested",
+                                "session_id": session_id,
+                                "workspace_id": workspace_id,
+                                "name": name,
+                                "permission_id": permission_id,
+                                "title": title,
+                                "should_notify": should_notify,
+                            });
+                            worker_app.emit_event(payload.to_string());
+                            let _ = worker_app
+                                .update_session_attention_async(
+                                    session_id,
+                                    AttentionState::NeedsInput,
+                                )
+                                .await;
+                        }
                     }
                 }
-            });
+            }
+        });
+        let cb: cockpit_acp::actor::AcpNotifyCallback = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
         self.acp.set_notify_callback(Some(cb));
     }
 

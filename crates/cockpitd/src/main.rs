@@ -591,9 +591,17 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Err(err) => {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let moved = initial_state.suspend_acp_sessions_on_startup(now_secs);
+                if moved > 0 {
+                    seeded = true;
+                }
                 tracing::warn!(
                     error = %err,
-                    "skipping startup auto-suspend: failed to query live tmux sessions"
+                    acp_suspended = moved,
+                    "skipping tmux startup auto-suspend: failed to query live tmux sessions"
                 );
             }
         }

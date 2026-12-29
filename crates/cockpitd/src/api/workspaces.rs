@@ -486,14 +486,38 @@ pub async fn delete_workspace(
 ) -> Result<StatusCode, ApiError> {
     let ws_id = WorkspaceId(raw_id);
 
-    let mut session_ids: Vec<SessionId> = app
+    let (mut session_ids, acp_transcript_ids): (Vec<SessionId>, Vec<SessionId>) = app
         .read_state_async(move |guard| {
-            guard
+            let live: Vec<SessionId> = guard
                 .sessions()
                 .iter()
                 .filter(|s| s.workspace_id == ws_id)
                 .map(|s| s.id)
-                .collect()
+                .collect();
+            let mut acp_ids: Vec<SessionId> = guard
+                .sessions()
+                .iter()
+                .filter(|s| s.workspace_id == ws_id && s.kind == cockpit_core::SessionKind::Acp)
+                .map(|s| s.id)
+                .collect();
+            acp_ids.extend(
+                guard
+                    .suspended_sessions()
+                    .iter()
+                    .filter(|s| {
+                        s.session.workspace_id == ws_id
+                            && s.session.kind == cockpit_core::SessionKind::Acp
+                    })
+                    .map(|s| s.session.id),
+            );
+            acp_ids.extend(
+                guard
+                    .recoverable_sessions()
+                    .iter()
+                    .filter(|s| s.workspace_id == ws_id && s.kind == cockpit_core::SessionKind::Acp)
+                    .map(|s| s.id),
+            );
+            (live, acp_ids)
         })
         .await?;
     session_ids.sort_by_key(|id| id.0);
@@ -508,8 +532,10 @@ pub async fn delete_workspace(
 
     if !session_ids.is_empty() {
         for sid in &session_ids {
+            if let Some(handle) = app.acp.get(*sid).await {
+                handle.mark_transcript_deleted().await;
+            }
             let _ = app.acp.terminate_session(*sid).await;
-            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, *sid);
         }
         let sids_for_rt = session_ids.clone();
         app.with_runtime_async(move |rt| {
@@ -519,6 +545,9 @@ pub async fn delete_workspace(
             Ok::<_, std::convert::Infallible>(())
         })
         .await?;
+    }
+    for sid in &acp_transcript_ids {
+        let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, *sid);
     }
 
     let web_tabs_to_close: Vec<(BrowsingContextId, TabId)> = app

@@ -196,6 +196,7 @@ done
         default_mode: None,
         default_thought_level: None,
         notify_cb: None,
+        on_exit: None,
     };
 
     let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
@@ -474,5 +475,228 @@ async fn archived_acp_transcript_reads_and_deletes_with_archive(
         del_resp.status()
     );
     assert!(!file_path.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_session_rejects_denied_env_and_non_empty_acp_args(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("session-validation", AuthConfig::default())?;
+    let ws_id = h
+        .app
+        .read_state_async(|g| g.workspaces().first().map(|w| w.id()))
+        .await
+        .map_err(|_| "state lock poisoned")?
+        .ok_or("expected workspace")?;
+
+    let bad_env_body = json!({
+        "workspace_id": ws_id.0,
+        "name": "bad-env",
+        "kind": "acp",
+        "acp": { "provider": "agy" },
+        "env": { "LD_PRELOAD": "/tmp/evil.so" }
+    });
+    let bad_env_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sessions")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(bad_env_body.to_string()))?;
+    let bad_env_resp = h.router.clone().oneshot(bad_env_req).await?;
+    assert_eq!(bad_env_resp.status(), StatusCode::BAD_REQUEST);
+
+    let bad_args_body = json!({
+        "workspace_id": ws_id.0,
+        "name": "bad-args",
+        "kind": "acp",
+        "acp": { "provider": "agy", "args": ["--dangerous"] }
+    });
+    let bad_args_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sessions")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(bad_args_body.to_string()))?;
+    let bad_args_resp = h.router.clone().oneshot(bad_args_req).await?;
+    assert_eq!(bad_args_resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_profile_rejects_invalid_env_and_non_empty_acp_args(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("profile-validation", AuthConfig::default())?;
+
+    let bad_env_body = json!({
+        "name": "bad-env-profile",
+        "kind": "acp",
+        "acp": { "provider": "agy" },
+        "env": { "PATH": "/tmp/evil" }
+    });
+    let bad_env_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/profiles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(bad_env_body.to_string()))?;
+    let bad_env_resp = h.router.clone().oneshot(bad_env_req).await?;
+    assert_eq!(bad_env_resp.status(), StatusCode::BAD_REQUEST);
+
+    let bad_args_body = json!({
+        "name": "bad-args-profile",
+        "kind": "acp",
+        "acp": { "provider": "agy", "args": ["--unsafe"] }
+    });
+    let bad_args_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/profiles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(bad_args_body.to_string()))?;
+    let bad_args_resp = h.router.clone().oneshot(bad_args_req).await?;
+    assert_eq!(bad_args_resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_unknown_session_returns_404_and_preserves_transcript(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("delete-404-keeps-transcript", AuthConfig::default())?;
+    let unknown_id = SessionId::new();
+    let mut store = TranscriptStore::open(&h.app.transcripts_dir, unknown_id)?;
+    store.append(TranscriptEntry {
+        seq: 1,
+        ts_ms: 100,
+        kind: "user_prompt".to_owned(),
+        payload: json!({ "text": "do not delete" }),
+    })?;
+    store.flush()?;
+    drop(store);
+
+    let file_path = transcript_path(&h.app.transcripts_dir, unknown_id);
+    assert!(file_path.exists());
+
+    let req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/sessions/{}", unknown_id.0))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let resp = h.router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert!(file_path.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_prompt_returns_conflict() -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("prompt-busy", AuthConfig::default())?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let first_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "first prompt" }).to_string()))?;
+    let first_resp = h.router.clone().oneshot(first_req).await?;
+    assert_eq!(first_resp.status(), StatusCode::ACCEPTED);
+
+    let second_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "second prompt" }).to_string()))?;
+    let second_resp = h.router.clone().oneshot(second_req).await?;
+    assert_eq!(second_resp.status(), StatusCode::CONFLICT);
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sse_emits_resync_required_when_after_seq_is_behind_ring(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("sse-resync", AuthConfig::default())?;
+    let script_path = h.workspace_root.join("mock_burst_acp.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-burst"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      i=0
+      while [ "$i" -lt 550 ]; do
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}\n'
+        i=$((i + 1))
+      done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let args = AcpSpawnArgs {
+        session_id: h.session_id,
+        provider: AcpProvider::Agy,
+        cwd: h.workspace_root.clone(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: h.app.transcripts_dir.clone(),
+        resume_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    h.app.acp.register_handle(handle.clone()).await;
+
+    handle.send_prompt("burst").await?;
+    let mut last_seq = 0;
+    for _ in 0..50 {
+        last_seq = handle.snapshot().await.last_seq;
+        if last_seq > 520 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(last_seq > 520, "expected >520 events, got {last_seq}");
+
+    let req = Request::builder()
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/events?after_seq=1",
+            h.session_id.0
+        ))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let resp = h.router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let mut body = resp.into_body().into_data_stream();
+    let chunk = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await?
+        .ok_or("expected SSE frame")??;
+    let text = String::from_utf8_lossy(&chunk);
+    assert!(
+        text.contains("resync_required"),
+        "expected resync_required in SSE frame, got: {text}"
+    );
+
+    handle.shutdown().await;
     Ok(())
 }

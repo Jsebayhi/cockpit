@@ -142,6 +142,10 @@ pub async fn create_session(
         ));
     }
     validate_agent_behavior(&req.agent)?;
+    validate_env(&req.env)?;
+    if req.kind == SessionKind::Acp {
+        validate_acp_env(&req.env)?;
+    }
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
@@ -192,6 +196,12 @@ pub async fn create_session(
         let acp_cfg = req.acp.ok_or_else(|| {
             ApiError::new(StatusCode::BAD_REQUEST, "acp configuration is required")
         })?;
+        if !acp_cfg.args.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "custom acp args are not allowed",
+            ));
+        }
         let session_id = SessionId::new();
         let working_dir_str = workspace_dir.to_string_lossy().into_owned();
         let notify_on_for_save =
@@ -615,35 +625,41 @@ pub async fn delete_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
-    let _ = app.acp.terminate_session(session_id).await;
-    let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
+    let removed = app
+        .mutate_and_save_async(move |guard| -> Result<(WorkspaceId, bool), DomainError> {
+            let meta = guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| (s.workspace_id, s.kind == SessionKind::Acp));
+            guard.remove_session(session_id)?;
+            meta.ok_or(DomainError::SessionNotFound {
+                session: session_id,
+            })
+        })
+        .await?;
+    let (ws_id, is_acp) = removed;
+    if is_acp {
+        if let Some(handle) = app.acp.get(session_id).await {
+            handle.mark_transcript_deleted().await;
+        }
+        let _ = app.acp.terminate_session(session_id).await;
+        let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
+    }
     let _ = app
         .with_runtime_async(move |rt| {
             let _ = rt.terminate_session(session_id);
             Ok::<_, std::convert::Infallible>(())
         })
         .await;
-    let removed_ws = app
-        .mutate_and_save_async(move |guard| -> Result<Option<WorkspaceId>, DomainError> {
-            let ws = guard
-                .sessions()
-                .iter()
-                .find(|s| s.id == session_id)
-                .map(|s| s.workspace_id);
-            guard.remove_session(session_id)?;
-            Ok(ws)
-        })
-        .await?;
-    if let Some(ws_id) = removed_ws {
-        let cache_root = app.whiteboard_cache_dir.clone();
-        let app_lock = Arc::clone(&app);
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(_guard) = app_lock.whiteboard_lock.lock() {
-                crate::whiteboard::delete_session_board(&cache_root, ws_id, session_id);
-            }
-        })
-        .await;
-    }
+    let cache_root = app.whiteboard_cache_dir.clone();
+    let app_lock = Arc::clone(&app);
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Ok(_guard) = app_lock.whiteboard_lock.lock() {
+            crate::whiteboard::delete_session_board(&cache_root, ws_id, session_id);
+        }
+    })
+    .await;
     {
         let mut leases = app
             .leases
@@ -683,6 +699,8 @@ pub async fn restore_recoverable_sessions(
 
     for raw_id in req.session_ids {
         let sid = SessionId(raw_id);
+        let lock = app.session_lifecycle_lock(sid);
+        let _guard = lock.lock().await;
         let lookup = app
             .read_state_async(move |guard| {
                 let rec = guard
@@ -1193,13 +1211,28 @@ pub struct SessionEnvBody {
     pub env: std::collections::HashMap<String, String>,
 }
 
-fn validate_env(env: &std::collections::HashMap<String, String>) -> Result<(), ApiError> {
+pub(crate) fn validate_env(env: &std::collections::HashMap<String, String>) -> Result<(), ApiError> {
     if env.len() > 64
         || env.iter().any(|(k, v)| {
             k.is_empty() || k.len() > 128 || v.len() > 4096 || k.contains('=') || k.contains('\0')
         })
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid env bounds"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_acp_env(
+    env: &std::collections::HashMap<String, String>,
+) -> Result<(), ApiError> {
+    if env
+        .keys()
+        .any(|k| cockpit_acp::is_denied_env_key(k.trim()))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "env contains denied key for acp session",
+        ));
     }
     Ok(())
 }
@@ -1360,7 +1393,7 @@ pub async fn archive_session(
     let ws_id = archived.session.workspace_id;
     let nav_id = archived.session.navigation_context_id;
     let archives_add = Arc::clone(&app.archives);
-    tokio::task::spawn_blocking(move || {
+    let evicted = tokio::task::spawn_blocking(move || {
         let mut guard = archives_add
             .lock()
             .map_err(|_| ApiError::internal("archive lock poisoned"))?;
@@ -1370,6 +1403,11 @@ pub async fn archive_session(
     })
     .await
     .map_err(|_| ApiError::internal("archive persist task failed"))??;
+    for entry in evicted {
+        if entry.session.kind == SessionKind::Acp {
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, entry.session.id);
+        }
+    }
 
     let state_res = app
         .mutate_and_save_async(move |guard| -> Result<(), DomainError> {

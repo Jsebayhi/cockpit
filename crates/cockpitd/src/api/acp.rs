@@ -37,12 +37,13 @@ pub struct AcpPromptRequest {
 fn map_acp_error(err: AcpError) -> ApiError {
     match err {
         AcpError::NotFound => ApiError::new(StatusCode::NOT_FOUND, err.to_string()),
-        AcpError::PermissionNotFound => ApiError::new(StatusCode::CONFLICT, err.to_string()),
+        AcpError::Busy | AcpError::PermissionNotFound | AcpError::AlreadyClosed => {
+            ApiError::new(StatusCode::CONFLICT, err.to_string())
+        }
         AcpError::InvalidPermissionOption | AcpError::InvalidConfig(_) => {
             ApiError::new(StatusCode::BAD_REQUEST, err.to_string())
         }
         AcpError::LimitReached(_) => ApiError::new(StatusCode::TOO_MANY_REQUESTS, err.to_string()),
-        AcpError::AlreadyClosed => ApiError::new(StatusCode::CONFLICT, err.to_string()),
         AcpError::Protocol(_) | AcpError::Io(_) => {
             ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())
         }
@@ -141,17 +142,43 @@ pub async fn get_acp_events_sse(
     };
 
     let rx = handle.subscribe();
-    let replay: VecDeque<AcpEvent> = match query.after_seq {
-        Some(seq) => handle.events_after(seq).await.into_iter().collect(),
-        None => VecDeque::new(),
+    let (mut replay, gap): (VecDeque<AcpEvent>, bool) = match query.after_seq {
+        Some(seq) => {
+            let (events, gap) = handle.events_after_with_gap(seq).await;
+            (events.into_iter().collect(), gap)
+        }
+        None => (VecDeque::new(), false),
     };
+    if gap {
+        replay.push_front(AcpEvent {
+            seq: 0,
+            ts_ms: 0,
+            kind: "resync_required".to_owned(),
+            payload: serde_json::json!({}),
+        });
+    }
+    let last_sent_seq = query.after_seq.unwrap_or(0);
 
     let stream = futures_util::stream::unfold(
-        (replay, rx, lan_revoke_rx),
-        |(mut replay, mut rx, mut revoke)| async move {
-            if let Some(ev) = replay.pop_front() {
-                if let Ok(data) = serde_json::to_string(&ev) {
-                    return Some((Ok(Event::default().data(data)), (replay, rx, revoke)));
+        (replay, rx, lan_revoke_rx, last_sent_seq),
+        |(mut replay, mut rx, mut revoke, mut last_seq)| async move {
+            if revoke
+                .as_ref()
+                .is_some_and(|r| r.has_changed().unwrap_or(true))
+            {
+                return None;
+            }
+            while let Some(ev) = replay.pop_front() {
+                if ev.kind == "resync_required" || ev.seq > last_seq {
+                    if ev.seq > last_seq {
+                        last_seq = ev.seq;
+                    }
+                    if let Ok(data) = serde_json::to_string(&ev) {
+                        return Some((
+                            Ok(Event::default().data(data)),
+                            (replay, rx, revoke, last_seq),
+                        ));
+                    }
                 }
             }
             loop {
@@ -167,8 +194,15 @@ pub async fn get_acp_events_sse(
                     } => return None,
                     msg = rx.recv() => match msg {
                         Ok(ev) => {
+                            if ev.seq <= last_seq {
+                                continue;
+                            }
+                            last_seq = ev.seq;
                             if let Ok(data) = serde_json::to_string(&ev) {
-                                return Some((Ok(Event::default().data(data)), (replay, rx, revoke)));
+                                return Some((
+                                    Ok(Event::default().data(data)),
+                                    (replay, rx, revoke, last_seq),
+                                ));
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -180,7 +214,7 @@ pub async fn get_acp_events_sse(
                             });
                             return Some((
                                 Ok(Event::default().data(resync.to_string())),
-                                (replay, rx, revoke),
+                                (replay, rx, revoke, last_seq),
                             ));
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
@@ -209,7 +243,7 @@ pub async fn get_acp_transcript(
             "acp session not found",
         ));
     }
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let before_seq = query.before_seq;
     let dir = app.transcripts_dir.clone();
     let page = tokio::task::spawn_blocking(move || {

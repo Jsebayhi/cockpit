@@ -24,6 +24,7 @@ pub struct ProfilePayloadRequest {
     pub kind: SessionKind,
     #[serde(default)]
     pub acp: Option<AcpProfileConfig>,
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -62,6 +63,20 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         .collect();
     let agent = req.agent.unwrap_or_default();
     crate::api::sessions::validate_agent_behavior(&agent)?;
+    crate::api::sessions::validate_env(&req.env)?;
+    let acp = if req.kind == SessionKind::Acp {
+        crate::api::sessions::validate_acp_env(&req.env)?;
+        let cfg = req.acp.unwrap_or_default();
+        if !cfg.args.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "custom acp args are not allowed",
+            ));
+        }
+        Some(cfg)
+    } else {
+        None
+    };
     let notify_on =
         crate::api::sessions::normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
     Ok(SessionProfile {
@@ -69,11 +84,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         name: trimmed.to_owned(),
         icon,
         kind: req.kind,
-        acp: if req.kind == SessionKind::Acp {
-            Some(req.acp.unwrap_or_default())
-        } else {
-            None
-        },
+        acp,
         command: req.command.trim().to_owned(),
         args,
         default_dir,

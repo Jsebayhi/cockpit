@@ -53,19 +53,19 @@ impl ArchiveStore {
         self.entries.iter().find(|e| e.session.id == id)
     }
 
-    /// Inserts or replaces an archived session (ordered newest-first, capped at `MAX_ARCHIVES`)
-    /// and persists atomically before committing in-memory state.
-    pub fn add(&mut self, entry: ArchivedSession) -> io::Result<()> {
+    pub fn add(&mut self, entry: ArchivedSession) -> io::Result<Vec<ArchivedSession>> {
         let mut staged = self.entries.clone();
         staged.retain(|e| e.session.id != entry.session.id);
         staged.insert(0, entry);
         staged.sort_by(|a, b| b.archived_at.cmp(&a.archived_at));
-        if staged.len() > MAX_ARCHIVES {
-            staged.truncate(MAX_ARCHIVES);
-        }
+        let evicted = if staged.len() > MAX_ARCHIVES {
+            staged.split_off(MAX_ARCHIVES)
+        } else {
+            Vec::new()
+        };
         crate::push::save_json_private(&self.path, &staged)?;
         self.entries = staged;
-        Ok(())
+        Ok(evicted)
     }
 
     /// Removes an archived session by ID and persists atomically before committing in-memory state.
