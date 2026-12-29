@@ -874,9 +874,7 @@ impl AcpHandle {
                 let _ = store.flush();
             }
         }
-        if let Ok(mut guard) =
-            tokio::time::timeout(STDIN_LOCK_TIMEOUT, self.stdin.lock()).await
-        {
+        if let Ok(mut guard) = tokio::time::timeout(STDIN_LOCK_TIMEOUT, self.stdin.lock()).await {
             drop(guard.take());
         }
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
@@ -1287,7 +1285,11 @@ fn spawn_stdout_reader(
                     }
                 }
                 other => {
-                    if reader_tx.send(DispatcherMsg::Incoming(other)).await.is_err() {
+                    if reader_tx
+                        .send(DispatcherMsg::Incoming(other))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }

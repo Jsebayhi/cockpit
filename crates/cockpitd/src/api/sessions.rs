@@ -1211,7 +1211,9 @@ pub struct SessionEnvBody {
     pub env: std::collections::HashMap<String, String>,
 }
 
-pub(crate) fn validate_env(env: &std::collections::HashMap<String, String>) -> Result<(), ApiError> {
+pub(crate) fn validate_env(
+    env: &std::collections::HashMap<String, String>,
+) -> Result<(), ApiError> {
     if env.len() > 64
         || env.iter().any(|(k, v)| {
             k.is_empty() || k.len() > 128 || v.len() > 4096 || k.contains('=') || k.contains('\0')
@@ -1225,10 +1227,7 @@ pub(crate) fn validate_env(env: &std::collections::HashMap<String, String>) -> R
 pub(crate) fn validate_acp_env(
     env: &std::collections::HashMap<String, String>,
 ) -> Result<(), ApiError> {
-    if env
-        .keys()
-        .any(|k| cockpit_acp::is_denied_env_key(k.trim()))
-    {
+    if env.keys().any(|k| cockpit_acp::is_denied_env_key(k.trim())) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "env contains denied key for acp session",

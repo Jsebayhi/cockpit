@@ -1771,12 +1771,30 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
     susp_inner.command = "agy".to_owned();
 
     let mut state_val = serde_json::to_value(CockpitState::default())?;
-    state_val["workspaces"] = serde_json::json!([{ "id": ws_id, "name": "ws", "root_path": "/tmp/ws" }]);
-    state_val["navigation_contexts"] = serde_json::json!([{ "id": ctx_id, "workspace_id": ws_id, "tabs": [] }]);
-    state_val["sessions"] = serde_json::json!([active_acp]);
-    state_val["recoverable_sessions"] = serde_json::json!([rec_acp]);
-    state_val["suspended_sessions"] = serde_json::json!([SuspendedSession { session: susp_inner, suspended_at: 100 }]);
-    state_val["profiles"] = serde_json::json!([acp_profile]);
+    let obj = state_val
+        .as_object_mut()
+        .ok_or("expected state json object")?;
+    obj.insert(
+        "workspaces".to_owned(),
+        serde_json::json!([{ "id": ws_id, "name": "ws", "root_path": "/tmp/ws" }]),
+    );
+    obj.insert(
+        "navigation_contexts".to_owned(),
+        serde_json::json!([{ "id": ctx_id, "workspace_id": ws_id, "tabs": [] }]),
+    );
+    obj.insert("sessions".to_owned(), serde_json::json!([active_acp]));
+    obj.insert(
+        "recoverable_sessions".to_owned(),
+        serde_json::json!([rec_acp]),
+    );
+    obj.insert(
+        "suspended_sessions".to_owned(),
+        serde_json::json!([SuspendedSession {
+            session: susp_inner,
+            suspended_at: 100
+        }]),
+    );
+    obj.insert("profiles".to_owned(), serde_json::json!([acp_profile]));
     let mut state: CockpitState = serde_json::from_value(state_val)?;
 
     assert!(!state.migrate_legacy_agent_configs());
