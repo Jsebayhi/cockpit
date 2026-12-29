@@ -208,6 +208,16 @@ function extractToolPath(payload) {
   return null;
 }
 
+export function mergeToolPayload(prev, next) {
+  const merged = Object.assign({}, prev || {}, next || {});
+  if (Array.isArray(next && next.content) && next.content.length > 0) {
+    merged.content = next.content;
+  } else if (Array.isArray(prev && prev.content)) {
+    merged.content = prev.content;
+  }
+  return merged;
+}
+
 export function renderToolCard(payload, onOpenFile) {
   const details = el("details", "acp-card");
   const status = String((payload && payload.status) || "pending");
@@ -333,7 +343,25 @@ export function renderSystemNote(text, isError) {
 
 export function transcriptEntriesToMarkdown(title, entries) {
   const lines = [`# ${title || "ACP Session Transcript"}`, ""];
+  const merged = [];
+  const toolIdxById = new Map();
   for (const entry of entries || []) {
+    const kind = entry.kind || "";
+    const p = entry.payload || {};
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const toolId = p.toolCallId || p.id || null;
+      if (toolId && toolIdxById.has(toolId)) {
+        const idx = toolIdxById.get(toolId);
+        merged[idx].payload = mergeToolPayload(merged[idx].payload, p);
+      } else {
+        if (toolId) toolIdxById.set(toolId, merged.length);
+        merged.push({ kind: "tool_call", payload: p });
+      }
+      continue;
+    }
+    merged.push({ kind, payload: p });
+  }
+  for (const entry of merged) {
     const kind = entry.kind || "";
     const p = entry.payload || {};
     if (kind === "user_message" || kind === "user_message_chunk") {
@@ -342,10 +370,12 @@ export function transcriptEntriesToMarkdown(title, entries) {
       lines.push("## Agent", "", extractChunkText(p), "");
     } else if (kind === "agent_thought_chunk") {
       lines.push("> Thought: " + extractChunkText(p).replace(/\n/g, "\n> "), "");
-    } else if (kind === "tool_call" || kind === "tool_call_update") {
+    } else if (kind === "tool_call") {
       lines.push(`### Tool: ${p.title || p.kind || "call"} (${p.status || "pending"})`, "");
-    } else if (kind === "turn_completed") {
+    } else if (kind === "turn_end" || kind === "turn_completed") {
       lines.push(`_Turn completed (${p.stopReason || "end_turn"})_`, "");
+    } else if (kind === "session_exited" || kind === "closed") {
+      lines.push(`_Session ended (${p.reason || p.exitCode || "exited"})_`, "");
     } else if (kind === "error") {
       lines.push(`**Error:** ${p.message || "unknown error"}`, "");
     }

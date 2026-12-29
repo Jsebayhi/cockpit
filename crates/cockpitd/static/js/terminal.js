@@ -1225,7 +1225,7 @@ export async function verifyOrReconnectOnResume(forceImmediately = false) {
       return;
     }
     if (active.kind === "acp") {
-      onAcpSessionChanged(active);
+      onAcpSessionChanged(active, true);
       setStatus("ok", "ACP Connected");
       return;
     }

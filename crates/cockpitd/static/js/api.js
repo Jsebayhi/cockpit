@@ -32,7 +32,9 @@ export async function api(path, opts = {}) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(body.error || res.statusText);
   }
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204 || res.status === 202) return null;
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
 }
 
 export async function submitLanPair(explicitToken = null) {

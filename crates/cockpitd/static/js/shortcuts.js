@@ -257,7 +257,9 @@ export function renderShortcutsModal() {
 
 export function isFocusInsideTerminal() {
   const el = document.activeElement;
-  return Boolean(el && el.closest && el.closest("#pane-terminal"));
+  if (!el || !el.closest) return false;
+  if (el.closest("#acp-wrap")) return false;
+  return Boolean(el.closest("#pane-terminal"));
 }
 
 export function isFocusInsideTextInput() {

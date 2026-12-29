@@ -44,7 +44,15 @@ if (window.visualViewport) {
       document.documentElement.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`);
       document.documentElement.classList.toggle("kb-open", kbOpen);
       if (store.currentMobilePane === "terminal") {
-        if (kbOpen) {
+        const activeSess = getActiveSession();
+        if (activeSess && activeSess.kind === "acp") {
+          if (kbOpen) {
+            setTimeout(() => {
+              const tl = document.getElementById("acp-timeline");
+              if (tl) tl.scrollTop = tl.scrollHeight;
+            }, 40);
+          }
+        } else if (kbOpen) {
           setTimeout(() => {
             syncMobileKeyboardCursorOffset();
             store.term.scrollToBottom();
@@ -709,17 +717,23 @@ export function openMobileOverflowSheet() {
       body.appendChild(b);
     };
     if (store.currentMobilePane === "terminal" && activeSess) {
-      if (activeSess.supports_image_paste) {
-        addBtn("🎨", "Whiteboard (Draw & Paste)", () => openWhiteboard());
+      if (activeSess.kind !== "acp") {
+        if (activeSess.supports_image_paste) {
+          addBtn("🎨", "Whiteboard (Draw & Paste)", () => openWhiteboard());
+        }
+        addBtn(
+          activeSess.supports_image_paste ? "🚫" : "🖼️",
+          activeSess.supports_image_paste ? "Disable Whiteboard for Session" : "Enable Whiteboard for Session",
+          () => toggleSessionImagePaste(activeSess.id, !activeSess.supports_image_paste)
+        );
+        addBtn("📖", "60fps Scrollback Reader (1000 lines)", () => openMobileScrollbackReader());
+      } else {
+        addBtn("📖", "View Full Transcript", () => openAcpTranscriptModal(activeSess.id, activeSess.name));
       }
-      addBtn(
-        activeSess.supports_image_paste ? "🚫" : "🖼️",
-        activeSess.supports_image_paste ? "Disable Whiteboard for Session" : "Enable Whiteboard for Session",
-        () => toggleSessionImagePaste(activeSess.id, !activeSess.supports_image_paste)
-      );
-      addBtn("📖", "60fps Scrollback Reader (1000 lines)", () => openMobileScrollbackReader());
       addBtn("⚙️", "Session Settings (Alerts & Agent)", () => openSessionSettingsModal());
-      addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
+      if (activeSess.kind !== "acp") {
+        addBtn("⤢", "Fit Terminal to Phone", () => fitAndResize(true));
+      }
       addBtn("✏️", `Rename "${activeSess.name}"`, () => renameActiveSession());
 
       const lcSec = document.createElement("div");

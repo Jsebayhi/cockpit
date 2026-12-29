@@ -3,7 +3,7 @@ import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, ref
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, restartSessionById, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
-import { openAcpTranscriptModal } from "./acp.js";
+import { closeAcpTranscriptModal, openAcpTranscriptModal } from "./acp.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -913,11 +913,13 @@ export function renderProfilesGrid() {
     const card = document.createElement("div");
     card.className = "profile-card";
     card.dataset.profileId = p.id;
-    const cmdText = [p.command || "(shell)", ...(p.args || [])].join(" ");
+    const isAcp = p.kind === "acp";
+    const acpBadge = isAcp ? ` <span class="acp-badge">ACP${p.acp && p.acp.provider ? `: ${escapeHtml(p.acp.provider)}` : ""}</span>` : "";
+    const cmdText = isAcp ? `acp (${(p.acp && p.acp.provider) || "agy"})` : [p.command || "(shell)", ...(p.args || [])].join(" ");
     const envCount = Object.keys(p.env || {}).length;
     card.innerHTML = `
       <div class="profile-card-info">
-        <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span>${p.supports_image_paste ? ' <span title="Supports image paste (Whiteboard)">🖼️</span>' : ""}</div>
+        <div class="profile-card-title"><span>${escapeHtml(p.icon || "⚡")}</span><span>${escapeHtml(p.name)}</span>${acpBadge}${p.supports_image_paste ? ' <span title="Supports image paste (Whiteboard)">🖼️</span>' : ""}</div>
         <div class="profile-card-cmd">${escapeHtml(cmdText)}${p.default_dir ? " • " + escapeHtml(p.default_dir) : ""}${envCount ? ` • ${envCount} env` : ""} • mouse:${p.mouse_mode !== false ? "on" : "off"}</div>
       </div>
       <div style="display:flex;gap:6px;flex-shrink:0">
@@ -938,9 +940,12 @@ export function openProfileForm(profile) {
   const form = document.getElementById("profile-form-card");
   form.classList.add("open");
   document.getElementById("prof-env-rows").innerHTML = "";
+  const editIdEl = document.getElementById("prof-edit-id");
   if (profile) {
+    editIdEl.dataset.kind = profile.kind || "tmux";
+    editIdEl.dataset.acp = profile.acp ? JSON.stringify(profile.acp) : "";
     document.getElementById("profile-form-title").textContent = `Edit Profile: ${profile.name}`;
-    document.getElementById("prof-edit-id").value = profile.id;
+    editIdEl.value = profile.id;
     document.getElementById("prof-icon").value = profile.icon || "⚡";
     document.getElementById("prof-name").value = profile.name;
     document.getElementById("prof-cmd").value = profile.command || "";
@@ -953,8 +958,10 @@ export function openProfileForm(profile) {
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
   } else {
+    editIdEl.dataset.kind = "tmux";
+    editIdEl.dataset.acp = "";
     document.getElementById("profile-form-title").textContent = "Create New Profile";
-    document.getElementById("prof-edit-id").value = "";
+    editIdEl.value = "";
     document.getElementById("prof-icon").value = "⚡";
     document.getElementById("prof-name").value = "";
     document.getElementById("prof-cmd").value = "";
@@ -973,10 +980,15 @@ export function closeProfileForm() {
 }
 
 export async function saveProfileForm() {
-  const editId = document.getElementById("prof-edit-id").value.trim();
+  const editIdEl = document.getElementById("prof-edit-id");
+  const editId = editIdEl.value.trim();
+  const kind = editIdEl.dataset.kind || "tmux";
+  const acp = kind === "acp" && editIdEl.dataset.acp ? JSON.parse(editIdEl.dataset.acp) : null;
   const payload = {
     name: document.getElementById("prof-name").value.trim(),
     icon: document.getElementById("prof-icon").value.trim() || "⚡",
+    kind,
+    acp,
     command: document.getElementById("prof-cmd").value.trim(),
     args: document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean),
     default_dir: document.getElementById("prof-dir").value.trim() || null,
@@ -1000,6 +1012,7 @@ export async function saveProfileForm() {
 
 export function closeModals() {
   store.recordingShortcutId = null;
+  closeAcpTranscriptModal();
   document.querySelectorAll(".modal-bg").forEach((m) => m.classList.remove("open"));
 }
 

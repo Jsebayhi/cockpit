@@ -328,9 +328,9 @@
           </div>
           <div style="display:flex;gap:6px;align-items:center">
             <div class="acp-hdr-controls">
-              <select id="acp-model-select" data-change-action="acp-config-model" title="ACP Model" style="display:none"></select>
-              <select id="acp-mode-select" data-change-action="acp-config-mode" title="ACP Mode" style="display:none"></select>
-              <select id="acp-thought-select" data-change-action="acp-config-thought" title="Thought Level" style="display:none"></select>
+              <select id="acp-model-select" class="acp-pill-select" data-change-action="acp-config-model" title="ACP Model" style="display:none"></select>
+              <select id="acp-mode-select" class="acp-pill-select" data-change-action="acp-config-mode" title="ACP Mode" style="display:none"></select>
+              <select id="acp-thought-select" class="acp-pill-select" data-change-action="acp-config-thought" title="Thought Level" style="display:none"></select>
               <span id="acp-token-pill" class="acp-token-pill" style="display:none"></span>
             </div>
             <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
@@ -370,6 +370,7 @@
           <div class="acp-mob-bar">
             <button type="button" id="acp-mob-config-btn" class="acp-mob-config-btn" data-action="acp-mob-config">Model · Mode ▾</button>
             <span id="acp-mob-token-pill" class="acp-token-pill" style="display:none"></span>
+            <button type="button" class="icon-btn" data-action="open-mobile-overflow-sheet" title="Session actions">⋯</button>
           </div>
           <div id="acp-timeline" class="acp-timeline"></div>
           <div id="acp-perm-dock" class="acp-perm-dock"></div>
