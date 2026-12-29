@@ -538,3 +538,203 @@ fn redact_sensitive_strips_ldap_and_smtp_userinfo() {
     assert!(clean.contains("smtp://[REDACTED]@mail.example.com:587"));
     assert!(clean.contains("sqlite://[REDACTED]@local.db"));
 }
+
+#[tokio::test]
+async fn gemini_wire_format_prompt_usage_and_load_replay() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = TempDir::new("gemini-wire")?;
+    let script_path = tmp.path().join("mock-gemini.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"gem-1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]},"models":{"currentModelId":"gemini-2.5-pro","availableModels":[{"modelId":"gemini-2.5-pro","name":"Gemini 2.5 Pro"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello "}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"edit","status":"in_progress","content":[{"type":"diff","path":"a.txt","oldText":"old","newText":"new"}]}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1200,"outputTokens":350,"totalTokens":1550}}}\n' "$id"
+      ;;
+    *'"method":"session/load"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"replayed user"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replayed agent"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"gem-1"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let session_id = SessionId::new();
+    let transcripts_dir = tmp.path().join("transcripts");
+
+    let mut cmd1 = Command::new(&script_path);
+    cmd1.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let args1 = AcpSpawnArgs {
+        session_id,
+        provider: AcpProvider::Gemini,
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: transcripts_dir.clone(),
+        resume_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle1, warnings1) = AcpHandle::spawn_with_command(args1, cmd1).await?;
+    assert!(warnings1.is_empty());
+    let mut rx = handle1.subscribe();
+    handle1.send_prompt("hi").await?;
+
+    let mut saw_usage = false;
+    let mut saw_turn_end = false;
+    for _ in 0..20 {
+        let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await??;
+        if ev.kind == "usage_update" {
+            saw_usage = true;
+        }
+        if ev.kind == "turn_end" {
+            saw_turn_end = true;
+            break;
+        }
+    }
+    assert!(saw_usage, "expected usage_update from PromptResponse.usage");
+    assert!(saw_turn_end, "expected turn_end");
+    let snap = handle1.snapshot().await;
+    assert_eq!(snap.token_usage.input_tokens, Some(1200));
+    assert_eq!(snap.token_usage.output_tokens, Some(350));
+    assert_eq!(snap.token_usage.total_tokens, Some(1550));
+    handle1.shutdown().await;
+
+    let before_count = read_transcript_page(&transcripts_dir, session_id, None, 100)?
+        .entries
+        .len();
+    assert!(before_count > 0);
+
+    let mut cmd2 = Command::new(&script_path);
+    cmd2.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let args2 = AcpSpawnArgs {
+        session_id,
+        provider: AcpProvider::Gemini,
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: transcripts_dir.clone(),
+        resume_acp_session_id: Some("gem-1".to_owned()),
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle2, warnings2) = AcpHandle::spawn_with_command(args2, cmd2).await?;
+    assert!(warnings2.is_empty());
+    handle2.shutdown().await;
+
+    let after_count = read_transcript_page(&transcripts_dir, session_id, None, 100)?
+        .entries
+        .len();
+    assert_eq!(
+        before_count, after_count,
+        "session/load replay must not duplicate transcript entries"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn agy_wire_format_config_options_and_usage_update() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = TempDir::new("agy-wire")?;
+    let script_path = tmp.path().join("mock-agy.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-1","configOptions":[{"id":"thought_level","name":"Thought","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan work"}]}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":4096,"size":200000}}}\n'
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"thought_level","name":"Thought","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}]}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let args = AcpSpawnArgs {
+        session_id: SessionId::new(),
+        provider: AcpProvider::Agy,
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: tmp.path().join("transcripts"),
+        resume_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle, warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    assert!(warnings.is_empty());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = handle.snapshot().await;
+        if snap.token_usage.total_tokens == Some(4096) && snap.available_commands.len() == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for initial agy usage_update and available_commands_update"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    handle
+        .apply_config(cockpit_acp::AcpConfigUpdate {
+            config_id: Some("thought_level".to_owned()),
+            value: Some("high".to_owned()),
+            ..cockpit_acp::AcpConfigUpdate::default()
+        })
+        .await?;
+
+    let snap = handle.snapshot().await;
+    assert_eq!(snap.current_thought_level.as_deref(), Some("high"));
+    assert_eq!(snap.token_usage.context_limit, Some(200_000));
+    assert_eq!(snap.token_usage.total_tokens, Some(4096));
+    assert_eq!(snap.available_commands.len(), 1);
+    handle.shutdown().await;
+    Ok(())
+}

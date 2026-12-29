@@ -651,6 +651,15 @@ impl AcpHandle {
                                 let _ = store.flush();
                             }
                             if !closed {
+                                if let Some(usage_val) = val.get("usage") {
+                                    apply_usage_fields(&mut guard.token_usage, usage_val);
+                                    guard.push_event(
+                                        "usage_update",
+                                        usage_val.clone(),
+                                        &handle.broadcast_tx,
+                                        &mut t_guard,
+                                    );
+                                }
                                 guard.push_event(
                                     "turn_end",
                                     json!({ "stopReason": stop_reason }),
@@ -847,20 +856,30 @@ impl AcpHandle {
                     )),
                 )
                 .await;
-            if res.is_ok() {
-                let mut guard = self.shared.lock().await;
-                if config_id == "thought_level" {
-                    guard.current_thought_level = Some(value.clone());
+            match res {
+                Ok(val) => {
+                    let mut guard = self.shared.lock().await;
+                    if config_id == "thought_level" {
+                        guard.current_thought_level = Some(value.clone());
+                    }
+                    let mut t_guard = self.transcript.lock().await;
+                    if let Some(opts) = val.get("configOptions").and_then(Value::as_array) {
+                        let capped = apply_config_options(&mut guard, opts);
+                        guard.push_event(
+                            "config_option_update",
+                            json!({ "configOptions": capped }),
+                            &self.broadcast_tx,
+                            &mut t_guard,
+                        );
+                    }
+                    guard.push_event(
+                        "config_updated",
+                        json!({ "field": config_id, "value": value }),
+                        &self.broadcast_tx,
+                        &mut t_guard,
+                    );
                 }
-                let mut t_guard = self.transcript.lock().await;
-                guard.push_event(
-                    "config_updated",
-                    json!({ "field": config_id, "value": value }),
-                    &self.broadcast_tx,
-                    &mut t_guard,
-                );
-            } else {
-                res?;
+                Err(err) => return Err(err),
             }
         }
         Ok(())
@@ -1016,15 +1035,7 @@ impl AcpHandle {
             }
         }
         if let Some(config_opts) = val.get("configOptions").and_then(Value::as_array) {
-            let capped = cap_and_redact_array(config_opts);
-            for opt in &capped {
-                if opt.get("id").and_then(Value::as_str) == Some("thought_level") {
-                    if let Some(cur) = opt.get("currentValue").and_then(Value::as_str) {
-                        guard.current_thought_level = Some(cur.to_owned());
-                    }
-                }
-            }
-            guard.config_options = capped;
+            apply_config_options(&mut guard, config_opts);
         }
     }
 
@@ -1053,37 +1064,11 @@ impl AcpHandle {
             }
             "config_option_update" => {
                 if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
-                    let capped = cap_and_redact_array(opts);
-                    for opt in &capped {
-                        if opt.get("id").and_then(Value::as_str) == Some("thought_level") {
-                            if let Some(cur) = opt.get("currentValue").and_then(Value::as_str) {
-                                guard.current_thought_level = Some(cur.to_owned());
-                            }
-                        }
-                    }
-                    guard.config_options = capped;
+                    apply_config_options(&mut guard, opts);
                 }
             }
             "usage_update" => {
-                guard.token_usage.input_tokens = update
-                    .get("inputTokens")
-                    .or_else(|| update.get("used"))
-                    .and_then(Value::as_u64)
-                    .or(guard.token_usage.input_tokens);
-                guard.token_usage.output_tokens = update
-                    .get("outputTokens")
-                    .and_then(Value::as_u64)
-                    .or(guard.token_usage.output_tokens);
-                guard.token_usage.total_tokens = update
-                    .get("totalTokens")
-                    .or_else(|| update.get("used"))
-                    .and_then(Value::as_u64)
-                    .or(guard.token_usage.total_tokens);
-                guard.token_usage.context_limit = update
-                    .get("size")
-                    .or_else(|| update.get("contextLimit"))
-                    .and_then(Value::as_u64)
-                    .or(guard.token_usage.context_limit);
+                apply_usage_fields(&mut guard.token_usage, &update);
             }
             _ => {}
         }
@@ -1237,6 +1222,48 @@ impl AcpHandle {
             );
         }
     }
+}
+
+fn apply_usage_fields(usage: &mut TokenUsage, obj: &Value) {
+    usage.input_tokens = obj
+        .get("inputTokens")
+        .or_else(|| obj.get("used"))
+        .and_then(Value::as_u64)
+        .or(usage.input_tokens);
+    usage.output_tokens = obj
+        .get("outputTokens")
+        .and_then(Value::as_u64)
+        .or(usage.output_tokens);
+    usage.total_tokens = obj
+        .get("totalTokens")
+        .or_else(|| obj.get("used"))
+        .and_then(Value::as_u64)
+        .or(usage.total_tokens);
+    usage.context_limit = obj
+        .get("size")
+        .or_else(|| obj.get("contextLimit"))
+        .and_then(Value::as_u64)
+        .or(usage.context_limit);
+}
+
+fn apply_config_options(guard: &mut SharedState, opts: &[Value]) -> Vec<Value> {
+    let capped = cap_and_redact_array(opts);
+    for opt in &capped {
+        let id = opt.get("id").and_then(Value::as_str);
+        let category = opt.get("category").and_then(Value::as_str);
+        let cur = opt.get("currentValue").and_then(Value::as_str);
+        if let Some(value) = cur {
+            if id == Some("thought_level") {
+                guard.current_thought_level = Some(value.to_owned());
+            } else if category == Some("model") || id == Some("model") {
+                guard.current_model = Some(value.to_owned());
+            } else if category == Some("mode") || id == Some("mode") {
+                guard.current_mode = Some(value.to_owned());
+            }
+        }
+    }
+    guard.config_options = capped.clone();
+    capped
 }
 
 fn cap_and_redact_array(items: &[Value]) -> Vec<Value> {

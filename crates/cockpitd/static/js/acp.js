@@ -242,11 +242,21 @@ function ingestEvent(ev, renderImmediately) {
   const kind = ev.kind || "";
   const payload = ev.payload || {};
 
-  if (kind === "user_message" || kind === "user_message_chunk") {
+  if (kind === "user_message") {
     const text = extractChunkText(payload);
     if (!text) return;
-    acpState.items.push({ kind: "user", text, seq: ev.seq });
-    acpState.promptInFlight = true;
+    acpState.items.push({ kind: "user", text, seq: ev.seq, fromChunk: false });
+    if (renderImmediately) acpState.promptInFlight = true;
+  } else if (kind === "user_message_chunk") {
+    const text = extractChunkText(payload);
+    if (!text) return;
+    const prev = acpState.items[acpState.items.length - 1];
+    if (prev && prev.kind === "user" && prev.fromChunk) {
+      prev.text += text;
+    } else {
+      acpState.items.push({ kind: "user", text, seq: ev.seq, fromChunk: true });
+    }
+    if (renderImmediately) acpState.promptInFlight = true;
   } else if (kind === "agent_message_chunk") {
     const text = extractChunkText(payload);
     if (!text) return;

@@ -359,13 +359,25 @@ export function transcriptEntriesToMarkdown(title, entries) {
       }
       continue;
     }
+    if (kind === "user_message_chunk") {
+      const prev = merged[merged.length - 1];
+      const text = extractChunkText(p);
+      if (prev && prev.kind === "user_message_chunk") {
+        prev.text += text;
+      } else {
+        merged.push({ kind: "user_message_chunk", text, payload: p });
+      }
+      continue;
+    }
     merged.push({ kind, payload: p });
   }
   for (const entry of merged) {
     const kind = entry.kind || "";
     const p = entry.payload || {};
-    if (kind === "user_message" || kind === "user_message_chunk") {
+    if (kind === "user_message") {
       lines.push("## User", "", extractChunkText(p), "");
+    } else if (kind === "user_message_chunk") {
+      lines.push("## User", "", entry.text || extractChunkText(p), "");
     } else if (kind === "agent_message_chunk") {
       lines.push("## Agent", "", extractChunkText(p), "");
     } else if (kind === "agent_thought_chunk") {
