@@ -1710,3 +1710,112 @@ fn default_acp_profiles_are_seeded_and_idempotent() {
     assert_eq!(providers, vec![AcpProvider::Agy, AcpProvider::Gemini]);
     assert!(!legacy.ensure_default_acp_profiles());
 }
+
+#[test]
+fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{
+        AcpProfileConfig, AcpProvider, AgentBehavior, ImagePasteMode, RecoverableSession,
+        SessionKind, SessionMetadata, SuspendedSession,
+    };
+
+    let ws_id = WorkspaceId::new();
+    let ctx_id = NavigationContextId::new();
+    let active_id = SessionId::new();
+    let rec_id = SessionId::new();
+    let susp_id = SessionId::new();
+    let acp_profile_id = ProfileId::new();
+
+    let acp_profile = SessionProfile {
+        id: acp_profile_id,
+        name: "ACP Agy".to_owned(),
+        icon: "✦".to_owned(),
+        kind: SessionKind::Acp,
+        acp: Some(AcpProfileConfig {
+            provider: AcpProvider::Agy,
+            args: Vec::new(),
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+        }),
+        command: "agy".to_owned(),
+        args: Vec::new(),
+        default_dir: None,
+        env: HashMap::new(),
+        mouse_mode: false,
+        supports_image_paste: false,
+        image_paste_mode: ImagePasteMode::Disabled,
+        agent: AgentBehavior::default(),
+        notify_on: cockpit_core::default_notify_on(),
+    };
+
+    let active_acp: SessionMetadata = serde_json::from_value(serde_json::json!({
+        "id": active_id,
+        "workspace_id": ws_id,
+        "navigation_context_id": ctx_id,
+        "name": "acp-active",
+        "kind": "acp",
+        "acp": {
+            "provider": "gemini",
+            "args": []
+        },
+        "command": "gemini",
+        "tmux_target": "",
+        "attention": "idle"
+    }))?;
+
+    let mut rec_acp = RecoverableSession::from(&active_acp);
+    rec_acp.id = rec_id;
+
+    let mut susp_inner = RecoverableSession::from(&active_acp);
+    susp_inner.id = susp_id;
+    susp_inner.command = "agy".to_owned();
+
+    let mut state_val = serde_json::to_value(CockpitState::default())?;
+    state_val["workspaces"] = serde_json::json!([{ "id": ws_id, "name": "ws", "root_path": "/tmp/ws" }]);
+    state_val["navigation_contexts"] = serde_json::json!([{ "id": ctx_id, "workspace_id": ws_id, "tabs": [] }]);
+    state_val["sessions"] = serde_json::json!([active_acp]);
+    state_val["recoverable_sessions"] = serde_json::json!([rec_acp]);
+    state_val["suspended_sessions"] = serde_json::json!([SuspendedSession { session: susp_inner, suspended_at: 100 }]);
+    state_val["profiles"] = serde_json::json!([acp_profile]);
+    let mut state: CockpitState = serde_json::from_value(state_val)?;
+
+    assert!(!state.migrate_legacy_agent_configs());
+
+    let prof = state
+        .profiles()
+        .iter()
+        .find(|p| p.id == acp_profile_id)
+        .ok_or("missing profile")?;
+    assert!(prof.agent.is_empty());
+    assert!(!prof.supports_image_paste);
+    assert_eq!(prof.image_paste_mode, ImagePasteMode::Disabled);
+
+    let active = state
+        .sessions()
+        .iter()
+        .find(|s| s.id == active_id)
+        .ok_or("missing active")?;
+    assert!(active.agent.is_empty());
+    assert!(!active.supports_image_paste);
+
+    let rec = state
+        .recoverable_sessions()
+        .iter()
+        .find(|r| r.id == rec_id)
+        .ok_or("missing rec")?;
+    assert!(rec.agent.is_empty());
+    assert!(!rec.supports_image_paste);
+
+    let susp = state
+        .suspended_sessions()
+        .iter()
+        .find(|s| s.session.id == susp_id)
+        .ok_or("missing susp")?;
+    assert!(susp.session.agent.is_empty());
+    assert!(!susp.session.supports_image_paste);
+
+    let moved = state.suspend_acp_sessions_on_startup(200);
+    assert_eq!(moved, 1);
+    assert!(state.sessions().is_empty());
+    Ok(())
+}

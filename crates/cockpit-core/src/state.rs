@@ -1207,6 +1207,22 @@ impl CockpitState {
         moved
     }
 
+    pub fn suspend_acp_sessions_on_startup(&mut self, suspended_at: u64) -> usize {
+        let acp_ids: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|s| s.kind == SessionKind::Acp)
+            .map(|s| s.id)
+            .collect();
+        let mut moved = 0_usize;
+        for sid in acp_ids {
+            if self.suspend_session(sid, suspended_at).is_ok() {
+                moved = moved.saturating_add(1);
+            }
+        }
+        moved
+    }
+
     pub fn take_suspended_session(&mut self, session_id: SessionId) -> Option<SuspendedSession> {
         let pos = self
             .suspended_sessions
@@ -1316,6 +1332,9 @@ impl CockpitState {
 
         let mut changed = false;
         for prof in &mut self.profiles {
+            if prof.kind != SessionKind::Tmux {
+                continue;
+            }
             if apply_legacy_migration(
                 &prof.command,
                 &[],
@@ -1327,6 +1346,9 @@ impl CockpitState {
             }
         }
         for sess in &mut self.sessions {
+            if sess.kind != SessionKind::Tmux {
+                continue;
+            }
             if apply_legacy_migration(
                 &sess.command,
                 &sess.argv,
@@ -1338,6 +1360,9 @@ impl CockpitState {
             }
         }
         for rec in &mut self.recoverable_sessions {
+            if rec.kind != SessionKind::Tmux {
+                continue;
+            }
             if apply_legacy_migration(
                 &rec.command,
                 &rec.argv,
@@ -1349,6 +1374,9 @@ impl CockpitState {
             }
         }
         for susp in &mut self.suspended_sessions {
+            if susp.session.kind != SessionKind::Tmux {
+                continue;
+            }
             if apply_legacy_migration(
                 &susp.session.command,
                 &susp.session.argv,
