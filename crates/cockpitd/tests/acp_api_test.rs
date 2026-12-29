@@ -855,3 +855,129 @@ async fn profiles_api_accepts_custom_acp_command_and_rejects_empty(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn acp_prompt_supports_whiteboard_and_inline_images_and_rejects_invalid_inputs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("acp-images", AuthConfig::default())?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let valid_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    let wb_get_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/whiteboard", h.session_id.0))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let wb_get_resp = h.router.clone().oneshot(wb_get_req).await?;
+    assert_eq!(wb_get_resp.status(), StatusCode::OK);
+    let wb_body = axum::body::to_bytes(wb_get_resp.into_body(), 1024 * 1024).await?;
+    let wb_json: serde_json::Value = serde_json::from_slice(&wb_body)?;
+    assert_eq!(wb_json.get("supports_image_paste"), Some(&json!(true)));
+
+    let commit_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/whiteboard/versions",
+            h.session_id.0
+        ))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "doc": { "elements": [] },
+            "png_base64": valid_png_b64,
+            "paste": false
+        }))?))?;
+    let commit_resp = h.router.clone().oneshot(commit_req).await?;
+    assert_eq!(commit_resp.status(), StatusCode::CREATED);
+
+    let paste_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/whiteboard/versions/1/paste",
+            h.session_id.0
+        ))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let paste_resp = h.router.clone().oneshot(paste_req).await?;
+    assert_eq!(paste_resp.status(), StatusCode::BAD_REQUEST);
+
+    let commit_paste_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/whiteboard/versions",
+            h.session_id.0
+        ))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "doc": { "elements": [] },
+            "png_base64": valid_png_b64,
+            "paste": true
+        }))?))?;
+    let commit_paste_resp = h.router.clone().oneshot(commit_paste_req).await?;
+    assert_eq!(commit_paste_resp.status(), StatusCode::BAD_REQUEST);
+
+    for bad_payload in [
+        json!({ "text": "   " }),
+        json!({
+            "text": "svg",
+            "images": [{ "mime_type": "image/svg+xml", "data_base64": valid_png_b64 }]
+        }),
+        json!({
+            "text": "corrupt",
+            "images": [{ "mime_type": "image/png", "data_base64": "AAAA" }]
+        }),
+        json!({
+            "text": "too many",
+            "whiteboard_versions": [1, 1, 1, 1, 1]
+        }),
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+            .header("content-type", "application/json")
+            .extension(IngressChannel::Loopback)
+            .body(Body::from(serde_json::to_vec(&bad_payload)?))?;
+        let resp = h.router.clone().oneshot(req).await?;
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "payload: {bad_payload}"
+        );
+    }
+
+    let ok_wb_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "text": "",
+            "whiteboard_versions": [1]
+        }))?))?;
+    let ok_wb_resp = h.router.clone().oneshot(ok_wb_req).await?;
+    assert_eq!(ok_wb_resp.status(), StatusCode::ACCEPTED);
+    handle.cancel().await?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    handle.shutdown().await;
+
+    let h2 = build_harness("acp-inline-png", AuthConfig::default())?;
+    let handle2 = spawn_mock_handle(&h2.app, h2.session_id, &h2.workspace_root).await?;
+    let ok_img_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h2.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "text": "describe this",
+            "images": [{
+                "mime_type": "image/png",
+                "data_base64": valid_png_b64,
+                "label": "tiny.png"
+            }]
+        }))?))?;
+    let ok_img_resp = h2.router.clone().oneshot(ok_img_req).await?;
+    assert_eq!(ok_img_resp.status(), StatusCode::ACCEPTED);
+    handle2.shutdown().await;
+    Ok(())
+}

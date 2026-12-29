@@ -5,6 +5,15 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 pub const MAX_INCOMING_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_PROMPT_IMAGES: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpPromptImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    pub label: Option<String>,
+    pub path_fallback: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedLine {
@@ -245,6 +254,49 @@ pub fn session_prompt_text_params(session_id: &str, text: &str) -> Value {
             }
         ]
     })
+}
+
+pub fn session_prompt_params(
+    session_id: &str,
+    text: &str,
+    images: &[AcpPromptImage],
+    native_image: bool,
+) -> Result<Value, String> {
+    let mut blocks = Vec::with_capacity(images.len().saturating_add(1));
+    if !text.is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": text
+        }));
+    }
+    for img in images {
+        if native_image {
+            blocks.push(json!({
+                "type": "image",
+                "data": img.data_base64,
+                "mimeType": img.mime_type
+            }));
+        } else if let Some(path) = img.path_fallback.as_deref().filter(|p| !p.is_empty()) {
+            let label = img
+                .label
+                .as_deref()
+                .filter(|l| !l.is_empty())
+                .unwrap_or("image");
+            blocks.push(json!({
+                "type": "text",
+                "text": format!("[Attached {label}: {path}]")
+            }));
+        } else {
+            return Err("agent does not support native image prompts and no file path fallback is available".to_owned());
+        }
+    }
+    if blocks.is_empty() {
+        return Err("prompt must contain text or at least one image".to_owned());
+    }
+    Ok(json!({
+        "sessionId": session_id,
+        "prompt": blocks
+    }))
 }
 
 #[must_use]

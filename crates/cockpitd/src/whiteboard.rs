@@ -237,6 +237,72 @@ pub fn validate_png(bytes: &[u8]) -> Result<(u32, u32), WhiteboardError> {
     Ok((width, height))
 }
 
+const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
+const RIFF_MAGIC: [u8; 4] = [b'R', b'I', b'F', b'F'];
+const WEBP_MAGIC: [u8; 4] = [b'W', b'E', b'B', b'P'];
+
+pub fn validate_image_bytes(
+    mime_type: &str,
+    bytes: &[u8],
+) -> Result<&'static str, WhiteboardError> {
+    if bytes.len() > MAX_PNG_BYTES {
+        return Err(WhiteboardError::InvalidInput(
+            "Image payload exceeds 4 MiB limit".to_owned(),
+        ));
+    }
+    match mime_type {
+        "image/png" => {
+            validate_png(bytes)?;
+            Ok("png")
+        }
+        "image/jpeg" => {
+            if bytes.len() < 3 || bytes.get(..3) != Some(&JPEG_MAGIC[..]) {
+                return Err(WhiteboardError::InvalidInput(
+                    "Invalid JPEG magic header".to_owned(),
+                ));
+            }
+            Ok("jpg")
+        }
+        "image/webp" => {
+            if bytes.len() < 12
+                || bytes.get(..4) != Some(&RIFF_MAGIC[..])
+                || bytes.get(8..12) != Some(&WEBP_MAGIC[..])
+            {
+                return Err(WhiteboardError::InvalidInput(
+                    "Invalid WebP magic header".to_owned(),
+                ));
+            }
+            Ok("webp")
+        }
+        _ => Err(WhiteboardError::InvalidInput(format!(
+            "Unsupported image mime type: {mime_type}"
+        ))),
+    }
+}
+
+pub fn save_acp_attachment(
+    cache_root: &Path,
+    ws_id: WorkspaceId,
+    session_id: SessionId,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, WhiteboardError> {
+    let dir = board_dir(cache_root, ws_id, session_id).join("attachments");
+    fs::create_dir_all(&dir)?;
+    set_dir_perms_0700(&dir)?;
+    let safe_ext = match ext {
+        "png" | "jpg" | "webp" => ext,
+        _ => {
+            return Err(WhiteboardError::InvalidInput(
+                "Unsupported attachment extension".to_owned(),
+            ));
+        }
+    };
+    let path = dir.join(format!("{}.{safe_ext}", uuid::Uuid::new_v4().simple()));
+    write_file_atomic_0600(&path, bytes)?;
+    Ok(path)
+}
+
 /// Validates vector scene JSON size, root type, element count, and nesting depth.
 pub fn validate_doc(doc: &serde_json::Value) -> Result<Vec<u8>, WhiteboardError> {
     let Some(obj) = doc.as_object() else {

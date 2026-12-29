@@ -322,18 +322,28 @@ export function renderPlanCard(payload) {
   return details;
 }
 
-export function renderMessageBubble(role, text) {
+export function renderMessageBubble(role, text, images = []) {
   const cls = role === "user" ? "acp-msg acp-msg-user" : "acp-msg acp-msg-agent";
   const box = el("div", cls);
   const label = el("div", "acp-msg-role", role === "user" ? "You" : "✦ Agent");
   box.appendChild(label);
-  const content = el("div", "acp-msg-body");
-  if (role === "user") {
-    content.textContent = text;
-  } else {
-    content.appendChild(renderMarkdownText(text));
+  if (Array.isArray(images) && images.length > 0) {
+    const imgRow = el("div", "acp-msg-images");
+    for (const img of images) {
+      const imgLabel = (img && img.label) ? img.label : "image";
+      imgRow.appendChild(el("span", "acp-msg-img-badge", `🖼 ${imgLabel}`));
+    }
+    box.appendChild(imgRow);
   }
-  box.appendChild(content);
+  if (text) {
+    const content = el("div", "acp-msg-body");
+    if (role === "user") {
+      content.textContent = text;
+    } else {
+      content.appendChild(renderMarkdownText(text));
+    }
+    box.appendChild(content);
+  }
   return box;
 }
 
@@ -375,7 +385,13 @@ export function transcriptEntriesToMarkdown(title, entries) {
     const kind = entry.kind || "";
     const p = entry.payload || {};
     if (kind === "user_message") {
-      lines.push("## User", "", extractChunkText(p), "");
+      const imgs = Array.isArray(p.images) ? p.images : [];
+      const imgLines = imgs.map((img) => `[Image: ${(img && img.label) || "image"}]`);
+      const bodyText = extractChunkText(p);
+      lines.push("## User", "");
+      if (imgLines.length > 0) lines.push(imgLines.join(" "));
+      if (bodyText) lines.push(bodyText);
+      lines.push("");
     } else if (kind === "user_message_chunk") {
       lines.push("## User", "", entry.text || extractChunkText(p), "");
     } else if (kind === "agent_message_chunk") {

@@ -13,6 +13,8 @@ import {
 } from "./acp-render.js";
 
 const MAX_TIMELINE_ITEMS = 512;
+const MAX_PROMPT_IMAGES = 4;
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 const acpState = {
   sessionId: null,
@@ -22,6 +24,7 @@ const acpState = {
   lastSeq: 0,
   snapshot: null,
   items: [],
+  attachments: [],
   toolNodes: new Map(),
   cardOpenState: new Map(),
   renderRafId: null,
@@ -221,7 +224,7 @@ function renderTimelineItems() {
     let node = null;
     let cardKey = null;
     if (item.kind === "user" || item.kind === "agent") {
-      node = renderMessageBubble(item.kind, item.text);
+      node = renderMessageBubble(item.kind, item.text, item.images);
     } else if (item.kind === "thought") {
       cardKey = `thought:${item.seq ?? idx}`;
       node = renderThoughtCard(item.text);
@@ -259,8 +262,9 @@ function ingestEvent(ev, renderImmediately) {
 
   if (kind === "user_message") {
     const text = extractChunkText(payload);
-    if (!text) return;
-    acpState.items.push({ kind: "user", text, seq: ev.seq, fromChunk: false });
+    const images = Array.isArray(payload.images) ? payload.images : [];
+    if (!text && images.length === 0) return;
+    acpState.items.push({ kind: "user", text, images, seq: ev.seq, fromChunk: false });
     if (renderImmediately) acpState.promptInFlight = true;
   } else if (kind === "user_message_chunk") {
     const text = extractChunkText(payload);
@@ -558,8 +562,10 @@ export function onAcpSessionChanged(sess, force = false) {
   acpState.items = [];
   acpState.pendingPermissions = [];
   acpState.slashCommands = [];
+  acpState.attachments = [];
   acpState.lastSeq = 0;
   acpState.snapshot = null;
+  renderAttachTray();
   renderEmptyTimeline(sess);
   renderPermissionDock();
   syncAcpHeaderControls();
@@ -572,7 +578,9 @@ export function deactivateAcpSession() {
   closeEventStream();
   acpState.sessionId = null;
   acpState.snapshot = null;
+  acpState.attachments = [];
   acpState.pendingPermissions = [];
+  renderAttachTray();
   syncAcpHeaderControls();
   renderPermissionDock();
 }
@@ -584,24 +592,156 @@ export function handleGlobalAcpPermissionEvent(ev) {
   }
 }
 
+function renderAttachTray() {
+  const tray = getEl("acp-attach-tray");
+  if (!tray) return;
+  clearEl(tray);
+  if (acpState.attachments.length === 0) {
+    tray.classList.remove("has-items");
+    return;
+  }
+  tray.classList.add("has-items");
+  acpState.attachments.forEach((att, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "acp-attach-chip";
+    const lbl = document.createElement("span");
+    lbl.className = "acp-attach-chip-label";
+    lbl.textContent = att.kind === "whiteboard" ? `🎨 ${att.label}` : `🖼 ${att.label}`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "acp-attach-chip-rm";
+    rm.textContent = "✕";
+    rm.title = "Remove attachment";
+    rm.addEventListener("click", () => {
+      acpState.attachments.splice(idx, 1);
+      renderAttachTray();
+    });
+    chip.appendChild(lbl);
+    chip.appendChild(rm);
+    tray.appendChild(chip);
+  });
+}
+
+export function attachWhiteboardVersionToAcp(sessionId, version) {
+  if (!sessionId || !version) return false;
+  if (acpState.sessionId !== sessionId) return false;
+  if (acpState.attachments.some((a) => a.kind === "whiteboard" && a.version === version)) {
+    return true;
+  }
+  if (acpState.attachments.length >= MAX_PROMPT_IMAGES) {
+    acpState.items.push({ kind: "note", text: `At most ${MAX_PROMPT_IMAGES} images can be attached per prompt.`, isError: true });
+    renderTimelineItems();
+    return false;
+  }
+  acpState.attachments.push({ kind: "whiteboard", version, label: `Board v${version}` });
+  renderAttachTray();
+  return true;
+}
+
+export function triggerAcpImagePick() {
+  const inp = getEl("acp-image-input");
+  if (inp) inp.click();
+}
+
+function fileToResizedInlineImage(file, maxEdge = 1600) {
+  return new Promise((resolve, reject) => {
+    const mimeType = ALLOWED_IMAGE_TYPES.has(file.type) ? file.type : "image/png";
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || 1;
+        const h = img.naturalHeight || 1;
+        const scale = Math.min(1, maxEdge / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const outMime = scale < 1 && mimeType === "image/png" ? "image/png" : mimeType;
+        const canvas = document.createElement("canvas");
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const dataUrl = outMime === "image/jpeg"
+          ? canvas.toDataURL("image/jpeg", 0.88)
+          : outMime === "image/webp"
+            ? canvas.toDataURL("image/webp", 0.88)
+            : canvas.toDataURL("image/png");
+        const comma = dataUrl.indexOf(",");
+        resolve({
+          kind: "inline",
+          mime_type: outMime,
+          data_base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+          label: (file.name || "image.png").slice(0, 80),
+        });
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error("Invalid image file"));
+    };
+    img.src = objUrl;
+  });
+}
+
+async function addImageFilesToAcp(fileList) {
+  const files = Array.from(fileList || []).filter((f) => ALLOWED_IMAGE_TYPES.has(f.type));
+  if (files.length === 0) return;
+  for (const file of files) {
+    if (acpState.attachments.length >= MAX_PROMPT_IMAGES) {
+      acpState.items.push({ kind: "note", text: `At most ${MAX_PROMPT_IMAGES} images can be attached per prompt.`, isError: true });
+      renderTimelineItems();
+      break;
+    }
+    try {
+      const att = await fileToResizedInlineImage(file);
+      acpState.attachments.push(att);
+      renderAttachTray();
+    } catch (err) {
+      acpState.items.push({ kind: "note", text: `Image attach failed: ${err.message}`, isError: true });
+      renderTimelineItems();
+    }
+  }
+}
+
 export async function sendAcpPrompt() {
   const sid = acpState.sessionId;
   const input = getEl("acp-composer-input");
   if (!sid || !input) return;
   const text = input.value.trim();
-  if (!text) return;
+  const pendingAtts = acpState.attachments.slice();
+  if (!text && pendingAtts.length === 0) return;
+  const whiteboard_versions = pendingAtts
+    .filter((a) => a.kind === "whiteboard")
+    .map((a) => a.version);
+  const images = pendingAtts
+    .filter((a) => a.kind === "inline")
+    .map((a) => ({
+      mime_type: a.mime_type,
+      data_base64: a.data_base64,
+      label: a.label,
+    }));
   hideSlashPopup();
   input.value = "";
+  acpState.attachments = [];
+  renderAttachTray();
   autoSizeComposer(input);
   acpState.promptInFlight = true;
   syncAcpHeaderControls();
   try {
     await api(`/api/v1/sessions/${sid}/acp/prompt`, {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, whiteboard_versions, images }),
     });
   } catch (err) {
     acpState.promptInFlight = false;
+    input.value = text;
+    acpState.attachments = pendingAtts;
+    renderAttachTray();
+    autoSizeComposer(input);
     acpState.items.push({ kind: "note", text: `Prompt failed: ${err.message}`, isError: true });
     renderTimelineItems();
     syncAcpHeaderControls();
@@ -800,6 +940,44 @@ export function initAcpComposerBindings() {
       sendAcpPrompt();
     }
   });
+  input.addEventListener("paste", (ev) => {
+    const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+    const imgFiles = items
+      .filter((it) => it.kind === "file" && ALLOWED_IMAGE_TYPES.has(it.type))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
+      addImageFilesToAcp(imgFiles);
+    }
+  });
+  const fileInput = getEl("acp-image-input");
+  if (fileInput && fileInput.dataset.acpBound !== "1") {
+    fileInput.dataset.acpBound = "1";
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files && fileInput.files.length > 0) {
+        addImageFilesToAcp(fileInput.files);
+      }
+      fileInput.value = "";
+    });
+  }
+  const wrap = input.closest(".acp-composer-wrap");
+  if (wrap && wrap.dataset.acpDropBound !== "1") {
+    wrap.dataset.acpDropBound = "1";
+    wrap.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      wrap.classList.add("drag-over");
+    });
+    wrap.addEventListener("dragleave", () => {
+      wrap.classList.remove("drag-over");
+    });
+    wrap.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      wrap.classList.remove("drag-over");
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+        addImageFilesToAcp(ev.dataTransfer.files);
+      }
+    });
+  }
 }
 
 export async function openAcpTranscriptModal(sessionId, title, opts) {
@@ -884,7 +1062,7 @@ function renderTranscriptBody() {
     const kind = entry.kind || "";
     const p = entry.payload || {};
     if (kind === "user_message" || kind === "user_message_chunk") {
-      body.appendChild(renderMessageBubble("user", extractChunkText(p)));
+      body.appendChild(renderMessageBubble("user", extractChunkText(p), Array.isArray(p.images) ? p.images : []));
     } else if (kind === "agent_message_chunk") {
       body.appendChild(renderMessageBubble("agent", extractChunkText(p)));
     } else if (kind === "agent_thought_chunk") {

@@ -6,6 +6,11 @@ import { openMobileSheet, closeMobileSheet } from "./mobile.js";
 import { escapeHtml } from "./utils.js";
 import { createSketchCanvas } from "./sketchpad.js";
 import { setMobileDockExpanded } from "./terminal.js";
+import { attachWhiteboardVersionToAcp } from "./acp.js";
+
+function sessionSupportsWhiteboard(sess) {
+  return Boolean(sess && (sess.kind === "acp" || sess.supports_image_paste));
+}
 
 const wbState = {
   open: false,
@@ -98,7 +103,7 @@ function flashStatus(msg) {
 
 export function updateWhiteboardButton() {
   const sess = getActiveSession();
-  const enabled = Boolean(sess && sess.supports_image_paste);
+  const enabled = sessionSupportsWhiteboard(sess);
   const desktopBtn = document.getElementById("btn-whiteboard");
   const drawBtn = document.getElementById("btn-mob-draw");
   const slashPrimary = document.getElementById("btn-mob-slash-primary");
@@ -129,7 +134,7 @@ export function updateWhiteboardButton() {
 
 export async function refreshWhiteboardMetaForActiveSession() {
   const sess = getActiveSession();
-  if (!sess || !sess.supports_image_paste) {
+  if (!sessionSupportsWhiteboard(sess)) {
     updateWhiteboardButton();
     return;
   }
@@ -263,6 +268,17 @@ export async function repasteVersion(version) {
   if (!v) return;
   wbState.isSaving = true;
   try {
+    const sess = (store.appState.sessions || []).find((s) => s.id === targetSess);
+    if (sess && sess.kind === "acp") {
+      attachWhiteboardVersionToAcp(targetSess, v);
+      if (wbState.open && wbState.sessionId === targetSess) {
+        closeWhiteboard();
+      }
+      const acpInput = document.getElementById("acp-composer-input");
+      if (acpInput) acpInput.focus();
+      flashStatus(`✓ Attached Board v${v}`);
+      return;
+    }
     await api(`/api/v1/sessions/${targetSess}/whiteboard/versions/${v}/paste`, {
       method: "POST",
     });
@@ -364,13 +380,15 @@ export async function validateAndPasteWhiteboard() {
     const png_base64 = await blobToBase64(blob);
     const doc = wbState.canvasCtrl.getDoc();
     const expected_version = wbState.meta ? wbState.meta.latest_version : 0;
+    const targetSessionObj = (store.appState.sessions || []).find((s) => s.id === targetSess);
+    const isAcp = Boolean(targetSessionObj && targetSessionObj.kind === "acp");
     const res = await api(`/api/v1/sessions/${targetSess}/whiteboard/versions`, {
       method: "POST",
       body: JSON.stringify({
         doc,
         png_base64,
         expected_version,
-        paste: true,
+        paste: !isAcp,
       }),
     });
     clearLocalDraft(targetSess);
@@ -380,6 +398,13 @@ export async function validateAndPasteWhiteboard() {
       if (wbState.canvasCtrl) wbState.canvasCtrl.markSaved();
       wbState.activeVersion = res.version.version;
       closeWhiteboard();
+    }
+    if (isAcp) {
+      attachWhiteboardVersionToAcp(targetSess, res.version.version);
+      const acpInput = document.getElementById("acp-composer-input");
+      if (acpInput) acpInput.focus();
+      flashStatus(`✓ Attached Board v${res.version.version}`);
+      return;
     }
     if (isMobileViewport()) {
       setMobilePane("terminal");
@@ -509,7 +534,7 @@ export async function openWhiteboard() {
   setMobileDockExpanded(false);
   const sess = getActiveSession();
   if (!sess) return;
-  if (!sess.supports_image_paste) {
+  if (!sessionSupportsWhiteboard(sess)) {
     alert("Whiteboard is disabled for this session profile.");
     return;
   }
@@ -677,7 +702,7 @@ function downscalePhotoToDataUrl(file, maxEdge = 1600) {
 export function triggerWhiteboardPhotoPick() {
   setMobileDockExpanded(false);
   const sess = getActiveSession();
-  if (!sess || !sess.supports_image_paste) {
+  if (!sessionSupportsWhiteboard(sess)) {
     alert("Image pasting is disabled for this session profile.");
     return;
   }

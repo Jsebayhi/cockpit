@@ -260,7 +260,8 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/v1/sessions/{id}/acp/prompt",
-            post(api::post_acp_prompt),
+            post(api::post_acp_prompt)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/api/v1/sessions/{id}/acp/cancel",

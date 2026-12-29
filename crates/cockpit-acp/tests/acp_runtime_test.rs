@@ -10,8 +10,8 @@ use cockpit_acp::protocol::{initialize_params, redact_json_value};
 use cockpit_acp::{
     build_acp_command, delete_transcript, is_denied_env_key, read_bounded_line,
     read_transcript_page, redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError,
-    AcpHandle, AcpRuntime, BoundedLine, PermissionReply, TranscriptEntry, TranscriptStore,
-    MAX_INCOMING_LINE_BYTES,
+    AcpHandle, AcpPromptImage, AcpRuntime, BoundedLine, PermissionReply, TranscriptEntry,
+    TranscriptStore, MAX_INCOMING_LINE_BYTES,
 };
 use cockpit_core::SessionId;
 use serde_json::json;
@@ -804,4 +804,143 @@ fn build_acp_command_preserves_custom_path_and_args() {
         assert_eq!(program, "/opt/custom/my-acp");
         assert_eq!(argv, vec!["--stdio", "--mode=fast"]);
     }
+}
+
+async fn spawn_image_mock(
+    tmp: &TempDir,
+    image_cap: bool,
+    capture_file: &Path,
+) -> Result<AcpHandle, Box<dyn std::error::Error>> {
+    let script_path = tmp.path().join(format!(
+        "mock_img_{}.sh",
+        if image_cap { "native" } else { "fallback" }
+    ));
+    let cap_str = if image_cap { "true" } else { "false" };
+    let script = format!(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{{"promptCapabilities":{{"image":{cap_str}}}}}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"img-sess-1"}}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> "{}"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+      ;;
+  esac
+done
+"#,
+        capture_file.display()
+    );
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let (handle, _warnings) = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-acp".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await?;
+    Ok(handle)
+}
+
+#[tokio::test]
+async fn send_prompt_with_images_native_mode_omits_base64_from_transcript_and_ring(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("img-native")?;
+    let capture = tmp.path().join("prompt.jsonl");
+    let handle = spawn_image_mock(&tmp, true, &capture).await?;
+    let snap = handle.snapshot().await;
+    assert!(snap.supports_image_prompt);
+
+    let marker = "aVZCT1J3MEtHZ29BQUFBTlNVaEVVZ0FB";
+    let img = AcpPromptImage {
+        mime_type: "image/png".to_owned(),
+        data_base64: marker.to_owned(),
+        label: Some("board v1".to_owned()),
+        path_fallback: Some("/tmp/board-v1.png".to_owned()),
+    };
+    handle.send_prompt_with_images("look", &[img]).await?;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let sent = fs::read_to_string(&capture)?;
+    assert!(sent.contains("\"type\":\"image\""), "sent={sent}");
+    assert!(sent.contains(marker), "sent={sent}");
+
+    let after = handle.snapshot().await;
+    let user_ev = after
+        .recent_events
+        .iter()
+        .find(|e| e.kind == "user_message")
+        .ok_or("missing user_message event")?;
+    let serialized = serde_json::to_string(&user_ev)?;
+    assert!(!serialized.contains(marker), "base64 leaked into ring");
+    assert!(serialized.contains("board v1"), "missing label in ring");
+
+    let page = read_transcript_page(&tmp.path().join("transcripts"), after.session_id, None, 20)?;
+    let tx_json = serde_json::to_string(&page)?;
+    assert!(!tx_json.contains(marker), "base64 leaked into transcript");
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn send_prompt_with_images_fallback_mode_and_missing_fallback_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("img-fallback")?;
+    let capture = tmp.path().join("prompt.jsonl");
+    let handle = spawn_image_mock(&tmp, false, &capture).await?;
+    assert!(!handle.snapshot().await.supports_image_prompt);
+
+    let no_fallback = AcpPromptImage {
+        mime_type: "image/png".to_owned(),
+        data_base64: "AAAA".to_owned(),
+        label: Some("shot.png".to_owned()),
+        path_fallback: None,
+    };
+    let err = handle.send_prompt_with_images("look", &[no_fallback]).await;
+    assert!(matches!(err, Err(AcpError::InvalidConfig(_))));
+
+    let with_fallback = AcpPromptImage {
+        mime_type: "image/png".to_owned(),
+        data_base64: "AAAA".to_owned(),
+        label: Some("diagram.png".to_owned()),
+        path_fallback: Some("/tmp/diagram.png".to_owned()),
+    };
+    handle
+        .send_prompt_with_images("check", &[with_fallback])
+        .await?;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let sent = fs::read_to_string(&capture)?;
+    assert!(
+        sent.contains("[Attached diagram.png: /tmp/diagram.png]"),
+        "sent={sent}"
+    );
+    assert!(!sent.contains("\"type\":\"image\""), "sent={sent}");
+    handle.shutdown().await;
+    Ok(())
 }

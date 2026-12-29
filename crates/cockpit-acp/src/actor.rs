@@ -17,10 +17,10 @@ use crate::process::{build_acp_command, AcpChildProcess};
 use crate::protocol::{
     initialize_params, parse_incoming_line, permission_cancelled_result,
     permission_selected_result, read_bounded_line, redact_json_value, redact_sensitive,
-    session_cancel_params, session_load_params, session_new_params, session_prompt_text_params,
+    session_cancel_params, session_load_params, session_new_params, session_prompt_params,
     session_set_config_option_params, session_set_mode_params, session_set_model_params,
-    BoundedLine, IncomingMessage, JsonRpcError, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, MAX_INCOMING_LINE_BYTES,
+    AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcError, JsonRpcNotification,
+    JsonRpcRequest, JsonRpcResponse, MAX_INCOMING_LINE_BYTES, MAX_PROMPT_IMAGES,
 };
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
@@ -111,6 +111,7 @@ pub struct AcpSnapshot {
     pub config_options: Vec<Value>,
     pub available_commands: Vec<Value>,
     pub token_usage: TokenUsage,
+    pub supports_image_prompt: bool,
     pub pending_permissions: Vec<PendingPermissionView>,
     pub recent_events: Vec<AcpEvent>,
     pub last_seq: u64,
@@ -181,6 +182,7 @@ struct SharedState {
     config_options: Vec<Value>,
     available_commands: Vec<Value>,
     token_usage: TokenUsage,
+    supports_image_prompt: bool,
     pending_permissions: HashMap<Uuid, PendingPermission>,
     ring: VecDeque<(AcpEvent, usize)>,
     ring_bytes: usize,
@@ -206,6 +208,7 @@ impl SharedState {
             config_options: Vec::new(),
             available_commands: Vec::new(),
             token_usage: TokenUsage::default(),
+            supports_image_prompt: false,
             pending_permissions: HashMap::new(),
             ring: VecDeque::new(),
             ring_bytes: 0,
@@ -289,6 +292,7 @@ impl SharedState {
             config_options: self.config_options.clone(),
             available_commands: self.available_commands.clone(),
             token_usage: self.token_usage.clone(),
+            supports_image_prompt: self.supports_image_prompt,
             pending_permissions: self
                 .pending_permissions
                 .values()
@@ -415,12 +419,25 @@ impl AcpHandle {
         spawn_stdout_reader(stdout, pending_rpcs, reader_tx.clone());
         spawn_dispatcher(dispatch_handle, reader_rx, shutdown_rx, done_tx, proc);
 
-        if let Err(err) = handle
+        let init_val = match handle
             .control_rpc("initialize", Some(initialize_params()))
             .await
         {
-            handle.shutdown().await;
-            return Err(err);
+            Ok(val) => val,
+            Err(err) => {
+                handle.shutdown().await;
+                return Err(err);
+            }
+        };
+        let supports_image_prompt = init_val
+            .get("agentCapabilities")
+            .and_then(|c| c.get("promptCapabilities"))
+            .and_then(|p| p.get("image"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        {
+            let mut guard = handle.shared.lock().await;
+            guard.supports_image_prompt = supports_image_prompt;
         }
 
         let cwd_str = args.cwd.to_string_lossy().into_owned();
@@ -593,7 +610,26 @@ impl AcpHandle {
     }
 
     pub async fn send_prompt(&self, text: &str) -> Result<(), AcpError> {
-        let acp_session_id = {
+        self.send_prompt_with_images(text, &[]).await
+    }
+
+    pub async fn send_prompt_with_images(
+        &self,
+        text: &str,
+        images: &[AcpPromptImage],
+    ) -> Result<(), AcpError> {
+        if images.len() > MAX_PROMPT_IMAGES {
+            return Err(AcpError::InvalidConfig(format!(
+                "at most {MAX_PROMPT_IMAGES} images allowed per prompt"
+            )));
+        }
+        if text.trim().is_empty() && images.is_empty() {
+            return Err(AcpError::InvalidConfig(
+                "prompt must contain text or at least one image".to_owned(),
+            ));
+        }
+
+        let params = {
             let mut guard = self.shared.lock().await;
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
@@ -601,13 +637,41 @@ impl AcpHandle {
             if guard.prompt_in_flight {
                 return Err(AcpError::Busy);
             }
+            let params = session_prompt_params(
+                &guard.acp_session_id,
+                text,
+                images,
+                guard.supports_image_prompt,
+            )
+            .map_err(AcpError::InvalidConfig)?;
+
             guard.prompt_in_flight = true;
             guard.status = "working".to_owned();
+            let mut user_payload = json!({
+                "content": { "type": "text", "text": text }
+            });
+            if !images.is_empty() {
+                let meta: Vec<Value> = images
+                    .iter()
+                    .map(|img| {
+                        let mut obj = json!({ "mimeType": img.mime_type });
+                        if let Some(label) = img.label.as_deref().filter(|l| !l.is_empty()) {
+                            if let Some(map) = obj.as_object_mut() {
+                                map.insert("label".to_owned(), Value::String(label.to_owned()));
+                            }
+                        }
+                        obj
+                    })
+                    .collect();
+                if let Some(map) = user_payload.as_object_mut() {
+                    map.insert("images".to_owned(), Value::Array(meta));
+                }
+            }
             {
                 let mut t_guard = self.transcript.lock().await;
                 guard.push_event(
                     "user_message",
-                    json!({ "content": { "type": "text", "text": text } }),
+                    user_payload,
                     &self.broadcast_tx,
                     &mut t_guard,
                 );
@@ -618,10 +682,8 @@ impl AcpHandle {
                     signal: AcpLifecycleSignal::PromptStarted,
                 });
             }
-            guard.acp_session_id.clone()
+            params
         };
-
-        let params = session_prompt_text_params(&acp_session_id, text);
         let handle = self.clone();
         tokio::spawn(async move {
             let result = handle

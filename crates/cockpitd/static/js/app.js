@@ -148,6 +148,7 @@ import {
   onAcpConfigSelectChange,
   openAcpMobileConfigSheet,
   sendAcpPrompt,
+  triggerAcpImagePick,
 } from "./acp.js";
 
 // --- Panel Toggles & Desktop Resizers ---
@@ -381,6 +382,7 @@ initOverlayDismissal();
 const CLICK_ACTIONS = {
   "acp-cancel": () => cancelAcpPrompt(),
   "acp-mob-config": () => openAcpMobileConfigSheet(),
+  "acp-pick-image": () => triggerAcpImagePick(),
   "acp-send": () => sendAcpPrompt(),
   "acp-transcript-close": () => closeAcpTranscriptModal(),
   "acp-transcript-export": () => exportAcpTranscriptMarkdown(),

@@ -7,9 +7,10 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
+use base64::Engine as _;
 use cockpit_acp::{
-    read_transcript_page, AcpConfigUpdate, AcpError, AcpEvent, AcpSnapshot, PermissionReply,
-    TranscriptPage,
+    read_transcript_page, AcpConfigUpdate, AcpError, AcpEvent, AcpPromptImage, AcpSnapshot,
+    PermissionReply, TranscriptPage, MAX_PROMPT_IMAGES,
 };
 use cockpit_core::{SessionId, SessionKind};
 use serde::Deserialize;
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use super::ApiError;
 use crate::state::{AppState, IngressChannel, LanRevokeRx};
+use crate::whiteboard;
 
 #[derive(Deserialize)]
 pub struct AcpEventsQuery {
@@ -30,8 +32,33 @@ pub struct AcpTranscriptQuery {
 }
 
 #[derive(Deserialize)]
+pub struct AcpInlineImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub struct AcpPromptRequest {
+    #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub whiteboard_versions: Vec<u64>,
+    #[serde(default)]
+    pub images: Vec<AcpInlineImage>,
+}
+
+fn sanitize_image_label(raw: Option<String>) -> Option<String> {
+    raw.map(|s| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    })
+    .filter(|s| !s.is_empty())
 }
 
 fn map_acp_error(err: AcpError) -> ApiError {
@@ -260,14 +287,104 @@ pub async fn post_acp_prompt(
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<AcpPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
-    if req.text.trim().is_empty() {
+    let session_id = SessionId(raw_id);
+    let total_images = req
+        .whiteboard_versions
+        .len()
+        .saturating_add(req.images.len());
+    if total_images > MAX_PROMPT_IMAGES {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "prompt text cannot be empty",
+            format!("at most {MAX_PROMPT_IMAGES} images allowed per prompt"),
         ));
     }
-    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
-    handle.send_prompt(&req.text).await.map_err(map_acp_error)?;
+    if req.text.trim().is_empty() && total_images == 0 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "prompt must contain text or at least one image",
+        ));
+    }
+
+    let handle = resolve_live_acp_handle(&app, session_id).await?;
+    let mut prompt_images = Vec::with_capacity(total_images);
+
+    if total_images > 0 {
+        let ws_id = app
+            .read_state_async(move |guard| {
+                guard
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .map(|s| s.workspace_id)
+            })
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "session not found"))?;
+        let supports_image_prompt = handle.snapshot().await.supports_image_prompt;
+        let cache_root = app.whiteboard_cache_dir.clone();
+        let wb_versions = req.whiteboard_versions;
+        let inline_images = req.images;
+        let app_for_io = Arc::clone(&app);
+
+        prompt_images =
+            tokio::task::spawn_blocking(move || -> Result<Vec<AcpPromptImage>, ApiError> {
+                let mut out =
+                    Vec::with_capacity(wb_versions.len().saturating_add(inline_images.len()));
+                for version in wb_versions {
+                    let (png_path, bytes) = {
+                        let _guard = app_for_io
+                            .whiteboard_lock
+                            .lock()
+                            .map_err(|_| ApiError::internal("whiteboard lock poisoned"))?;
+                        let (path, _) =
+                            whiteboard::version_png_path(&cache_root, ws_id, session_id, version)?;
+                        let (raw, _) =
+                            whiteboard::read_version_png(&cache_root, ws_id, session_id, version)?;
+                        (path, raw)
+                    };
+                    out.push(AcpPromptImage {
+                        mime_type: "image/png".to_owned(),
+                        data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        label: Some(format!("Whiteboard v{version}")),
+                        path_fallback: Some(png_path.to_string_lossy().into_owned()),
+                    });
+                }
+                for img in inline_images {
+                    let bytes = whiteboard::decode_base64(&img.data_base64)?;
+                    let ext = whiteboard::validate_image_bytes(&img.mime_type, &bytes)?;
+                    let path_fallback = if supports_image_prompt {
+                        None
+                    } else {
+                        let _guard = app_for_io
+                            .whiteboard_lock
+                            .lock()
+                            .map_err(|_| ApiError::internal("whiteboard lock poisoned"))?;
+                        let saved = whiteboard::save_acp_attachment(
+                            &cache_root,
+                            ws_id,
+                            session_id,
+                            ext,
+                            &bytes,
+                        )?;
+                        Some(saved.to_string_lossy().into_owned())
+                    };
+                    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    out.push(AcpPromptImage {
+                        mime_type: img.mime_type,
+                        data_base64,
+                        label: sanitize_image_label(img.label),
+                        path_fallback,
+                    });
+                }
+                Ok(out)
+            })
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))??;
+    }
+
+    handle
+        .send_prompt_with_images(&req.text, &prompt_images)
+        .await
+        .map_err(map_acp_error)?;
     Ok(StatusCode::ACCEPTED)
 }
 

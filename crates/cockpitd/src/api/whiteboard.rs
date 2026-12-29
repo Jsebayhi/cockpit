@@ -6,7 +6,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use cockpit_core::{DomainError, ImagePasteMode, SessionId, WorkspaceId};
+use cockpit_core::{DomainError, ImagePasteMode, SessionId, SessionKind, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -70,6 +70,7 @@ pub struct PasteWhiteboardResponse {
 
 struct SessionWhiteboardInfo {
     workspace_id: WorkspaceId,
+    kind: SessionKind,
     supports_image_paste: bool,
     image_paste_mode: ImagePasteMode,
 }
@@ -93,6 +94,7 @@ async fn lookup_session_info(
         if let Some(meta) = guard.sessions().iter().find(|s| s.id == session_id) {
             return Ok(SessionWhiteboardInfo {
                 workspace_id: meta.workspace_id,
+                kind: meta.kind,
                 supports_image_paste: meta.supports_image_paste,
                 image_paste_mode: meta.image_paste_mode,
             });
@@ -122,7 +124,7 @@ pub async fn get_session_whiteboard(
     Ok(Json(WhiteboardStateResponse {
         session_id,
         workspace_id: info.workspace_id,
-        supports_image_paste: info.supports_image_paste,
+        supports_image_paste: info.kind == SessionKind::Acp || info.supports_image_paste,
         image_paste_mode: info.image_paste_mode,
         effective_paste_mode,
         latest_version: manifest.latest_version,
@@ -138,6 +140,12 @@ pub async fn commit_whiteboard_version(
     let session_id = SessionId(raw_id);
     let info = lookup_session_info(&app, session_id).await?;
     let effective_mode = resolve_effective_mode(&info);
+    if req.paste && info.kind == SessionKind::Acp {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Use the ACP prompt composer to attach Whiteboard versions to ACP sessions",
+        ));
+    }
     if req.paste && effective_mode == ImagePasteMode::Disabled {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -200,6 +208,12 @@ pub async fn paste_whiteboard_version(
     let session_id = SessionId(raw_id);
     let info = lookup_session_info(&app, session_id).await?;
     let effective_mode = resolve_effective_mode(&info);
+    if info.kind == SessionKind::Acp {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Use the ACP prompt composer to attach Whiteboard versions to ACP sessions",
+        ));
+    }
     if effective_mode == ImagePasteMode::Disabled {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
