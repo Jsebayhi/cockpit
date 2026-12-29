@@ -193,6 +193,8 @@ mod tests {
                 navigation_context_id: NavigationContextId::new(),
                 name: name.to_owned(),
                 label: Some("auth".to_owned()),
+                kind: cockpit_core::SessionKind::Tmux,
+                acp: None,
                 command: "agy".to_owned(),
                 argv: vec!["agy".to_owned()],
                 mouse_mode: true,

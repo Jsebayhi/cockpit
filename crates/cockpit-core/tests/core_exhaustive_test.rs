@@ -271,6 +271,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         id: ProfileId::new(),
         name: "Agy".to_owned(),
         icon: "🚀".to_owned(),
+        kind: cockpit_core::SessionKind::Tmux,
+        acp: None,
         command: "agy".to_owned(),
         args: vec!["--fast".to_owned()],
         default_dir: Some("/tmp/demo".to_owned()),
@@ -288,6 +290,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         id: pid,
         name: "Agy Updated".to_owned(),
         icon: "⚡".to_owned(),
+        kind: cockpit_core::SessionKind::Tmux,
+        acp: None,
         command: "agy".to_owned(),
         args: vec![],
         default_dir: None,
@@ -329,6 +333,8 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         id: ProfileId::new(),
         name: "Gem".to_owned(),
         icon: "✨".to_owned(),
+        kind: cockpit_core::SessionKind::Tmux,
+        acp: None,
         command: "gemini".to_owned(),
         args: vec![],
         default_dir: None,
@@ -551,7 +557,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
 
     let mut fresh = CockpitState::new();
     assert!(fresh.seed_default_profiles_if_needed());
-    assert_eq!(fresh.profiles().len(), 3);
+    assert_eq!(fresh.profiles().len(), 5);
     let agy_compaction = fresh
         .profiles()
         .iter()
@@ -1498,4 +1504,209 @@ fn set_session_env_updates_live_suspended_and_rejects_missing(
     assert_eq!(suspended_meta.session.env, suspended_env);
 
     Ok(())
+}
+
+#[test]
+fn acp_next_attention_covers_all_signals() {
+    use cockpit_core::{acp_next_attention, AcpLifecycleSignal, AttentionState};
+
+    assert_eq!(
+        acp_next_attention(AttentionState::Idle, AcpLifecycleSignal::PromptStarted),
+        AttentionState::Working
+    );
+    assert_eq!(
+        acp_next_attention(AttentionState::Errored, AcpLifecycleSignal::PromptStarted),
+        AttentionState::Working
+    );
+    assert_eq!(
+        acp_next_attention(AttentionState::Working, AcpLifecycleSignal::TurnCompleted),
+        AttentionState::Idle
+    );
+    assert_eq!(
+        acp_next_attention(AttentionState::Errored, AcpLifecycleSignal::TurnCompleted),
+        AttentionState::Errored
+    );
+    assert_eq!(
+        acp_next_attention(AttentionState::Working, AcpLifecycleSignal::TurnCancelled),
+        AttentionState::Idle
+    );
+    assert_eq!(
+        acp_next_attention(
+            AttentionState::Working,
+            AcpLifecycleSignal::PermissionRequested
+        ),
+        AttentionState::NeedsInput
+    );
+    assert_eq!(
+        acp_next_attention(
+            AttentionState::NeedsInput,
+            AcpLifecycleSignal::PermissionResolved {
+                still_pending: true
+            }
+        ),
+        AttentionState::NeedsInput
+    );
+    assert_eq!(
+        acp_next_attention(
+            AttentionState::NeedsInput,
+            AcpLifecycleSignal::PermissionResolved {
+                still_pending: false
+            }
+        ),
+        AttentionState::Working
+    );
+    assert_eq!(
+        acp_next_attention(
+            AttentionState::Working,
+            AcpLifecycleSignal::ProcessExited { clean: true }
+        ),
+        AttentionState::Idle
+    );
+    assert_eq!(
+        acp_next_attention(
+            AttentionState::Working,
+            AcpLifecycleSignal::ProcessExited { clean: false }
+        ),
+        AttentionState::Errored
+    );
+    assert_eq!(
+        acp_next_attention(AttentionState::Working, AcpLifecycleSignal::ProtocolError),
+        AttentionState::Errored
+    );
+}
+
+#[test]
+fn suspend_missing_sessions_always_suspends_acp_and_preserves_live_tmux(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{AcpProfileConfig, AcpProvider, SessionKind};
+
+    let mut state = CockpitState::default();
+    let ws = Workspace::new("acp-ws", "/tmp/acp-ws")?;
+    let ws_id = ws.id();
+    state.add_workspace(ws)?;
+    let ctx_id = state
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .ok_or("missing acp-ws ctx")?
+        .id();
+
+    let tmux_sid = SessionId::new();
+    state.register_session_in_context(tmux_sid, ws_id, ctx_id, "tmux-live", "bash")?;
+
+    let acp_sid = SessionId::new();
+    state.register_acp_session_in_context(
+        acp_sid,
+        ws_id,
+        ctx_id,
+        "acp-live",
+        AcpProfileConfig {
+            provider: AcpProvider::Agy,
+            default_model: Some("model-a".to_owned()),
+            default_mode: None,
+            default_thought_level: None,
+            args: Vec::new(),
+        },
+    )?;
+
+    let live_tmux = vec![tmux_sid.tmux_name()];
+    let moved = state.suspend_missing_sessions(&live_tmux, 9999);
+    assert_eq!(moved, 1);
+    assert_eq!(state.sessions().len(), 1);
+    assert_eq!(state.sessions().first().map(|s| s.id), Some(tmux_sid));
+    let susp = state
+        .suspended_sessions()
+        .first()
+        .ok_or("missing suspended acp")?;
+    assert_eq!(susp.session.id, acp_sid);
+    assert_eq!(susp.session.kind, SessionKind::Acp);
+    assert_eq!(
+        susp.session.acp.as_ref().map(|a| a.provider),
+        Some(AcpProvider::Agy)
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_v2_json_defaults_session_kind_to_tmux() -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{SessionKind, SessionMetadata, SessionProfile};
+
+    let ws_id = WorkspaceId::new();
+    let ctx_id = NavigationContextId::new();
+    let sid = SessionId::new();
+    let legacy_meta = serde_json::json!({
+        "id": sid,
+        "workspace_id": ws_id,
+        "navigation_context_id": ctx_id,
+        "name": "legacy",
+        "command": "bash",
+        "tmux_target": sid.tmux_name(),
+        "attention": "idle"
+    });
+    let decoded: SessionMetadata = serde_json::from_value(legacy_meta)?;
+    assert_eq!(decoded.kind, SessionKind::Tmux);
+    assert_eq!(decoded.acp, None);
+
+    let legacy_meta_no_tmux = serde_json::json!({
+        "id": sid,
+        "workspace_id": ws_id,
+        "navigation_context_id": ctx_id,
+        "name": "legacy-no-tmux",
+        "command": "agy",
+        "attention": "idle"
+    });
+    let decoded_no_tmux: SessionMetadata = serde_json::from_value(legacy_meta_no_tmux)?;
+    assert_eq!(decoded_no_tmux.tmux_target, "");
+    assert_eq!(decoded_no_tmux.kind, SessionKind::Tmux);
+
+    let legacy_profile = serde_json::json!({
+        "id": ProfileId::new(),
+        "name": "Legacy Shell",
+        "command": ""
+    });
+    let decoded_prof: SessionProfile = serde_json::from_value(legacy_profile)?;
+    assert_eq!(decoded_prof.kind, SessionKind::Tmux);
+    assert_eq!(decoded_prof.acp, None);
+    Ok(())
+}
+
+#[test]
+fn default_acp_profiles_are_seeded_and_idempotent() {
+    use cockpit_core::{AcpProvider, SessionKind};
+
+    let mut state = CockpitState::default();
+    assert!(state.seed_default_profiles_if_needed());
+    let acp_count = state
+        .profiles()
+        .iter()
+        .filter(|p| p.kind == SessionKind::Acp)
+        .count();
+    assert_eq!(acp_count, 2);
+    assert!(!state.ensure_default_acp_profiles());
+
+    let mut legacy = CockpitState::default();
+    legacy.add_profile(cockpit_core::SessionProfile {
+        id: ProfileId::new(),
+        name: "Bash".to_owned(),
+        icon: "🐚".to_owned(),
+        kind: SessionKind::Tmux,
+        acp: None,
+        command: String::new(),
+        args: Vec::new(),
+        default_dir: None,
+        env: HashMap::new(),
+        mouse_mode: true,
+        supports_image_paste: false,
+        image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
+        agent: cockpit_core::AgentBehavior::default(),
+        notify_on: cockpit_core::default_notify_on(),
+    });
+    assert!(legacy.ensure_default_acp_profiles());
+    let providers: Vec<AcpProvider> = legacy
+        .profiles()
+        .iter()
+        .filter_map(|p| p.acp.as_ref().map(|a| a.provider))
+        .collect();
+    assert_eq!(providers, vec![AcpProvider::Agy, AcpProvider::Gemini]);
+    assert!(!legacy.ensure_default_acp_profiles());
 }

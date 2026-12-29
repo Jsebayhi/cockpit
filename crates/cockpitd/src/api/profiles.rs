@@ -7,7 +7,8 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
-    default_notify_on, AgentBehavior, AttentionState, ImagePasteMode, ProfileId, SessionProfile,
+    default_notify_on, AcpProfileConfig, AgentBehavior, AttentionState, ImagePasteMode, ProfileId,
+    SessionKind, SessionProfile,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -19,6 +20,10 @@ use crate::state::AppState;
 pub struct ProfilePayloadRequest {
     pub name: String,
     pub icon: Option<String>,
+    #[serde(default)]
+    pub kind: SessionKind,
+    #[serde(default)]
+    pub acp: Option<AcpProfileConfig>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -63,6 +68,12 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         id,
         name: trimmed.to_owned(),
         icon,
+        kind: req.kind,
+        acp: if req.kind == SessionKind::Acp {
+            Some(req.acp.unwrap_or_default())
+        } else {
+            None
+        },
         command: req.command.trim().to_owned(),
         args,
         default_dir,

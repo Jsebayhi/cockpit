@@ -499,6 +499,8 @@ mod tests {
             navigation_context_id: NavigationContextId::new(),
             name: "test".to_owned(),
             label: None,
+            kind: cockpit_core::SessionKind::Tmux,
+            acp: None,
             command: argv.join(" "),
             argv: argv.into_iter().map(str::to_owned).collect(),
             mouse_mode: true,
@@ -661,6 +663,8 @@ mod tests {
             navigation_context_id: cockpit_core::NavigationContextId::new(),
             name: "gem-flags".to_owned(),
             label: None,
+            kind: cockpit_core::SessionKind::Tmux,
+            acp: None,
             command: "gemini --model gemini-2.5-pro --yolo --session-id old-id".to_owned(),
             argv: vec![
                 "gemini".to_owned(),

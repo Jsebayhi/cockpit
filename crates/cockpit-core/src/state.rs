@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    default_notify_on, AttentionState, BrowsingContext, BrowsingContextId, DomainError,
-    NavigationContext, NavigationContextId, ProfileId, RecoverableSession, SessionId,
-    SessionMetadata, SessionProfile, SessionRegistry, SuspendedSession, Tab, TabId, Workspace,
-    WorkspaceId,
+    default_notify_on, AcpProfileConfig, AcpProvider, AttentionState, BrowsingContext,
+    BrowsingContextId, DomainError, NavigationContext, NavigationContextId, ProfileId,
+    RecoverableSession, SessionId, SessionKind, SessionMetadata, SessionProfile, SessionRegistry,
+    SuspendedSession, Tab, TabId, Workspace, WorkspaceId,
 };
 
 /// Current schema version for persisted `CockpitState`.
@@ -464,6 +464,8 @@ impl CockpitState {
                     id: ProfileId::new(),
                     name: "Bash Shell".to_owned(),
                     icon: "🐚".to_owned(),
+                    kind: SessionKind::Tmux,
+                    acp: None,
                     command: String::new(),
                     args: Vec::new(),
                     default_dir: None,
@@ -478,6 +480,8 @@ impl CockpitState {
                     id: ProfileId::new(),
                     name: "Antigravity (agy)".to_owned(),
                     icon: "🚀".to_owned(),
+                    kind: SessionKind::Tmux,
+                    acp: None,
                     command: "agy".to_owned(),
                     args: Vec::new(),
                     default_dir: None,
@@ -495,6 +499,8 @@ impl CockpitState {
                     id: ProfileId::new(),
                     name: "Gemini CLI".to_owned(),
                     icon: "✨".to_owned(),
+                    kind: SessionKind::Tmux,
+                    acp: None,
                     command: "gemini".to_owned(),
                     args: Vec::new(),
                     default_dir: None,
@@ -505,8 +511,127 @@ impl CockpitState {
                     agent: crate::AgentBehavior::gemini(),
                     notify_on: default_notify_on(),
                 },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Antigravity (ACP)".to_owned(),
+                    icon: "✦".to_owned(),
+                    kind: SessionKind::Acp,
+                    acp: Some(AcpProfileConfig {
+                        provider: AcpProvider::Agy,
+                        default_model: None,
+                        default_mode: None,
+                        default_thought_level: None,
+                        args: Vec::new(),
+                    }),
+                    command: "agy".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::from([(
+                        "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
+                        "100k".to_owned(),
+                    )]),
+                    mouse_mode: true,
+                    supports_image_paste: false,
+                    image_paste_mode: crate::ImagePasteMode::Disabled,
+                    agent: crate::AgentBehavior::default(),
+                    notify_on: vec![
+                        AttentionState::NeedsInput,
+                        AttentionState::Idle,
+                        AttentionState::Errored,
+                    ],
+                },
+                SessionProfile {
+                    id: ProfileId::new(),
+                    name: "Gemini CLI (ACP)".to_owned(),
+                    icon: "✦".to_owned(),
+                    kind: SessionKind::Acp,
+                    acp: Some(AcpProfileConfig {
+                        provider: AcpProvider::Gemini,
+                        default_model: None,
+                        default_mode: None,
+                        default_thought_level: None,
+                        args: Vec::new(),
+                    }),
+                    command: "gemini".to_owned(),
+                    args: Vec::new(),
+                    default_dir: None,
+                    env: HashMap::new(),
+                    mouse_mode: true,
+                    supports_image_paste: false,
+                    image_paste_mode: crate::ImagePasteMode::Disabled,
+                    agent: crate::AgentBehavior::default(),
+                    notify_on: vec![
+                        AttentionState::NeedsInput,
+                        AttentionState::Idle,
+                        AttentionState::Errored,
+                    ],
+                },
             ]);
         }
+        true
+    }
+
+    pub fn ensure_default_acp_profiles(&mut self) -> bool {
+        if self.profiles.iter().any(|p| p.kind == SessionKind::Acp) {
+            return false;
+        }
+        self.profiles.extend([
+            SessionProfile {
+                id: ProfileId::new(),
+                name: "Antigravity (ACP)".to_owned(),
+                icon: "✦".to_owned(),
+                kind: SessionKind::Acp,
+                acp: Some(AcpProfileConfig {
+                    provider: AcpProvider::Agy,
+                    default_model: None,
+                    default_mode: None,
+                    default_thought_level: None,
+                    args: Vec::new(),
+                }),
+                command: "agy".to_owned(),
+                args: Vec::new(),
+                default_dir: None,
+                env: HashMap::from([(
+                    "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
+                    "100k".to_owned(),
+                )]),
+                mouse_mode: true,
+                supports_image_paste: false,
+                image_paste_mode: crate::ImagePasteMode::Disabled,
+                agent: crate::AgentBehavior::default(),
+                notify_on: vec![
+                    AttentionState::NeedsInput,
+                    AttentionState::Idle,
+                    AttentionState::Errored,
+                ],
+            },
+            SessionProfile {
+                id: ProfileId::new(),
+                name: "Gemini CLI (ACP)".to_owned(),
+                icon: "✦".to_owned(),
+                kind: SessionKind::Acp,
+                acp: Some(AcpProfileConfig {
+                    provider: AcpProvider::Gemini,
+                    default_model: None,
+                    default_mode: None,
+                    default_thought_level: None,
+                    args: Vec::new(),
+                }),
+                command: "gemini".to_owned(),
+                args: Vec::new(),
+                default_dir: None,
+                env: HashMap::new(),
+                mouse_mode: true,
+                supports_image_paste: false,
+                image_paste_mode: crate::ImagePasteMode::Disabled,
+                agent: crate::AgentBehavior::default(),
+                notify_on: vec![
+                    AttentionState::NeedsInput,
+                    AttentionState::Idle,
+                    AttentionState::Errored,
+                ],
+            },
+        ]);
         true
     }
 
@@ -755,6 +880,8 @@ impl CockpitState {
             navigation_context_id,
             name: trimmed.to_owned(),
             label: None,
+            kind: SessionKind::Tmux,
+            acp: None,
             command: command.into(),
             tmux_target: session_id.tmux_name(),
             attention: AttentionState::Idle,
@@ -767,6 +894,100 @@ impl CockpitState {
             env: HashMap::new(),
             resume_id: None,
             notify_on: default_notify_on(),
+        });
+        self.registry.set_active_session(Some(session_id));
+        Ok(())
+    }
+
+    pub fn register_acp_session(
+        &mut self,
+        session_id: SessionId,
+        workspace_id: WorkspaceId,
+        name: impl Into<String>,
+        acp: AcpProfileConfig,
+    ) -> Result<NavigationContextId, DomainError> {
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        let nav_id = self.create_navigation_context(trimmed, workspace_id)?;
+        if let Err(err) =
+            self.register_acp_session_in_context(session_id, workspace_id, nav_id, trimmed, acp)
+        {
+            let _ = self.delete_navigation_context(nav_id);
+            return Err(err);
+        }
+        Ok(nav_id)
+    }
+
+    pub fn register_acp_session_in_context(
+        &mut self,
+        session_id: SessionId,
+        workspace_id: WorkspaceId,
+        navigation_context_id: NavigationContextId,
+        name: impl Into<String>,
+        acp: AcpProfileConfig,
+    ) -> Result<(), DomainError> {
+        if self.find_workspace(workspace_id).is_none() {
+            return Err(DomainError::WorkspaceNotFound {
+                workspace: workspace_id,
+            });
+        }
+        let name = name.into();
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptySessionName);
+        }
+        if self.sessions.iter().any(|s| s.id == session_id)
+            || self
+                .suspended_sessions
+                .iter()
+                .any(|s| s.session.id == session_id)
+        {
+            return Err(DomainError::DuplicateSessionId {
+                session: session_id,
+            });
+        }
+        let Some(ctx) = self.navigation_context(navigation_context_id) else {
+            return Err(DomainError::NavigationContextNotFound {
+                context: navigation_context_id,
+            });
+        };
+        if ctx.workspace_id() != workspace_id {
+            return Err(DomainError::CrossWorkspaceContextLink {
+                session: session_id,
+                context: navigation_context_id,
+            });
+        }
+        let command = match acp.provider {
+            AcpProvider::Agy => "agy",
+            AcpProvider::Gemini => "gemini",
+        };
+        self.sessions.push(SessionMetadata {
+            id: session_id,
+            workspace_id,
+            navigation_context_id,
+            name: trimmed.to_owned(),
+            label: None,
+            kind: SessionKind::Acp,
+            acp: Some(acp),
+            command: command.to_owned(),
+            tmux_target: String::new(),
+            attention: AttentionState::Idle,
+            mouse_mode: true,
+            supports_image_paste: false,
+            image_paste_mode: crate::ImagePasteMode::Disabled,
+            agent: crate::AgentBehavior::default(),
+            argv: Vec::new(),
+            working_dir: None,
+            env: HashMap::new(),
+            resume_id: None,
+            notify_on: vec![
+                AttentionState::NeedsInput,
+                AttentionState::Idle,
+                AttentionState::Errored,
+            ],
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())
@@ -942,7 +1163,10 @@ impl CockpitState {
         let missing: Vec<SessionId> = self
             .sessions
             .iter()
-            .filter(|s| !live_tmux_names.iter().any(|live| live == &s.tmux_target))
+            .filter(|s| match s.kind {
+                SessionKind::Acp => true,
+                SessionKind::Tmux => !live_tmux_names.iter().any(|live| live == &s.tmux_target),
+            })
             .map(|s| s.id)
             .collect();
         let mut moved = 0_usize;

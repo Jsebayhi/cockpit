@@ -252,6 +252,89 @@ pub fn default_notify_on() -> Vec<AttentionState> {
     vec![AttentionState::NeedsInput, AttentionState::Idle]
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    #[default]
+    Tmux,
+    Acp,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpProvider {
+    #[default]
+    Agy,
+    Gemini,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpProfileConfig {
+    #[serde(default)]
+    pub provider: AcpProvider,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    #[serde(default)]
+    pub default_thought_level: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl Default for AcpProfileConfig {
+    fn default() -> Self {
+        Self {
+            provider: AcpProvider::Agy,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            args: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpLifecycleSignal {
+    PromptStarted,
+    TurnCompleted,
+    TurnCancelled,
+    PermissionRequested,
+    PermissionResolved { still_pending: bool },
+    ProcessExited { clean: bool },
+    ProtocolError,
+}
+
+#[must_use]
+pub const fn acp_next_attention(
+    current: AttentionState,
+    signal: AcpLifecycleSignal,
+) -> AttentionState {
+    match signal {
+        AcpLifecycleSignal::PromptStarted => AttentionState::Working,
+        AcpLifecycleSignal::TurnCompleted | AcpLifecycleSignal::TurnCancelled => match current {
+            AttentionState::Errored => AttentionState::Errored,
+            _ => AttentionState::Idle,
+        },
+        AcpLifecycleSignal::PermissionRequested => AttentionState::NeedsInput,
+        AcpLifecycleSignal::PermissionResolved { still_pending } => {
+            if still_pending {
+                AttentionState::NeedsInput
+            } else {
+                AttentionState::Working
+            }
+        }
+        AcpLifecycleSignal::ProcessExited { clean } => {
+            if clean {
+                AttentionState::Idle
+            } else {
+                AttentionState::Errored
+            }
+        }
+        AcpLifecycleSignal::ProtocolError => AttentionState::Errored,
+    }
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -259,6 +342,10 @@ pub struct SessionProfile {
     pub name: String,
     #[serde(default = "default_profile_icon")]
     pub icon: String,
+    #[serde(default)]
+    pub kind: SessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpProfileConfig>,
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -315,7 +402,12 @@ pub struct SessionMetadata {
     pub name: String,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub kind: SessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpProfileConfig>,
     pub command: String,
+    #[serde(default)]
     pub tmux_target: String,
     pub attention: AttentionState,
     #[serde(default = "default_true")]
@@ -347,6 +439,10 @@ pub struct RecoverableSession {
     pub name: String,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub kind: SessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpProfileConfig>,
     pub command: String,
     #[serde(default)]
     pub argv: Vec<String>,
@@ -376,6 +472,8 @@ impl From<&SessionMetadata> for RecoverableSession {
             navigation_context_id: meta.navigation_context_id,
             name: meta.name.clone(),
             label: meta.label.clone(),
+            kind: meta.kind,
+            acp: meta.acp.clone(),
             command: meta.command.clone(),
             argv: meta.argv.clone(),
             mouse_mode: meta.mouse_mode,
