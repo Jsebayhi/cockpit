@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cockpit_core::{AcpProfileConfig, SessionId};
@@ -28,7 +28,7 @@ pub struct AcpStartResult {
 pub struct AcpRuntime {
     sessions: RwLock<HashMap<SessionId, AcpHandle>>,
     transcripts_dir: PathBuf,
-    notify_cb: Option<AcpNotifyCallback>,
+    notify_cb: Mutex<Option<AcpNotifyCallback>>,
 }
 
 impl AcpRuntime {
@@ -37,13 +37,31 @@ impl AcpRuntime {
         Self {
             sessions: RwLock::new(HashMap::new()),
             transcripts_dir,
-            notify_cb,
+            notify_cb: Mutex::new(notify_cb),
+        }
+    }
+
+    pub fn set_notify_callback(&self, cb: Option<AcpNotifyCallback>) {
+        if let Ok(mut guard) = self.notify_cb.lock() {
+            *guard = cb;
         }
     }
 
     #[must_use]
     pub fn transcripts_dir(&self) -> &PathBuf {
         &self.transcripts_dir
+    }
+
+    pub async fn live_session_ids(&self) -> HashSet<SessionId> {
+        self.sessions.read().await.keys().copied().collect()
+    }
+
+    #[doc(hidden)]
+    pub async fn register_handle(&self, handle: AcpHandle) {
+        self.sessions
+            .write()
+            .await
+            .insert(handle.session_id(), handle);
     }
 
     pub async fn create_session(
@@ -71,6 +89,11 @@ impl AcpRuntime {
         if let Some(existing) = self.sessions.write().await.remove(&launch.session_id) {
             existing.shutdown().await;
         }
+        let notify_cb = self
+            .notify_cb
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
         let session_id = launch.session_id;
         let (handle, warnings) = AcpHandle::spawn(AcpSpawnArgs {
             session_id,
@@ -80,7 +103,7 @@ impl AcpRuntime {
             env: launch.env,
             resume_acp_session_id: launch.resume_acp_session_id,
             transcripts_dir: self.transcripts_dir.clone(),
-            notify_cb: self.notify_cb.as_ref().map(Arc::clone),
+            notify_cb,
             default_model: launch.config.default_model,
             default_mode: launch.config.default_mode,
             default_thought_level: launch.config.default_thought_level,

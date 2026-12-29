@@ -560,6 +560,9 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     let store = AtomicStateStore::from_xdg_state_home()?;
     let mut initial_state = store.load()?;
     let mut seeded = initial_state.seed_default_profiles_if_needed();
+    if initial_state.ensure_default_acp_profiles() {
+        seeded = true;
+    }
     if initial_state.migrate_legacy_agent_configs() {
         seeded = true;
     }
@@ -674,6 +677,15 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
                     &active_sess,
                 );
             }
+            for sus in guard.suspended_sessions() {
+                active_sess.insert(sus.session.id);
+            }
+            if let Ok(archives) = app_state.archives.lock() {
+                for aid in archives.all_ids() {
+                    active_sess.insert(aid);
+                }
+            }
+            let _ = cockpit_acp::sweep_orphan_transcripts(&app_state.transcripts_dir, &active_sess);
         }
     }
 
@@ -755,6 +767,7 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             let _ = remote_unix_handle.await;
         }
         let _ = monitor_handle.await;
+        app_state.acp.shutdown_all().await;
         app_state.browser.stop_all().await;
     })
     .await;

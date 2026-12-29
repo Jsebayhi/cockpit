@@ -34,6 +34,8 @@ pub struct ArchivedSessionView {
     pub navigation_context_name: Option<String>,
     pub name: String,
     pub label: Option<String>,
+    pub kind: cockpit_core::SessionKind,
+    pub acp: Option<cockpit_core::AcpProfileConfig>,
     pub command: String,
     pub working_dir: Option<String>,
     pub resume_id: Option<String>,
@@ -56,6 +58,8 @@ impl From<&ArchivedSession> for ArchivedSessionView {
             navigation_context_name: entry.navigation_context_name.clone(),
             name: entry.session.name.clone(),
             label: entry.session.label.clone(),
+            kind: entry.session.kind,
+            acp: entry.session.acp.clone(),
             command: entry.session.command.clone(),
             working_dir: entry.session.working_dir.clone(),
             resume_id: entry.session.resume_id.clone(),
@@ -197,6 +201,7 @@ pub async fn delete_archived_session(
             "archived session not found",
         ));
     }
+    let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(StatusCode::NO_CONTENT)
 }

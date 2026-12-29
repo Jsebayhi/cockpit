@@ -1,0 +1,288 @@
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::Json;
+use cockpit_acp::{
+    read_transcript_page, AcpConfigUpdate, AcpError, AcpEvent, AcpSnapshot, PermissionReply,
+    TranscriptPage,
+};
+use cockpit_core::{SessionId, SessionKind};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::ApiError;
+use crate::state::{AppState, IngressChannel, LanRevokeRx};
+
+#[derive(Deserialize)]
+pub struct AcpEventsQuery {
+    pub after_seq: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct AcpTranscriptQuery {
+    pub before_seq: Option<u64>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct AcpPromptRequest {
+    pub text: String,
+}
+
+fn map_acp_error(err: AcpError) -> ApiError {
+    match err {
+        AcpError::NotFound => ApiError::new(StatusCode::NOT_FOUND, err.to_string()),
+        AcpError::PermissionNotFound => ApiError::new(StatusCode::CONFLICT, err.to_string()),
+        AcpError::InvalidPermissionOption | AcpError::InvalidConfig(_) => {
+            ApiError::new(StatusCode::BAD_REQUEST, err.to_string())
+        }
+        AcpError::LimitReached(_) => ApiError::new(StatusCode::TOO_MANY_REQUESTS, err.to_string()),
+        AcpError::AlreadyClosed => ApiError::new(StatusCode::CONFLICT, err.to_string()),
+        AcpError::Protocol(_) | AcpError::Io(_) => {
+            ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())
+        }
+        AcpError::Timeout(_) => ApiError::new(StatusCode::GATEWAY_TIMEOUT, err.to_string()),
+    }
+}
+
+async fn resolve_live_acp_handle(
+    app: &Arc<AppState>,
+    session_id: SessionId,
+) -> Result<cockpit_acp::AcpHandle, ApiError> {
+    let kind = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.kind)
+        })
+        .await?;
+    match kind {
+        None => Err(ApiError::new(StatusCode::NOT_FOUND, "session not found")),
+        Some(SessionKind::Tmux) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "endpoint only applies to ACP sessions",
+        )),
+        Some(SessionKind::Acp) => app
+            .acp
+            .get(session_id)
+            .await
+            .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "acp session is not running")),
+    }
+}
+
+async fn is_known_acp_session(
+    app: &Arc<AppState>,
+    session_id: SessionId,
+) -> Result<bool, ApiError> {
+    let in_state = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .any(|s| s.id == session_id && s.kind == SessionKind::Acp)
+                || guard
+                    .suspended_sessions()
+                    .iter()
+                    .any(|s| s.session.id == session_id && s.session.kind == SessionKind::Acp)
+                || guard
+                    .recoverable_sessions()
+                    .iter()
+                    .any(|s| s.id == session_id && s.kind == SessionKind::Acp)
+        })
+        .await?;
+    if in_state {
+        return Ok(true);
+    }
+    let in_archive = app
+        .archives
+        .lock()
+        .map_err(|_| ApiError::internal("archive lock poisoned"))?
+        .get(session_id)
+        .is_some_and(|e| e.session.kind == SessionKind::Acp);
+    Ok(in_archive)
+}
+
+pub async fn get_acp_snapshot(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<Json<AcpSnapshot>, ApiError> {
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    Ok(Json(handle.snapshot().await))
+}
+
+pub async fn get_acp_events_sse(
+    channel: Option<axum::Extension<IngressChannel>>,
+    lan_revoke: Option<axum::Extension<LanRevokeRx>>,
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Query(query): Query<AcpEventsQuery>,
+) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    let lan_revoke_rx = if matches!(channel, Some(axum::Extension(IngressChannel::HomeLan))) {
+        let revoke = lan_revoke
+            .map(|axum::Extension(r)| r.0)
+            .unwrap_or_else(|| app.lan_session_epoch.subscribe());
+        if revoke.has_changed().unwrap_or(true) || app.auth_snapshot().lan_auth.is_none() {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "LAN session revoked",
+            ));
+        }
+        Some(revoke)
+    } else {
+        None
+    };
+
+    let rx = handle.subscribe();
+    let replay: VecDeque<AcpEvent> = match query.after_seq {
+        Some(seq) => handle.events_after(seq).await.into_iter().collect(),
+        None => VecDeque::new(),
+    };
+
+    let stream = futures_util::stream::unfold(
+        (replay, rx, lan_revoke_rx),
+        |(mut replay, mut rx, mut revoke)| async move {
+            if let Some(ev) = replay.pop_front() {
+                if let Ok(data) = serde_json::to_string(&ev) {
+                    return Some((Ok(Event::default().data(data)), (replay, rx, revoke)));
+                }
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = async {
+                        match &mut revoke {
+                            Some(r) => {
+                                let _ = r.changed().await;
+                            }
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => return None,
+                    msg = rx.recv() => match msg {
+                        Ok(ev) => {
+                            if let Ok(data) = serde_json::to_string(&ev) {
+                                return Some((Ok(Event::default().data(data)), (replay, rx, revoke)));
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            let resync = serde_json::json!({
+                                "seq": 0,
+                                "ts_ms": 0,
+                                "kind": "resync_required",
+                                "payload": {}
+                            });
+                            return Some((
+                                Ok(Event::default().data(resync.to_string())),
+                                (replay, rx, revoke),
+                            ));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    }
+                }
+            }
+        },
+    );
+
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(20))
+            .text("keepalive"),
+    ))
+}
+
+pub async fn get_acp_transcript(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Query(query): Query<AcpTranscriptQuery>,
+) -> Result<Json<TranscriptPage>, ApiError> {
+    let session_id = SessionId(raw_id);
+    if !is_known_acp_session(&app, session_id).await? {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "acp session not found",
+        ));
+    }
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let before_seq = query.before_seq;
+    let dir = app.transcripts_dir.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        read_transcript_page(&dir, session_id, before_seq, limit)
+    })
+    .await
+    .map_err(|_| ApiError::internal("transcript read task failed"))?
+    .map_err(|err| ApiError::internal(format!("failed to read transcript: {err}")))?;
+    Ok(Json(page))
+}
+
+pub async fn post_acp_prompt(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<AcpPromptRequest>,
+) -> Result<StatusCode, ApiError> {
+    if req.text.trim().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "prompt text cannot be empty",
+        ));
+    }
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    handle.send_prompt(&req.text).await.map_err(map_acp_error)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn post_acp_cancel(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    handle.cancel().await.map_err(map_acp_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn post_acp_permission(
+    State(app): State<Arc<AppState>>,
+    AxumPath((raw_id, permission_id)): AxumPath<(Uuid, Uuid)>,
+    Json(reply): Json<PermissionReply>,
+) -> Result<StatusCode, ApiError> {
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    handle
+        .reply_permission(permission_id, reply)
+        .await
+        .map_err(map_acp_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn post_acp_config(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<AcpConfigUpdate>,
+) -> Result<Json<AcpSnapshot>, ApiError> {
+    let session_id = SessionId(raw_id);
+    let handle = resolve_live_acp_handle(&app, session_id).await?;
+    handle
+        .apply_config(req.clone())
+        .await
+        .map_err(map_acp_error)?;
+    let snapshot = handle.snapshot().await;
+    let thought_level = if req.config_id.as_deref() == Some("thought_level") {
+        req.value.clone()
+    } else {
+        None
+    };
+    let model = req.model_id.clone().or(snapshot.current_model.clone());
+    let mode = req.mode_id.clone().or(snapshot.current_mode.clone());
+    let _ = app
+        .mutate_and_save_async(move |guard| {
+            guard.update_session_acp_config(session_id, model, mode, thought_level)
+        })
+        .await;
+    app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+    Ok(Json(snapshot))
+}

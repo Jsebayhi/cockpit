@@ -303,6 +303,7 @@ pub async fn poll_sessions_once(
             guard
                 .sessions()
                 .iter()
+                .filter(|s| s.kind == cockpit_core::SessionKind::Tmux)
                 .map(|s| KnownSessionSnapshot {
                     id: s.id,
                     tmux_target: s.tmux_target.clone(),

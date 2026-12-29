@@ -54,6 +54,7 @@ async fn apply_security_headers(req: Request, next: Next) -> Response {
 
 /// Constructs the full `cockpitd` HTTP and WebSocket router.
 pub fn build_router(app_state: Arc<AppState>) -> Router {
+    app_state.attach_acp_bridge();
     Router::new()
         .route("/", get(ui::index))
         .route("/manifest.webmanifest", get(ui::manifest))
@@ -245,6 +246,34 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             get(api::get_session_scrollback),
         )
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
+        .route(
+            "/api/v1/sessions/{id}/acp/snapshot",
+            get(api::get_acp_snapshot),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/events",
+            get(api::get_acp_events_sse),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/transcript",
+            get(api::get_acp_transcript),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/prompt",
+            post(api::post_acp_prompt),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/cancel",
+            post(api::post_acp_cancel),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/permissions/{permission_id}",
+            post(api::post_acp_permission),
+        )
+        .route(
+            "/api/v1/sessions/{id}/acp/config",
+            post(api::post_acp_config),
+        )
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&app_state),
             api::enforce_channel_auth,

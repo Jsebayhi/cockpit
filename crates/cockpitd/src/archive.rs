@@ -44,6 +44,11 @@ impl ArchiveStore {
     }
 
     #[must_use]
+    pub fn all_ids(&self) -> Vec<SessionId> {
+        self.entries.iter().map(|e| e.session.id).collect()
+    }
+
+    #[must_use]
     pub fn get(&self, id: SessionId) -> Option<&ArchivedSession> {
         self.entries.iter().find(|e| e.session.id == id)
     }

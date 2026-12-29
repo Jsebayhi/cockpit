@@ -1052,6 +1052,35 @@ impl CockpitState {
         Ok(())
     }
 
+    pub fn update_session_acp_config(
+        &mut self,
+        session_id: SessionId,
+        model: Option<String>,
+        mode: Option<String>,
+        thought_level: Option<String>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        let Some(acp) = meta.acp.as_mut() else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        if model.is_some() {
+            acp.default_model = model;
+        }
+        if mode.is_some() {
+            acp.default_mode = mode;
+        }
+        if thought_level.is_some() {
+            acp.default_thought_level = thought_level;
+        }
+        Ok(())
+    }
+
     pub fn set_session_agent_behavior(
         &mut self,
         session_id: SessionId,

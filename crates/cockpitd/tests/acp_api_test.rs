@@ -1,0 +1,478 @@
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use axum::Router;
+use cockpit_acp::actor::AcpSpawnArgs;
+use cockpit_acp::{transcript_path, AcpHandle, TranscriptEntry, TranscriptStore};
+use cockpit_core::{
+    AcpProfileConfig, AcpProvider, AgentBehavior, ArchivedFrom, ArchivedSession, CockpitState,
+    ImagePasteMode, NavigationContextId, RecoverableSession, SessionId, SessionKind,
+    ViewportGeometry, Workspace,
+};
+use cockpit_session::{
+    AtomicStateStore, LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError,
+};
+use cockpitd::build_router;
+use cockpitd::lan::{sign_lan_session_cookie, LanAuthCredentials};
+use cockpitd::state::{AppState, AuthConfig, IngressChannel};
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio::process::Command;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Result<Self, std::io::Error> {
+        let path = std::env::temp_dir().join(format!("cockpitd-acp-{label}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct NoopRuntime;
+
+impl SessionRuntime for NoopRuntime {
+    fn launch_session(&mut self, _config: SessionLaunchConfig) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn resize_session(
+        &mut self,
+        _session_id: SessionId,
+        _geometry: ViewportGeometry,
+    ) -> Result<bool, SessionRuntimeError> {
+        Ok(false)
+    }
+
+    fn send_literal(
+        &mut self,
+        _session_id: SessionId,
+        _text: &str,
+    ) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn send_bracketed_paste(
+        &mut self,
+        _session_id: SessionId,
+        _text: &str,
+    ) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn send_key(&mut self, _session_id: SessionId, _key: &str) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn scroll_history(
+        &mut self,
+        _session_id: SessionId,
+        _lines: i32,
+    ) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn exit_copy_mode(&mut self, _session_id: SessionId) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+
+    fn capture_pane(
+        &self,
+        _session_id: SessionId,
+        _scrollback_lines: u32,
+    ) -> Result<String, SessionRuntimeError> {
+        Ok(String::new())
+    }
+
+    fn list_live_sessions(&self) -> Result<Vec<LiveSessionInfo>, SessionRuntimeError> {
+        Ok(Vec::new())
+    }
+
+    fn terminate_session(&mut self, _session_id: SessionId) -> Result<(), SessionRuntimeError> {
+        Ok(())
+    }
+}
+
+struct TestHarness {
+    _tmp: TempDir,
+    app: Arc<AppState>,
+    router: Router,
+    session_id: SessionId,
+    workspace_root: PathBuf,
+}
+
+fn build_harness(label: &str, auth: AuthConfig) -> Result<TestHarness, Box<dyn std::error::Error>> {
+    let tmp = TempDir::new(label)?;
+    let ws_root = tmp.path().join("ws");
+    fs::create_dir_all(&ws_root)?;
+    let state_path = tmp.path().join("state.json");
+    let store = AtomicStateStore::new(state_path);
+    let mut state = CockpitState::new();
+    let ws = Workspace::new("acp-test", ws_root.to_string_lossy().as_ref())?;
+    let ws_id = ws.id();
+    state.add_workspace(ws)?;
+    let session_id = SessionId::new();
+    state.register_acp_session(session_id, ws_id, "acp-agent", AcpProfileConfig::default())?;
+    store.save(&state)?;
+    let app = Arc::new(
+        AppState::new(state, Box::new(NoopRuntime), store, auth)
+            .with_transcripts_dir(tmp.path().join("acp-transcripts")),
+    );
+    let router = build_router(Arc::clone(&app));
+    Ok(TestHarness {
+        _tmp: tmp,
+        app,
+        router,
+        session_id,
+        workspace_root: ws_root,
+    })
+}
+
+async fn spawn_mock_handle(
+    app: &Arc<AppState>,
+    session_id: SessionId,
+    dir: &Path,
+) -> Result<AcpHandle, Box<dyn std::error::Error>> {
+    let script_path = dir.join("mock_acp.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-1","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"Model One"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"toolCall":{"title":"Run ls"},"options":[{"optionId":"allow_once","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}\n'
+      ;;
+    *'"id":900'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "999"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let args = AcpSpawnArgs {
+        session_id,
+        provider: AcpProvider::Agy,
+        cwd: dir.to_path_buf(),
+        env: HashMap::new(),
+        extra_args: Vec::new(),
+        transcripts_dir: app.transcripts_dir.clone(),
+        resume_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        notify_cb: None,
+    };
+
+    let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    app.acp.register_handle(handle.clone()).await;
+    Ok(handle)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[tokio::test]
+async fn home_lan_rejects_unauthenticated_acp_snapshot_and_events(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let auth = AuthConfig {
+        lan_auth: Some(LanAuthCredentials {
+            password_hash: "unused".to_owned(),
+            session_secret: "test-secret-0123456789".to_owned(),
+        }),
+        ..AuthConfig::default()
+    };
+    let h = build_harness("lan-unauth", auth)?;
+
+    let snap_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/snapshot", h.session_id.0))
+        .extension(IngressChannel::HomeLan)
+        .body(Body::empty())?;
+    let snap_resp = h.router.clone().oneshot(snap_req).await?;
+    assert_eq!(snap_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let sse_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/events", h.session_id.0))
+        .extension(IngressChannel::HomeLan)
+        .body(Body::empty())?;
+    let sse_resp = h.router.clone().oneshot(sse_req).await?;
+    assert_eq!(sse_resp.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_proxy_enforces_tailscale_user_on_acp_snapshot(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let auth = AuthConfig {
+        remote_allowed_user: Some("alice@example.com".to_owned()),
+        ..AuthConfig::default()
+    };
+    let h = build_harness("remote-proxy", auth)?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let missing_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/snapshot", h.session_id.0))
+        .extension(IngressChannel::RemoteProxy)
+        .body(Body::empty())?;
+    let missing_resp = h.router.clone().oneshot(missing_req).await?;
+    assert_eq!(missing_resp.status(), StatusCode::FORBIDDEN);
+
+    let wrong_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/snapshot", h.session_id.0))
+        .header("Tailscale-User-Login", "bob@example.com")
+        .extension(IngressChannel::RemoteProxy)
+        .body(Body::empty())?;
+    let wrong_resp = h.router.clone().oneshot(wrong_req).await?;
+    assert_eq!(wrong_resp.status(), StatusCode::FORBIDDEN);
+
+    let ok_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/snapshot", h.session_id.0))
+        .header("Tailscale-User-Login", "alice@example.com")
+        .extension(IngressChannel::RemoteProxy)
+        .body(Body::empty())?;
+    let ok_resp = h.router.clone().oneshot(ok_req).await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lan_epoch_bump_closes_active_acp_sse_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let secret = "revoke-test-secret-0123456789";
+    let auth = AuthConfig {
+        lan_auth: Some(LanAuthCredentials {
+            password_hash: "unused".to_owned(),
+            session_secret: secret.to_owned(),
+        }),
+        ..AuthConfig::default()
+    };
+    let h = build_harness("lan-revoke", auth)?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+    let cookie = sign_lan_session_cookie(secret, now_unix().saturating_add(3600));
+
+    let req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/events", h.session_id.0))
+        .header(header::COOKIE, format!("__Host-cockpit_lan={cookie}"))
+        .extension(IngressChannel::HomeLan)
+        .body(Body::empty())?;
+    let resp = h.router.clone().oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let mut body_stream = resp.into_body().into_data_stream();
+    h.app.revoke_lan_sessions();
+
+    let next_chunk = tokio::time::timeout(Duration::from_secs(2), body_stream.next()).await;
+    assert!(
+        matches!(next_chunk, Ok(None)),
+        "expected SSE stream to close after revoke_lan_sessions, got {next_chunk:?}"
+    );
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_endpoint_validates_option_and_conflict(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("perm-api", AuthConfig::default())?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let prompt_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "hello" }).to_string()))?;
+    let prompt_resp = h.router.clone().oneshot(prompt_req).await?;
+    assert_eq!(prompt_resp.status(), StatusCode::ACCEPTED);
+
+    let mut perm_id = None;
+    for _ in 0..40 {
+        let snap = handle.snapshot().await;
+        if let Some(p) = snap.pending_permissions.first() {
+            perm_id = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = perm_id.ok_or("expected pending permission")?;
+
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({ "outcome": "selected", "option_id": "invalid_opt" }).to_string(),
+        ))?;
+    let bad_resp = h.router.clone().oneshot(bad_req).await?;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let ok_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({ "outcome": "selected", "option_id": "allow_once" }).to_string(),
+        ))?;
+    let ok_resp = h.router.clone().oneshot(ok_req).await?;
+    assert_eq!(ok_resp.status(), StatusCode::NO_CONTENT);
+
+    let dup_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "outcome": "cancelled" }).to_string()))?;
+    let dup_resp = h.router.clone().oneshot(dup_req).await?;
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+
+    let unknown_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0,
+            Uuid::new_v4()
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "outcome": "cancelled" }).to_string()))?;
+    let unknown_resp = h.router.clone().oneshot(unknown_req).await?;
+    assert_eq!(unknown_resp.status(), StatusCode::CONFLICT);
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_acp_transcript_reads_and_deletes_with_archive(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("archive-transcript", AuthConfig::default())?;
+    let archived_id = SessionId::new();
+    let ws_id = h
+        .app
+        .read_state_async(|g| g.workspaces().first().map(|w| w.id()))
+        .await
+        .map_err(|_| "state lock poisoned")?
+        .ok_or("expected workspace")?;
+
+    let mut store = TranscriptStore::open(&h.app.transcripts_dir, archived_id)?;
+    store.append(TranscriptEntry {
+        seq: 1,
+        ts_ms: 100,
+        kind: "user_prompt".to_owned(),
+        payload: json!({ "text": "hello archive" }),
+    })?;
+    store.flush()?;
+    drop(store);
+
+    let file_path = transcript_path(&h.app.transcripts_dir, archived_id);
+    assert!(file_path.exists());
+
+    let entry = ArchivedSession {
+        session: RecoverableSession {
+            id: archived_id,
+            workspace_id: ws_id,
+            navigation_context_id: NavigationContextId::new(),
+            name: "old-acp".to_owned(),
+            label: None,
+            kind: SessionKind::Acp,
+            acp: Some(AcpProfileConfig::default()),
+            command: "agy".to_owned(),
+            argv: Vec::new(),
+            mouse_mode: true,
+            supports_image_paste: false,
+            image_paste_mode: ImagePasteMode::Auto,
+            agent: AgentBehavior::default(),
+            working_dir: None,
+            env: HashMap::new(),
+            resume_id: Some("remote-arch-1".to_owned()),
+            notify_on: Vec::new(),
+        },
+        workspace_name: "acp-test".to_owned(),
+        navigation_context_name: None,
+        archived_at: now_unix(),
+        archived_from: ArchivedFrom::Suspended,
+    };
+    h.app
+        .archives
+        .lock()
+        .map_err(|_| "archive lock poisoned")?
+        .add(entry)?;
+
+    let read_req = Request::builder()
+        .uri(format!("/api/v1/sessions/{}/acp/transcript", archived_id.0))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let read_resp = h.router.clone().oneshot(read_req).await?;
+    assert_eq!(read_resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(read_resp.into_body(), 1024 * 64).await?;
+    let page: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let entries = page
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("expected entries array")?;
+    assert_eq!(entries.len(), 1);
+
+    let del_req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/archives/{}", archived_id.0))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let del_resp = h.router.clone().oneshot(del_req).await?;
+    assert!(
+        del_resp.status() == StatusCode::NO_CONTENT || del_resp.status() == StatusCode::OK,
+        "unexpected delete status: {}",
+        del_resp.status()
+    );
+    assert!(!file_path.exists());
+    Ok(())
+}

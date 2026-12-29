@@ -10,6 +10,7 @@ argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
 blake3.workspace = true
+cockpit-acp.workspace = true
 cockpit-core.workspace = true
 cockpit-ingress.workspace = true
 cockpit-session.workspace = true

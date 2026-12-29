@@ -743,11 +743,15 @@ pub async fn dispatch_attention_push(
     let (title, body) = match attention {
         AttentionState::NeedsInput => (
             format!("✋ {name} needs input"),
-            "Action required in terminal session.",
+            "Action required in session.",
         ),
         AttentionState::Idle => (format!("💤 {name} is idle"), "Waiting for new input."),
         AttentionState::Working => (format!("⚙️ {name} is working"), "Agent resumed activity."),
-        AttentionState::ReadyForReview | AttentionState::Errored => return,
+        AttentionState::Errored => (
+            format!("⚠️ {name} errored"),
+            "Session encountered an error.",
+        ),
+        AttentionState::ReadyForReview => return,
     };
     let payload = serde_json::json!({
         "title": title,

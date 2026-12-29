@@ -9,9 +9,10 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
 use cockpit_core::{
-    default_notify_on, AgentBehavior, ArchivedFrom, ArchivedSession, AttentionState, ClientId,
-    DomainError, ImagePasteMode, NavigationContext, NavigationContextId, RecoverableSession,
-    ResumeReadiness, SessionId, ViewportGeometry, ViewportLease, WorkspaceId,
+    default_notify_on, AcpProfileConfig, AgentBehavior, ArchivedFrom, ArchivedSession,
+    AttentionState, ClientId, DomainError, ImagePasteMode, NavigationContext, NavigationContextId,
+    RecoverableSession, ResumeReadiness, SessionId, SessionKind, ViewportGeometry, ViewportLease,
+    WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -103,6 +104,9 @@ pub(crate) fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiEr
 pub struct CreateSessionRequest {
     pub workspace_id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub kind: SessionKind,
+    pub acp: Option<AcpProfileConfig>,
     pub command: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
@@ -183,6 +187,81 @@ pub async fn create_session(
         }
         _ => workspace_root,
     };
+
+    if req.kind == SessionKind::Acp {
+        let acp_cfg = req.acp.ok_or_else(|| {
+            ApiError::new(StatusCode::BAD_REQUEST, "acp configuration is required")
+        })?;
+        let session_id = SessionId::new();
+        let working_dir_str = workspace_dir.to_string_lossy().into_owned();
+        let notify_on_for_save =
+            normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
+        let env_for_save = req.env.clone();
+        let start = app
+            .acp
+            .create_session(cockpit_acp::AcpSessionLaunch {
+                session_id,
+                config: acp_cfg.clone(),
+                cwd: workspace_dir,
+                env: req.env,
+                resume_acp_session_id: None,
+            })
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        let acp_session_id = start.handle.snapshot().await.acp_session_id;
+        let session_name_for_save = req.name;
+        let nav_name_for_save = req.navigation_context_name;
+        let label_for_save = req.label;
+        let mouse_mode = req.mouse_mode.unwrap_or(true);
+        let register_result = app
+            .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
+                let ctx_id = match requested_ctx_id {
+                    Some(existing_id) => existing_id,
+                    None => {
+                        let ctx_name = nav_name_for_save
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| session_name_for_save.trim());
+                        if let Some(src_id) = clone_from_ctx_id {
+                            staged.clone_navigation_context(src_id, ctx_name, workspace_id)?
+                        } else {
+                            staged.create_navigation_context(ctx_name, workspace_id)?
+                        }
+                    }
+                };
+                staged.register_acp_session_in_context(
+                    session_id,
+                    workspace_id,
+                    ctx_id,
+                    session_name_for_save,
+                    acp_cfg,
+                )?;
+                staged.set_session_options(session_id, label_for_save, mouse_mode)?;
+                staged.set_session_notify_on(session_id, notify_on_for_save)?;
+                staged.set_session_launch_metadata(
+                    session_id,
+                    Vec::new(),
+                    Some(working_dir_str),
+                    env_for_save,
+                    Some(acp_session_id),
+                )?;
+                Ok(())
+            })
+            .await;
+        if let Err(err) = register_result {
+            let _ = app.acp.terminate_session(session_id).await;
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
+            return Err(err.into());
+        }
+        return Ok((
+            StatusCode::CREATED,
+            Json(CreateSessionResponse {
+                session_id,
+                tmux_target: String::new(),
+            }),
+        ));
+    }
 
     let command_str = req.command.unwrap_or_default().trim().to_owned();
     let mut command_parts: Vec<String> =
@@ -536,6 +615,8 @@ pub async fn delete_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
+    let _ = app.acp.terminate_session(session_id).await;
+    let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
     let _ = app
         .with_runtime_async(move |rt| {
             let _ = rt.terminate_session(session_id);
@@ -713,6 +794,94 @@ pub(crate) async fn launch_and_register_recoverable(
                 resolved_dir.display()
             ),
         ));
+    }
+
+    if rec.kind == SessionKind::Acp {
+        let acp_cfg = rec
+            .acp
+            .clone()
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "missing acp config"))?;
+        let mut restore_warning: Option<String> = None;
+        if let Some(ref orig_dir) = rec.working_dir {
+            if !std::path::Path::new(orig_dir).is_dir() {
+                restore_warning = Some(format!(
+                    "Previous directory '{orig_dir}' no longer exists; opened in workspace root."
+                ));
+            }
+        }
+        let dir_for_save = resolved_dir.to_string_lossy().into_owned();
+        let start = app
+            .acp
+            .resume_session(cockpit_acp::AcpSessionLaunch {
+                session_id: sid,
+                config: acp_cfg.clone(),
+                cwd: resolved_dir,
+                env: rec.env.clone(),
+                resume_acp_session_id: rec.resume_id.clone(),
+            })
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if restore_warning.is_none() {
+            restore_warning = start.warnings.into_iter().next();
+        }
+        let acp_session_id = start.handle.snapshot().await.acp_session_id;
+        let save_res = app
+            .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
+                let resolved_nav_id = match nav_target {
+                    RestoreNavTarget::Existing(id) => id,
+                    RestoreNavTarget::ResolveOrCreate {
+                        preferred_nav_id,
+                        fallback_name,
+                    } => {
+                        if staged
+                            .navigation_context(preferred_nav_id)
+                            .is_some_and(|c| c.workspace_id() == rec.workspace_id)
+                        {
+                            preferred_nav_id
+                        } else {
+                            staged.create_navigation_context(fallback_name, rec.workspace_id)?
+                        }
+                    }
+                };
+                let _ = staged.take_recoverable_session(sid);
+                let _ = staged.take_suspended_session(sid);
+                staged.register_acp_session_in_context(
+                    sid,
+                    rec.workspace_id,
+                    resolved_nav_id,
+                    rec.name,
+                    acp_cfg,
+                )?;
+                staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
+                staged.set_session_notify_on(sid, rec.notify_on)?;
+                staged.set_session_launch_metadata(
+                    sid,
+                    Vec::new(),
+                    Some(dir_for_save),
+                    rec.env,
+                    Some(acp_session_id),
+                )?;
+                if set_active {
+                    let _ = staged.switch_session(sid);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = save_res {
+            let _ = app.acp.terminate_session(sid).await;
+            return Err(err.into());
+        }
+        if let Ok(mut warnings) = app.restore_warnings.lock() {
+            if let Some(ref w) = restore_warning {
+                warnings.insert(sid, w.clone());
+            } else {
+                warnings.remove(&sid);
+            }
+        }
+        return Ok(RestoreOutcome {
+            session_id: sid,
+            warning: restore_warning,
+        });
     }
 
     let start_argv = if !rec.argv.is_empty() {
@@ -906,45 +1075,61 @@ pub async fn suspend_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
-    sync_probe_live_session(&app, session_id).await;
-
-    let readiness = app
+    let session_kind = app
         .read_state_async(move |guard| {
             guard
                 .sessions()
                 .iter()
                 .find(|s| s.id == session_id)
-                .map(|s| crate::adapters::resume_readiness(&s.agent, s.resume_id.as_deref()))
+                .map(|s| s.kind)
         })
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "session not found"))?;
 
-    match readiness {
-        ResumeReadiness::NoResumeCommand => {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "configure a resume command before suspending this session",
-            ));
+    if session_kind == SessionKind::Tmux {
+        sync_probe_live_session(&app, session_id).await;
+        let readiness = app
+            .read_state_async(move |guard| {
+                guard
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .map(|s| crate::adapters::resume_readiness(&s.agent, s.resume_id.as_deref()))
+            })
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "session not found"))?;
+
+        match readiness {
+            ResumeReadiness::NoResumeCommand => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "configure a resume command before suspending this session",
+                ));
+            }
+            ResumeReadiness::MissingResumeId => {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "resume_id_not_captured",
+                ));
+            }
+            ResumeReadiness::Ready => {}
         }
-        ResumeReadiness::MissingResumeId => {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "resume_id_not_captured",
-            ));
-        }
-        ResumeReadiness::Ready => {}
     }
 
     let now = now_unix_secs();
     app.mutate_and_save_async(move |guard| guard.suspend_session(session_id, now).map(|_| ()))
         .await?;
 
-    let _ = app
-        .with_runtime_async(move |rt| {
-            let _ = rt.terminate_session(session_id);
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .await;
+    if session_kind == SessionKind::Acp {
+        let _ = app.acp.terminate_session(session_id).await;
+    } else {
+        let _ = app
+            .with_runtime_async(move |rt| {
+                let _ = rt.terminate_session(session_id);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await;
+    }
     app.cleanup_ephemeral_session_maps(&[session_id]);
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(StatusCode::NO_CONTENT)
@@ -1112,10 +1297,16 @@ pub async fn archive_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
-    let is_live = app
-        .read_state_async(move |guard| guard.sessions().iter().any(|s| s.id == session_id))
+    let live_kind = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.kind)
+        })
         .await?;
-    if is_live {
+    if live_kind == Some(SessionKind::Tmux) {
         sync_probe_live_session(&app, session_id).await;
     }
 
@@ -1203,12 +1394,16 @@ pub async fn archive_session(
     }
 
     if was_live {
-        let _ = app
-            .with_runtime_async(move |rt| {
-                let _ = rt.terminate_session(session_id);
-                Ok::<_, std::convert::Infallible>(())
-            })
-            .await;
+        if live_kind == Some(SessionKind::Acp) {
+            let _ = app.acp.terminate_session(session_id).await;
+        } else {
+            let _ = app
+                .with_runtime_async(move |rt| {
+                    let _ = rt.terminate_session(session_id);
+                    Ok::<_, std::convert::Infallible>(())
+                })
+                .await;
+        }
         app.cleanup_ephemeral_session_maps(&[session_id]);
     }
 
@@ -1252,6 +1447,9 @@ pub async fn discard_recoverable_sessions(
         )
         .await?;
     if !discarded.is_empty() {
+        for (_, sid) in &discarded {
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, *sid);
+        }
         let cache_root = app.whiteboard_cache_dir.clone();
         let app_lock = Arc::clone(&app);
         let _ = tokio::task::spawn_blocking(move || {
@@ -1313,12 +1511,32 @@ pub struct SessionInputRequest {
     pub press_enter: Option<bool>,
 }
 
+async fn ensure_tmux_session(app: &Arc<AppState>, session_id: SessionId) -> Result<(), ApiError> {
+    let kind = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.kind)
+        })
+        .await?;
+    if kind == Some(SessionKind::Acp) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "endpoint only applies to tmux sessions",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn send_session_input(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
     Json(req): Json<SessionInputRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
+    ensure_tmux_session(&app, session_id).await?;
     app.with_runtime_async(move |rt| -> Result<(), ApiError> {
         if let Some(text) = &req.text {
             if !text.is_empty() {
@@ -1361,6 +1579,7 @@ pub async fn get_session_scrollback(
     Query(query): Query<ScrollbackQuery>,
 ) -> Result<Json<ScrollbackResponse>, ApiError> {
     let session_id = SessionId(raw_id);
+    ensure_tmux_session(&app, session_id).await?;
     let lines = query.lines.unwrap_or(1000).clamp(1, 2000);
     let content = app
         .with_runtime_async(move |rt| {
@@ -1404,6 +1623,7 @@ pub async fn session_ws(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let session_id = SessionId(raw_id);
+    ensure_tmux_session(&app, session_id).await?;
     let cols = query.cols.unwrap_or(120).clamp(20, 400);
     let rows = query.rows.unwrap_or(40).clamp(8, 200);
     let geometry = ViewportGeometry::new(cols, rows)?;

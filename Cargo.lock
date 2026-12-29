@@ -287,6 +287,7 @@ dependencies = [
  "axum",
  "base64",
  "blake3",
+ "cockpit-acp",
  "cockpit-core",
  "cockpit-ingress",
  "cockpit-session",

@@ -80,6 +80,7 @@ pub async fn get_state(
             )
         })
         .await?;
+    let live_acp_ids = app.acp.live_session_ids().await;
 
     let warnings_snapshot: std::collections::HashMap<SessionId, String> = app
         .restore_warnings
@@ -102,17 +103,34 @@ pub async fn get_state(
                 .sessions()
                 .iter()
                 .map(|meta| {
-                    let readiness =
-                        crate::adapters::resume_readiness(&meta.agent, meta.resume_id.as_deref());
+                    let is_acp = meta.kind == cockpit_core::SessionKind::Acp;
+                    let readiness = if is_acp {
+                        if meta.resume_id.is_some() {
+                            ResumeReadiness::Ready
+                        } else {
+                            ResumeReadiness::MissingResumeId
+                        }
+                    } else {
+                        crate::adapters::resume_readiness(&meta.agent, meta.resume_id.as_deref())
+                    };
+                    let alive = if is_acp {
+                        live_acp_ids.contains(&meta.id)
+                    } else {
+                        live_names.contains(&meta.tmux_target)
+                    };
                     SessionStatusView {
                         metadata: meta.clone(),
-                        alive: live_names.contains(&meta.tmux_target),
+                        alive,
                         navigation: guard
                             .navigation_context(meta.navigation_context_id)
                             .cloned(),
                         restore_warning: warnings_snapshot.get(&meta.id).cloned(),
                         resume_readiness: readiness,
-                        can_suspend: readiness == ResumeReadiness::Ready,
+                        can_suspend: if is_acp {
+                            true
+                        } else {
+                            readiness == ResumeReadiness::Ready
+                        },
                     }
                 })
                 .collect();
@@ -120,8 +138,22 @@ pub async fn get_state(
                 .recoverable_sessions()
                 .iter()
                 .map(|rec| {
-                    let (can_resume, will_start_fresh) = crate::adapters::classify_recoverable(rec);
-                    let restore_command = crate::adapters::preview_restore_command(rec);
+                    let (can_resume, will_start_fresh, restore_command) =
+                        if rec.kind == cockpit_core::SessionKind::Acp {
+                            let label = rec
+                                .acp
+                                .as_ref()
+                                .map(|c| match c.provider {
+                                    cockpit_core::AcpProvider::Agy => "agy acp",
+                                    cockpit_core::AcpProvider::Gemini => "gemini --acp",
+                                })
+                                .unwrap_or("acp");
+                            let has_id = rec.resume_id.is_some();
+                            (true, !has_id, label.to_owned())
+                        } else {
+                            let (can_r, fresh) = crate::adapters::classify_recoverable(rec);
+                            (can_r, fresh, crate::adapters::preview_restore_command(rec))
+                        };
                     RecoverableSessionView {
                         session: rec.clone(),
                         can_resume,
@@ -134,9 +166,28 @@ pub async fn get_state(
                 .suspended_sessions()
                 .iter()
                 .map(|susp| {
-                    let (can_resume, will_start_fresh) =
-                        crate::adapters::classify_recoverable(&susp.session);
-                    let restore_command = crate::adapters::preview_restore_command(&susp.session);
+                    let (can_resume, will_start_fresh, restore_command) = if susp.session.kind
+                        == cockpit_core::SessionKind::Acp
+                    {
+                        let label = susp
+                            .session
+                            .acp
+                            .as_ref()
+                            .map(|c| match c.provider {
+                                cockpit_core::AcpProvider::Agy => "agy acp",
+                                cockpit_core::AcpProvider::Gemini => "gemini --acp",
+                            })
+                            .unwrap_or("acp");
+                        let has_id = susp.session.resume_id.is_some();
+                        (true, !has_id, label.to_owned())
+                    } else {
+                        let (can_r, fresh) = crate::adapters::classify_recoverable(&susp.session);
+                        (
+                            can_r,
+                            fresh,
+                            crate::adapters::preview_restore_command(&susp.session),
+                        )
+                    };
                     SuspendedSessionView {
                         session: susp.session.clone(),
                         suspended_at: susp.suspended_at,
@@ -456,6 +507,10 @@ pub async fn delete_workspace(
     }
 
     if !session_ids.is_empty() {
+        for sid in &session_ids {
+            let _ = app.acp.terminate_session(*sid).await;
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, *sid);
+        }
         let sids_for_rt = session_ids.clone();
         app.with_runtime_async(move |rt| {
             for sid in &sids_for_rt {
