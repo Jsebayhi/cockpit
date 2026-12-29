@@ -28,14 +28,14 @@ pub enum ImagePasteMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitCodeAction {
-    #[default]
     Close,
     Suspend,
+    #[default]
     Archive,
 }
 
 const fn default_zero_exit_action() -> ExitCodeAction {
-    ExitCodeAction::Close
+    ExitCodeAction::Archive
 }
 
 const fn default_nonzero_exit_action() -> ExitCodeAction {

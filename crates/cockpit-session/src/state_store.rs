@@ -33,6 +33,8 @@ pub enum StateStoreError {
 }
 
 /// Atomic JSON persistence store for `CockpitState`.
+const STATE_BACKUP_RETENTION: usize = 5;
+
 #[derive(Debug, Clone)]
 pub struct AtomicStateStore {
     path: PathBuf,
@@ -128,6 +130,8 @@ impl AtomicStateStore {
             });
         }
 
+        self.rotate_backups();
+
         if let Err(source) = fs::rename(&tmp_path, &self.path) {
             let _ = fs::remove_file(&tmp_path);
             return Err(StateStoreError::Io {
@@ -137,6 +141,36 @@ impl AtomicStateStore {
         }
 
         Ok(())
+    }
+
+    fn backup_path(&self, index: usize) -> PathBuf {
+        let mut name = self.path.file_name().map_or_else(
+            || std::ffi::OsString::from("state.json"),
+            std::ffi::OsStr::to_os_string,
+        );
+        name.push(format!(".bak.{index}"));
+        self.path.with_file_name(name)
+    }
+
+    fn rotate_backups(&self) {
+        if !self.path.exists() {
+            return;
+        }
+        for idx in (2..=STATE_BACKUP_RETENTION).rev() {
+            let src = self.backup_path(idx.saturating_sub(1));
+            if src.exists() {
+                let _ = fs::rename(&src, self.backup_path(idx));
+            }
+        }
+        let bak1 = self.backup_path(1);
+        let _ = fs::remove_file(&bak1);
+        if fs::hard_link(&self.path, &bak1).is_err() && fs::copy(&self.path, &bak1).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&bak1, fs::Permissions::from_mode(0o600));
+            }
+        }
     }
 }
 
@@ -163,5 +197,57 @@ mod tests {
         assert_eq!(file_mode.ok(), Some(0o600));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_rotates_rolling_state_backups_up_to_retention() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("cockpit-store-bak-{}", Uuid::new_v4()));
+        let state_path = dir.join("state.json");
+        let store = AtomicStateStore::new(state_path.clone());
+
+        for idx in 1..=7_usize {
+            let mut state = CockpitState::default();
+            let ws = cockpit_core::Workspace::new(
+                format!("ws-{idx}"),
+                dir.to_string_lossy().into_owned(),
+            )?;
+            state.add_workspace(ws)?;
+            assert!(store.save(&state).is_ok());
+        }
+
+        let current = store.load()?;
+        assert_eq!(
+            current
+                .workspaces()
+                .first()
+                .map(cockpit_core::Workspace::name),
+            Some("ws-7")
+        );
+
+        for slot in 1..=5_usize {
+            let bak_path = dir.join(format!("state.json.bak.{slot}"));
+            assert!(bak_path.exists());
+            let bak_store = AtomicStateStore::new(bak_path.clone());
+            let bak_state = bak_store.load()?;
+            let expected = format!("ws-{}", 7_usize.saturating_sub(slot));
+            assert_eq!(
+                bak_state
+                    .workspaces()
+                    .first()
+                    .map(cockpit_core::Workspace::name),
+                Some(expected.as_str())
+            );
+            #[cfg(unix)]
+            if slot == 1 {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&bak_path).map(|m| m.permissions().mode() & 0o777);
+                assert_eq!(mode.ok(), Some(0o600));
+            }
+        }
+
+        assert!(!dir.join("state.json.bak.6").exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

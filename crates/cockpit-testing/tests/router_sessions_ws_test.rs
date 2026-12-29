@@ -721,9 +721,11 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
     let sid_crash = SessionId::new();
     let sid_clean = SessionId::new();
     let sid_archive = SessionId::new();
+    let sid_legacy_close = SessionId::new();
     initial.register_session_in_context(sid_crash, ws_id, nav_id, "crash-sess", "agy")?;
     initial.register_session_in_context(sid_clean, ws_id, nav_id, "clean-sess", "bash")?;
     initial.register_session_in_context(sid_archive, ws_id, nav_id, "arc-sess", "agy")?;
+    initial.register_session_in_context(sid_legacy_close, ws_id, nav_id, "legacy-sess", "bash")?;
     let mut arc_overrides = std::collections::HashMap::new();
     arc_overrides.insert(137, cockpit_core::ExitCodeAction::Archive);
     initial.update_session_runtime_settings(
@@ -740,9 +742,30 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
             detect_pane_activity: false,
             detect_idle_silence: false,
             exit_policy: cockpit_core::ExitCodePolicy {
-                on_zero: cockpit_core::ExitCodeAction::Close,
+                on_zero: cockpit_core::ExitCodeAction::Archive,
                 on_nonzero: cockpit_core::ExitCodeAction::Suspend,
                 overrides: arc_overrides,
+            },
+            notify_on: cockpit_core::default_notify_on(),
+        },
+    )?;
+    initial.update_session_runtime_settings(
+        sid_legacy_close,
+        cockpit_core::SessionRuntimeSettings {
+            supports_image_paste: false,
+            image_paste_mode: cockpit_core::ImagePasteMode::Auto,
+            resume_argv: Vec::new(),
+            detect_fd_globs: Vec::new(),
+            needs_input_title_cues: Vec::new(),
+            working_title_cues: Vec::new(),
+            ready_title_cues: Vec::new(),
+            bell_action: None,
+            detect_pane_activity: false,
+            detect_idle_silence: false,
+            exit_policy: cockpit_core::ExitCodePolicy {
+                on_zero: cockpit_core::ExitCodeAction::Close,
+                on_nonzero: cockpit_core::ExitCodeAction::Suspend,
+                overrides: std::collections::HashMap::new(),
             },
             notify_on: cockpit_core::default_notify_on(),
         },
@@ -755,6 +778,7 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
         (sid_crash, "agy"),
         (sid_clean, "bash"),
         (sid_archive, "agy"),
+        (sid_legacy_close, "bash"),
     ] {
         runtime.launch_session(cockpit_session::SessionLaunchConfig {
             session_id: sid,
@@ -776,6 +800,10 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
     if let Some(m) = runtime.get_mut(sid_archive) {
         m.telemetry.pane_dead = true;
         m.telemetry.pane_dead_signal = Some(9);
+    }
+    if let Some(m) = runtime.get_mut(sid_legacy_close) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_status = Some(0);
     }
 
     let app = Arc::new(AppState::new(
@@ -799,15 +827,19 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
         .await
         .map_err(|_| "state lock")?;
 
-    let has_archived = app
-        .archives
-        .lock()
-        .map_err(|_| "archive lock")?
-        .get(sid_archive)
-        .is_some();
+    let (has_clean, has_archived, has_legacy_close) = {
+        let archives = app.archives.lock().map_err(|_| "archive lock")?;
+        (
+            archives.get(sid_clean).is_some(),
+            archives.get(sid_archive).is_some(),
+            archives.get(sid_legacy_close).is_some(),
+        )
+    };
     assert_eq!(live_count, 0);
     assert_eq!(susp_ids, vec![sid_crash]);
+    assert!(has_clean);
     assert!(has_archived);
+    assert!(has_legacy_close);
     Ok(())
 }
 

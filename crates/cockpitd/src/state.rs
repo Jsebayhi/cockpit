@@ -252,7 +252,7 @@ impl AppState {
                         session_id,
                         acp_session_id,
                     } => {
-                        let _ = worker_app
+                        if let Err(err) = worker_app
                             .mutate_and_save_async(
                                 move |guard| -> Result<(), cockpit_core::DomainError> {
                                     guard
@@ -264,7 +264,14 @@ impl AppState {
                                         .map(|_| ())
                                 },
                             )
-                            .await;
+                            .await
+                        {
+                            tracing::error!(
+                                session_id = ?session_id,
+                                error = ?err,
+                                "failed to persist ACP resume_id update"
+                            );
+                        }
                     }
                     cockpit_acp::AcpNotifyEvent::Lifecycle { session_id, signal } => {
                         let current = worker_app

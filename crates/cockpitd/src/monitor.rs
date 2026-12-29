@@ -301,13 +301,6 @@ pub(crate) async fn handle_dead_pane(
     let _guard = lock.lock().await;
     let action = exit_policy.resolve(dead_status, dead_signal);
     let persisted = match action {
-        cockpit_core::ExitCodeAction::Close => app
-            .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
-                let _ = guard.remove_session(sid);
-                Ok(())
-            })
-            .await
-            .map_err(|err| format!("{err:?}")),
         cockpit_core::ExitCodeAction::Suspend => app
             .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
                 let _ = guard.suspend_session(sid, now_secs);
@@ -315,7 +308,7 @@ pub(crate) async fn handle_dead_pane(
             })
             .await
             .map_err(|err| format!("{err:?}")),
-        cockpit_core::ExitCodeAction::Archive => {
+        cockpit_core::ExitCodeAction::Close | cockpit_core::ExitCodeAction::Archive => {
             let archived = app
                 .read_state_async(move |guard| {
                     guard.sessions().iter().find(|s| s.id == sid).map(|meta| {
@@ -617,14 +610,20 @@ pub async fn poll_sessions_once(
     }
 
     if !tracking_updates.is_empty() {
-        let _ = app
+        if let Err(err) = app
             .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
                 for (sid, dir, rid) in tracking_updates {
                     let _ = guard.update_session_runtime_tracking(sid, dir, rid);
                 }
                 Ok(())
             })
-            .await;
+            .await
+        {
+            tracing::error!(
+                error = ?err,
+                "failed to persist session runtime tracking updates"
+            );
+        }
     }
 }
 
