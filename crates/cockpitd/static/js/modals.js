@@ -370,10 +370,15 @@ export function setSessionWizardKind(kind) {
   });
   const acpFields = document.getElementById("sess-acp-fields");
   if (acpFields) acpFields.style.display = isAcp ? "flex" : "none";
+  const cmdLabel = document.querySelector("#sess-cmd-field label");
+  if (cmdLabel) cmdLabel.textContent = isAcp ? "ACP Command" : "Command (blank = shell)";
+  const cmdInput = document.getElementById("sess-cmd");
+  if (cmdInput) cmdInput.placeholder = isAcp ? "e.g. agy / gemini / claude-code-acp" : "bash / agy / gemini";
+  const argsInput = document.getElementById("sess-args");
+  if (argsInput) argsInput.placeholder = isAcp ? "e.g. acp or --acp" : "e.g. --model pro";
   const toggleDisplay = (el, hide) => {
     if (el) el.style.display = hide ? "none" : "";
   };
-  toggleDisplay(document.getElementById("sess-cmd-field"), isAcp);
   toggleDisplay(document.getElementById("chk-sess-mouse")?.closest("label"), isAcp);
   toggleDisplay(document.getElementById("chk-sess-image-paste")?.closest("label"), isAcp);
   toggleDisplay(document.getElementById("sess-image-paste-mode")?.closest(".field"), isAcp);
@@ -536,11 +541,13 @@ export function applyPreset(preset) {
   for (const [k, v] of Object.entries(preset.env || {})) addEnvRow("env-rows", k, v);
   if (preset.kind === "acp" || preset.acp) {
     setSessionWizardKind("acp");
-    const prov = document.getElementById("sess-acp-provider");
+    const cmdInput = document.getElementById("sess-cmd");
+    const argsInput = document.getElementById("sess-args");
     const model = document.getElementById("sess-acp-model");
     const mode = document.getElementById("sess-acp-mode");
     const thought = document.getElementById("sess-acp-thought");
-    if (prov && preset.acp?.provider) prov.value = preset.acp.provider;
+    if (cmdInput) cmdInput.value = preset.acp?.command || preset.command || "";
+    if (argsInput) argsInput.value = (preset.acp?.args || []).join(" ");
     if (model) model.value = preset.acp?.default_model || "";
     if (mode) mode.value = preset.acp?.default_mode || "";
     if (thought) thought.value = preset.acp?.default_thought_level || "";
@@ -914,8 +921,11 @@ export function renderProfilesGrid() {
     card.className = "profile-card";
     card.dataset.profileId = p.id;
     const isAcp = p.kind === "acp";
-    const acpBadge = isAcp ? ` <span class="acp-badge">ACP${p.acp && p.acp.provider ? `: ${escapeHtml(p.acp.provider)}` : ""}</span>` : "";
-    const cmdText = isAcp ? `acp (${(p.acp && p.acp.provider) || "agy"})` : [p.command || "(shell)", ...(p.args || [])].join(" ");
+    const acpBin = ((p.acp?.command || p.command || "").split("/").pop() || "acp");
+    const acpBadge = isAcp ? ` <span class="acp-badge">ACP: ${escapeHtml(acpBin)}</span>` : "";
+    const cmdText = isAcp
+      ? [p.acp?.command || p.command || "acp", ...(p.acp?.args || [])].join(" ")
+      : [p.command || "(shell)", ...(p.args || [])].join(" ");
     const envCount = Object.keys(p.env || {}).length;
     card.innerHTML = `
       <div class="profile-card-info">
@@ -948,8 +958,13 @@ export function openProfileForm(profile) {
     editIdEl.value = profile.id;
     document.getElementById("prof-icon").value = profile.icon || "⚡";
     document.getElementById("prof-name").value = profile.name;
-    document.getElementById("prof-cmd").value = profile.command || "";
-    document.getElementById("prof-args").value = (profile.args || []).join(" ");
+    const isAcpProf = (profile.kind || "tmux") === "acp";
+    document.getElementById("prof-cmd").value = isAcpProf
+      ? (profile.acp?.command || profile.command || "")
+      : (profile.command || "");
+    document.getElementById("prof-args").value = isAcpProf
+      ? (profile.acp?.args || []).join(" ")
+      : (profile.args || []).join(" ");
     document.getElementById("prof-dir").value = profile.default_dir || "";
     document.getElementById("prof-mouse").checked = profile.mouse_mode !== false;
     document.getElementById("prof-image-paste").checked = Boolean(profile.supports_image_paste);
@@ -983,14 +998,25 @@ export async function saveProfileForm() {
   const editIdEl = document.getElementById("prof-edit-id");
   const editId = editIdEl.value.trim();
   const kind = editIdEl.dataset.kind || "tmux";
-  const acp = kind === "acp" && editIdEl.dataset.acp ? JSON.parse(editIdEl.dataset.acp) : null;
+  const rawCmd = document.getElementById("prof-cmd").value.trim();
+  const rawArgs = document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean);
+  let acp = null;
+  if (kind === "acp") {
+    if (!rawCmd) { alert("ACP command is required."); return; }
+    const existingAcp = editIdEl.dataset.acp ? JSON.parse(editIdEl.dataset.acp) : {};
+    acp = {
+      ...existingAcp,
+      command: rawCmd,
+      args: rawArgs,
+    };
+  }
   const payload = {
     name: document.getElementById("prof-name").value.trim(),
     icon: document.getElementById("prof-icon").value.trim() || "⚡",
     kind,
     acp,
-    command: document.getElementById("prof-cmd").value.trim(),
-    args: document.getElementById("prof-args").value.trim().split(/\s+/).filter(Boolean),
+    command: kind === "acp" ? "" : rawCmd,
+    args: kind === "acp" ? [] : rawArgs,
     default_dir: document.getElementById("prof-dir").value.trim() || null,
     env: collectEnvRows("prof-env-rows"),
     mouse_mode: document.getElementById("prof-mouse").checked,
@@ -1064,26 +1090,29 @@ export async function submitSession() {
   const clone_from_context_id = !navigation_context_id
     ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
     : null;
+  if (kind === "acp" && !command) { alert("ACP command is required."); return; }
   const acp = kind === "acp"
     ? {
-        provider: document.getElementById("sess-acp-provider")?.value || "agy",
+        command,
+        args,
         default_model: document.getElementById("sess-acp-model")?.value.trim() || null,
         default_mode: document.getElementById("sess-acp-mode")?.value.trim() || null,
         default_thought_level: document.getElementById("sess-acp-thought")?.value.trim() || null,
-        args: [],
       }
     : null;
+  const topCommand = kind === "acp" ? "" : command;
+  const topArgs = kind === "acp" ? [] : args;
 
   if (document.getElementById("chk-save-profile").checked) {
     const pname = document.getElementById("save-profile-name").value.trim() || name;
     await api("/api/v1/profiles", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
+      body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
     });
   }
   const created = await api("/api/v1/sessions", {
     method: "POST",
-    body: JSON.stringify({ workspace_id, kind, acp, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
+    body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
   });
   if (created && created.session_id) {
     setClientSession(created.session_id);
@@ -1369,7 +1398,7 @@ export async function renderArchiveResults() {
       const a = r.item;
       const dateStr = a.archived_at ? new Date(a.archived_at * 1000).toLocaleDateString() : "";
       const kindPrefix = a.kind === "acp" ? "✦ " : "";
-      const subCmd = a.kind === "acp" ? (a.acp?.provider || "acp") : (a.command || "shell");
+      const subCmd = a.kind === "acp" ? ((a.acp?.command || "").split("/").pop() || "acp") : (a.command || "shell");
       main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">📦 Archived</span><strong>${kindPrefix}${escapeHtml(a.name)}</strong>${a.label ? `<span class="ctx-badge">${escapeHtml(a.label)}</span>` : ""}<span style="font-size:11px;color:var(--muted)">${escapeHtml(dateStr)}</span></div><div class="archive-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(subCmd)}</div>`;
       const resumeArchived = async () => {
         const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });

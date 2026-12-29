@@ -143,13 +143,10 @@ pub async fn get_state(
                             let label = rec
                                 .acp
                                 .as_ref()
-                                .map(|c| match c.provider {
-                                    cockpit_core::AcpProvider::Agy => "agy acp",
-                                    cockpit_core::AcpProvider::Gemini => "gemini --acp",
-                                })
-                                .unwrap_or("acp");
+                                .map(cockpit_core::AcpProfileConfig::display_command)
+                                .unwrap_or_else(|| "acp".to_owned());
                             let has_id = rec.resume_id.is_some();
-                            (true, !has_id, label.to_owned())
+                            (true, !has_id, label)
                         } else {
                             let (can_r, fresh) = crate::adapters::classify_recoverable(rec);
                             (can_r, fresh, crate::adapters::preview_restore_command(rec))
@@ -173,13 +170,10 @@ pub async fn get_state(
                             .session
                             .acp
                             .as_ref()
-                            .map(|c| match c.provider {
-                                cockpit_core::AcpProvider::Agy => "agy acp",
-                                cockpit_core::AcpProvider::Gemini => "gemini --acp",
-                            })
-                            .unwrap_or("acp");
+                            .map(cockpit_core::AcpProfileConfig::display_command)
+                            .unwrap_or_else(|| "acp".to_owned());
                         let has_id = susp.session.resume_id.is_some();
-                        (true, !has_id, label.to_owned())
+                        (true, !has_id, label)
                     } else {
                         let (can_r, fresh) = crate::adapters::classify_recoverable(&susp.session);
                         (

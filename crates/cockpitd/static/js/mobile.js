@@ -263,7 +263,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
           for (const s of sessions) {
             const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
             const isAct = activeSess && activeSess.id === s.id;
-            const cmdBin = s.kind === "acp" ? (s.acp?.provider || "acp") : (((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop());
+            const cmdBin = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop());
             const kindPrefix = s.kind === "acp" ? "✦ " : "";
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
@@ -379,7 +379,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
           for (const s of suspSessions) {
             const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
             const kindPrefix = s.kind === "acp" ? "✦ " : "";
-            const subLabel = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+            const subLabel = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (s.command || "shell");
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
             const row = document.createElement("button");
@@ -463,7 +463,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
             }
             for (const a of data.archives) {
               const kindPrefix = a.kind === "acp" ? "✦ " : "";
-              const subLabel = a.kind === "acp" ? (a.acp?.provider || "acp") : (a.command || "shell");
+              const subLabel = a.kind === "acp" ? ((a.acp?.command || "").split("/").pop() || "acp") : (a.command || "shell");
               const r = document.createElement("button");
               r.type = "button";
               r.className = "mob-sheet-row";

@@ -4,7 +4,6 @@ use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cockpit_core::AcpProvider;
 use tokio::io::BufReader;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -70,6 +69,9 @@ pub fn is_denied_env_key(key: &str) -> bool {
 }
 
 fn resolve_program_path(program: &str) -> String {
+    if program.contains('/') {
+        return program.to_owned();
+    }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(program);
@@ -97,16 +99,12 @@ fn has_systemd_user_scope() -> bool {
 
 #[must_use]
 pub fn build_acp_command(
-    provider: AcpProvider,
-    _extra_args: &[String],
+    command: &str,
+    args: &[String],
     cwd: Option<&Path>,
     env: &HashMap<String, String>,
 ) -> Command {
-    let (program_name, base_arg) = match provider {
-        AcpProvider::Agy => ("agy", "acp"),
-        AcpProvider::Gemini => ("gemini", "--acp"),
-    };
-    let program = resolve_program_path(program_name);
+    let program = resolve_program_path(command.trim());
     let mut cmd = if has_systemd_user_scope() {
         let mut c = Command::new("systemd-run");
         c.args([
@@ -116,12 +114,12 @@ pub fn build_acp_command(
             "--property=KillMode=control-group",
             "--",
             &program,
-            base_arg,
         ]);
+        c.args(args);
         c
     } else {
         let mut c = Command::new(&program);
-        c.arg(base_arg);
+        c.args(args);
         c
     };
     if let Some(dir) = cwd {

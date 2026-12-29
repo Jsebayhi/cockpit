@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    default_notify_on, AcpProfileConfig, AcpProvider, AttentionState, BrowsingContext,
-    BrowsingContextId, DomainError, NavigationContext, NavigationContextId, ProfileId,
-    RecoverableSession, SessionId, SessionKind, SessionMetadata, SessionProfile, SessionRegistry,
-    SuspendedSession, Tab, TabId, Workspace, WorkspaceId,
+    default_notify_on, AcpProfileConfig, AttentionState, BrowsingContext, BrowsingContextId,
+    DomainError, NavigationContext, NavigationContextId, ProfileId, RecoverableSession, SessionId,
+    SessionKind, SessionMetadata, SessionProfile, SessionRegistry, SuspendedSession, Tab, TabId,
+    Workspace, WorkspaceId,
 };
 
 /// Current schema version for persisted `CockpitState`.
@@ -516,13 +516,7 @@ impl CockpitState {
                     name: "Antigravity (ACP)".to_owned(),
                     icon: "✦".to_owned(),
                     kind: SessionKind::Acp,
-                    acp: Some(AcpProfileConfig {
-                        provider: AcpProvider::Agy,
-                        default_model: None,
-                        default_mode: None,
-                        default_thought_level: None,
-                        args: Vec::new(),
-                    }),
+                    acp: Some(AcpProfileConfig::agy()),
                     command: "agy".to_owned(),
                     args: Vec::new(),
                     default_dir: None,
@@ -545,13 +539,7 @@ impl CockpitState {
                     name: "Gemini CLI (ACP)".to_owned(),
                     icon: "✦".to_owned(),
                     kind: SessionKind::Acp,
-                    acp: Some(AcpProfileConfig {
-                        provider: AcpProvider::Gemini,
-                        default_model: None,
-                        default_mode: None,
-                        default_thought_level: None,
-                        args: Vec::new(),
-                    }),
+                    acp: Some(AcpProfileConfig::gemini()),
                     command: "gemini".to_owned(),
                     args: Vec::new(),
                     default_dir: None,
@@ -581,13 +569,7 @@ impl CockpitState {
                 name: "Antigravity (ACP)".to_owned(),
                 icon: "✦".to_owned(),
                 kind: SessionKind::Acp,
-                acp: Some(AcpProfileConfig {
-                    provider: AcpProvider::Agy,
-                    default_model: None,
-                    default_mode: None,
-                    default_thought_level: None,
-                    args: Vec::new(),
-                }),
+                acp: Some(AcpProfileConfig::agy()),
                 command: "agy".to_owned(),
                 args: Vec::new(),
                 default_dir: None,
@@ -610,13 +592,7 @@ impl CockpitState {
                 name: "Gemini CLI (ACP)".to_owned(),
                 icon: "✦".to_owned(),
                 kind: SessionKind::Acp,
-                acp: Some(AcpProfileConfig {
-                    provider: AcpProvider::Gemini,
-                    default_model: None,
-                    default_mode: None,
-                    default_thought_level: None,
-                    args: Vec::new(),
-                }),
+                acp: Some(AcpProfileConfig::gemini()),
                 command: "gemini".to_owned(),
                 args: Vec::new(),
                 default_dir: None,
@@ -960,10 +936,7 @@ impl CockpitState {
                 context: navigation_context_id,
             });
         }
-        let command = match acp.provider {
-            AcpProvider::Agy => "agy",
-            AcpProvider::Gemini => "gemini",
-        };
+        let command = acp.display_command();
         self.sessions.push(SessionMetadata {
             id: session_id,
             workspace_id,
@@ -972,7 +945,7 @@ impl CockpitState {
             label: None,
             kind: SessionKind::Acp,
             acp: Some(acp),
-            command: command.to_owned(),
+            command,
             tmux_target: String::new(),
             attention: AttentionState::Idle,
             mouse_mode: true,

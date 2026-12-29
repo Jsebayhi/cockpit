@@ -13,7 +13,7 @@ use cockpit_acp::{
     AcpHandle, AcpRuntime, BoundedLine, PermissionReply, TranscriptEntry, TranscriptStore,
     MAX_INCOMING_LINE_BYTES,
 };
-use cockpit_core::{AcpProvider, SessionId};
+use cockpit_core::SessionId;
 use serde_json::json;
 use tokio::io::BufReader;
 use tokio::process::Command;
@@ -337,10 +337,10 @@ done
     let session_id = SessionId::new();
     let args = AcpSpawnArgs {
         session_id,
-        provider: AcpProvider::Agy,
+        command: "agy".to_owned(),
         cwd: tmp.path().to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["acp".to_owned()],
         transcripts_dir: tmp.path().join("transcripts"),
         resume_acp_session_id: None,
         default_model: None,
@@ -438,10 +438,10 @@ done
     let transcripts_dir = tmp.path().join("transcripts");
     let args = AcpSpawnArgs {
         session_id,
-        provider: AcpProvider::Agy,
+        command: "agy".to_owned(),
         cwd: tmp.path().to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: Some("prev-1".to_owned()),
         default_model: None,
@@ -470,7 +470,7 @@ fn build_acp_command_preserves_inherited_path_home_and_blocks_user_overrides() {
     env.insert("LD_PRELOAD".to_owned(), "/evil.so".to_owned());
     env.insert("SAFE_VAR".to_owned(), "ok".to_owned());
 
-    let cmd = build_acp_command(AcpProvider::Gemini, &[], None, &env);
+    let cmd = build_acp_command("gemini", &["--acp".to_owned()], None, &env);
     let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = cmd
         .as_std()
         .get_envs()
@@ -585,10 +585,10 @@ done
         .stderr(Stdio::piped());
     let args1 = AcpSpawnArgs {
         session_id,
-        provider: AcpProvider::Gemini,
+        command: "gemini".to_owned(),
         cwd: tmp.path().to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["--acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: None,
         default_model: None,
@@ -633,10 +633,10 @@ done
         .stderr(Stdio::piped());
     let args2 = AcpSpawnArgs {
         session_id,
-        provider: AcpProvider::Gemini,
+        command: "gemini".to_owned(),
         cwd: tmp.path().to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["--acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: Some("gem-1".to_owned()),
         default_model: None,
@@ -695,10 +695,10 @@ done
 
     let args = AcpSpawnArgs {
         session_id: SessionId::new(),
-        provider: AcpProvider::Agy,
+        command: "agy".to_owned(),
         cwd: tmp.path().to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["acp".to_owned()],
         transcripts_dir: tmp.path().join("transcripts"),
         resume_acp_session_id: None,
         default_model: None,
@@ -737,4 +737,33 @@ done
     assert_eq!(snap.available_commands.len(), 1);
     handle.shutdown().await;
     Ok(())
+}
+
+#[test]
+fn build_acp_command_preserves_custom_path_and_args() {
+    let env = HashMap::new();
+    let custom_args = vec!["--stdio".to_owned(), "--mode=fast".to_owned()];
+    let cmd = build_acp_command("/opt/custom/my-acp", &custom_args, None, &env);
+    let std_cmd = cmd.as_std();
+    let program = std_cmd.get_program().to_string_lossy().into_owned();
+    let argv: Vec<String> = std_cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if program == "systemd-run" {
+        let sep = argv.iter().position(|a| a == "--");
+        assert!(sep.is_some());
+        let tail = sep.and_then(|idx| argv.get(idx + 1..));
+        assert_eq!(
+            tail,
+            Some(
+                ["/opt/custom/my-acp", "--stdio", "--mode=fast"]
+                    .map(String::from)
+                    .as_slice()
+            )
+        );
+    } else {
+        assert_eq!(program, "/opt/custom/my-acp");
+        assert_eq!(argv, vec!["--stdio", "--mode=fast"]);
+    }
 }

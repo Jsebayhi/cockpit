@@ -260,37 +260,104 @@ pub enum SessionKind {
     Acp,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AcpProvider {
-    #[default]
-    Agy,
-    Gemini,
+#[derive(Deserialize)]
+struct AcpProfileConfigWire {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    args: Option<Vec<String>>,
+    #[serde(default)]
+    default_model: Option<String>,
+    #[serde(default)]
+    default_mode: Option<String>,
+    #[serde(default)]
+    default_thought_level: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "AcpProfileConfigWire")]
 pub struct AcpProfileConfig {
+    pub command: String,
     #[serde(default)]
-    pub provider: AcpProvider,
+    pub args: Vec<String>,
     #[serde(default)]
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_mode: Option<String>,
     #[serde(default)]
     pub default_thought_level: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
+}
+
+impl From<AcpProfileConfigWire> for AcpProfileConfig {
+    fn from(wire: AcpProfileConfigWire) -> Self {
+        let (command, args) = match wire.command {
+            Some(cmd) => (cmd.trim().to_owned(), wire.args.unwrap_or_default()),
+            None => match wire.provider.as_deref().map(str::trim) {
+                Some("gemini") => {
+                    let args = match wire.args {
+                        Some(a) if !a.is_empty() => a,
+                        _ => vec!["--acp".to_owned()],
+                    };
+                    ("gemini".to_owned(), args)
+                }
+                Some("agy") | None | Some("") => {
+                    let args = match wire.args {
+                        Some(a) if !a.is_empty() => a,
+                        _ => vec!["acp".to_owned()],
+                    };
+                    ("agy".to_owned(), args)
+                }
+                Some(other) => (other.to_owned(), wire.args.unwrap_or_default()),
+            },
+        };
+        Self {
+            command,
+            args,
+            default_model: wire.default_model,
+            default_mode: wire.default_mode,
+            default_thought_level: wire.default_thought_level,
+        }
+    }
+}
+
+impl AcpProfileConfig {
+    #[must_use]
+    pub fn agy() -> Self {
+        Self {
+            command: "agy".to_owned(),
+            args: vec!["acp".to_owned()],
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+        }
+    }
+
+    #[must_use]
+    pub fn gemini() -> Self {
+        Self {
+            command: "gemini".to_owned(),
+            args: vec!["--acp".to_owned()],
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+        }
+    }
+
+    #[must_use]
+    pub fn display_command(&self) -> String {
+        if self.args.is_empty() {
+            self.command.clone()
+        } else {
+            format!("{} {}", self.command, self.args.join(" "))
+        }
+    }
 }
 
 impl Default for AcpProfileConfig {
     fn default() -> Self {
-        Self {
-            provider: AcpProvider::Agy,
-            default_model: None,
-            default_mode: None,
-            default_thought_level: None,
-            args: Vec::new(),
-        }
+        Self::agy()
     }
 }
 

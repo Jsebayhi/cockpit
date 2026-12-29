@@ -1578,7 +1578,7 @@ fn acp_next_attention_covers_all_signals() {
 #[test]
 fn suspend_missing_sessions_always_suspends_acp_and_preserves_live_tmux(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use cockpit_core::{AcpProfileConfig, AcpProvider, SessionKind};
+    use cockpit_core::{AcpProfileConfig, SessionKind};
 
     let mut state = CockpitState::default();
     let ws = Workspace::new("acp-ws", "/tmp/acp-ws")?;
@@ -1601,11 +1601,11 @@ fn suspend_missing_sessions_always_suspends_acp_and_preserves_live_tmux(
         ctx_id,
         "acp-live",
         AcpProfileConfig {
-            provider: AcpProvider::Agy,
+            command: "agy".to_owned(),
+            args: vec!["acp".to_owned()],
             default_model: Some("model-a".to_owned()),
             default_mode: None,
             default_thought_level: None,
-            args: Vec::new(),
         },
     )?;
 
@@ -1621,8 +1621,11 @@ fn suspend_missing_sessions_always_suspends_acp_and_preserves_live_tmux(
     assert_eq!(susp.session.id, acp_sid);
     assert_eq!(susp.session.kind, SessionKind::Acp);
     assert_eq!(
-        susp.session.acp.as_ref().map(|a| a.provider),
-        Some(AcpProvider::Agy)
+        susp.session
+            .acp
+            .as_ref()
+            .map(|a| (a.command.as_str(), a.args.as_slice())),
+        Some(("agy", &["acp".to_owned()][..]))
     );
     Ok(())
 }
@@ -1672,7 +1675,7 @@ fn legacy_v2_json_defaults_session_kind_to_tmux() -> Result<(), Box<dyn std::err
 
 #[test]
 fn default_acp_profiles_are_seeded_and_idempotent() {
-    use cockpit_core::{AcpProvider, SessionKind};
+    use cockpit_core::SessionKind;
 
     let mut state = CockpitState::default();
     assert!(state.seed_default_profiles_if_needed());
@@ -1702,20 +1705,30 @@ fn default_acp_profiles_are_seeded_and_idempotent() {
         notify_on: cockpit_core::default_notify_on(),
     });
     assert!(legacy.ensure_default_acp_profiles());
-    let providers: Vec<AcpProvider> = legacy
+    let commands: Vec<(&str, &[String])> = legacy
         .profiles()
         .iter()
-        .filter_map(|p| p.acp.as_ref().map(|a| a.provider))
+        .filter_map(|p| {
+            p.acp
+                .as_ref()
+                .map(|a| (a.command.as_str(), a.args.as_slice()))
+        })
         .collect();
-    assert_eq!(providers, vec![AcpProvider::Agy, AcpProvider::Gemini]);
+    assert_eq!(
+        commands,
+        vec![
+            ("agy", &["acp".to_owned()][..]),
+            ("gemini", &["--acp".to_owned()][..]),
+        ]
+    );
     assert!(!legacy.ensure_default_acp_profiles());
 }
 
 #[test]
 fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::error::Error>> {
     use cockpit_core::{
-        AcpProfileConfig, AcpProvider, AgentBehavior, ImagePasteMode, RecoverableSession,
-        SessionKind, SessionMetadata, SuspendedSession,
+        AcpProfileConfig, AgentBehavior, ImagePasteMode, RecoverableSession, SessionKind,
+        SessionMetadata, SuspendedSession,
     };
 
     let ws_id = WorkspaceId::new();
@@ -1730,13 +1743,7 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
         name: "ACP Agy".to_owned(),
         icon: "✦".to_owned(),
         kind: SessionKind::Acp,
-        acp: Some(AcpProfileConfig {
-            provider: AcpProvider::Agy,
-            args: Vec::new(),
-            default_model: None,
-            default_mode: None,
-            default_thought_level: None,
-        }),
+        acp: Some(AcpProfileConfig::agy()),
         command: "agy".to_owned(),
         args: Vec::new(),
         default_dir: None,
@@ -1835,5 +1842,29 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
     let moved = state.suspend_acp_sessions_on_startup(200);
     assert_eq!(moved, 1);
     assert!(state.sessions().is_empty());
+    Ok(())
+}
+
+#[test]
+fn acp_profile_config_deserializes_legacy_provider_and_custom_command(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::AcpProfileConfig;
+
+    let legacy_agy: AcpProfileConfig =
+        serde_json::from_value(serde_json::json!({ "provider": "agy" }))?;
+    assert_eq!(legacy_agy.command, "agy");
+    assert_eq!(legacy_agy.args, vec!["acp".to_owned()]);
+
+    let legacy_gemini: AcpProfileConfig =
+        serde_json::from_value(serde_json::json!({ "provider": "gemini" }))?;
+    assert_eq!(legacy_gemini.command, "gemini");
+    assert_eq!(legacy_gemini.args, vec!["--acp".to_owned()]);
+
+    let custom: AcpProfileConfig = serde_json::from_value(serde_json::json!({
+        "command": "/opt/custom-acp",
+        "args": ["--stdio", "--fast"]
+    }))?;
+    assert_eq!(custom.command, "/opt/custom-acp");
+    assert_eq!(custom.args, vec!["--stdio".to_owned(), "--fast".to_owned()]);
     Ok(())
 }

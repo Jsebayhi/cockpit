@@ -53,6 +53,23 @@ pub(crate) fn normalize_notify_on(
     Ok(out)
 }
 
+pub(crate) fn validate_acp_config(cfg: &cockpit_core::AcpProfileConfig) -> Result<(), ApiError> {
+    if cfg.command.trim().is_empty() || cfg.command.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "acp command must be a non-empty executable name or path",
+        ));
+    }
+    if cfg.args.iter().any(|arg| arg.contains('\0')) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "acp args cannot contain NUL bytes",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_agent_behavior(agent: &AgentBehavior) -> Result<(), ApiError> {
     validate_bell_action(agent.bell_action)?;
     if agent.exit_policy.overrides.len() > 32 {
@@ -202,12 +219,7 @@ pub async fn create_session(
         let acp_cfg = req.acp.ok_or_else(|| {
             ApiError::new(StatusCode::BAD_REQUEST, "acp configuration is required")
         })?;
-        if !acp_cfg.args.is_empty() {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "custom acp args are not allowed",
-            ));
-        }
+        validate_acp_config(&acp_cfg)?;
         let session_id = SessionId::new();
         let working_dir_str = workspace_dir.to_string_lossy().into_owned();
         let notify_on_for_save =

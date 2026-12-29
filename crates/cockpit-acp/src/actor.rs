@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cockpit_core::{AcpLifecycleSignal, AcpProvider, SessionId};
+use cockpit_core::{AcpLifecycleSignal, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -101,7 +101,7 @@ pub struct TokenUsage {
 pub struct AcpSnapshot {
     pub session_id: SessionId,
     pub acp_session_id: String,
-    pub provider: AcpProvider,
+    pub command: String,
     pub status: String,
     pub current_model: Option<String>,
     pub available_models: Vec<Value>,
@@ -171,7 +171,7 @@ struct PendingPermission {
 struct SharedState {
     session_id: SessionId,
     acp_session_id: String,
-    provider: AcpProvider,
+    command: String,
     status: String,
     current_model: Option<String>,
     available_models: Vec<Value>,
@@ -192,16 +192,11 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn new(
-        session_id: SessionId,
-        provider: AcpProvider,
-        start_seq: u64,
-        warnings: Vec<String>,
-    ) -> Self {
+    fn new(session_id: SessionId, command: String, start_seq: u64, warnings: Vec<String>) -> Self {
         Self {
             session_id,
             acp_session_id: String::new(),
-            provider,
+            command,
             status: "idle".to_owned(),
             current_model: None,
             available_models: Vec::new(),
@@ -284,7 +279,7 @@ impl SharedState {
         AcpSnapshot {
             session_id: self.session_id,
             acp_session_id: self.acp_session_id.clone(),
-            provider: self.provider,
+            command: self.command.clone(),
             status: self.status.clone(),
             current_model: self.current_model.clone(),
             available_models: self.available_models.clone(),
@@ -323,8 +318,8 @@ impl SharedState {
 
 pub struct AcpSpawnArgs {
     pub session_id: SessionId,
-    pub provider: AcpProvider,
-    pub extra_args: Vec<String>,
+    pub command: String,
+    pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
     pub resume_acp_session_id: Option<String>,
@@ -358,8 +353,8 @@ pub struct AcpHandle {
 impl AcpHandle {
     pub async fn spawn(args: AcpSpawnArgs) -> Result<(Self, Vec<String>), AcpError> {
         let cmd = build_acp_command(
-            args.provider,
-            &args.extra_args,
+            &args.command,
+            &args.args,
             Some(args.cwd.as_path()),
             &args.env,
         );
@@ -379,7 +374,7 @@ impl AcpHandle {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shared = Arc::new(Mutex::new(SharedState::new(
             args.session_id,
-            args.provider,
+            args.command,
             start_seq,
             Vec::new(),
         )));

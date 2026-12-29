@@ -73,12 +73,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
     let acp = if req.kind == SessionKind::Acp {
         crate::api::sessions::validate_acp_env(&req.env)?;
         let cfg = req.acp.unwrap_or_default();
-        if !cfg.args.is_empty() {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "custom acp args are not allowed",
-            ));
-        }
+        crate::api::sessions::validate_acp_config(&cfg)?;
         Some(cfg)
     } else {
         None

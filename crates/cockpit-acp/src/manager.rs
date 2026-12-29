@@ -145,8 +145,8 @@ impl AcpRuntime {
         let session_id = launch.session_id;
         let (handle, warnings) = AcpHandle::spawn(AcpSpawnArgs {
             session_id,
-            provider: launch.config.provider,
-            extra_args: launch.config.args,
+            command: launch.config.command,
+            args: launch.config.args,
             cwd: launch.cwd,
             env: launch.env,
             resume_acp_session_id: launch.resume_acp_session_id,

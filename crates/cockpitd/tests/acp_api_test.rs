@@ -12,9 +12,8 @@ use axum::Router;
 use cockpit_acp::actor::AcpSpawnArgs;
 use cockpit_acp::{transcript_path, AcpHandle, TranscriptEntry, TranscriptStore};
 use cockpit_core::{
-    AcpProfileConfig, AcpProvider, AgentBehavior, ArchivedFrom, ArchivedSession, CockpitState,
-    ImagePasteMode, NavigationContextId, RecoverableSession, SessionId, SessionKind,
-    ViewportGeometry, Workspace,
+    AcpProfileConfig, AgentBehavior, ArchivedFrom, ArchivedSession, CockpitState, ImagePasteMode,
+    NavigationContextId, RecoverableSession, SessionId, SessionKind, ViewportGeometry, Workspace,
 };
 use cockpit_session::{
     AtomicStateStore, LiveSessionInfo, SessionLaunchConfig, SessionRuntime, SessionRuntimeError,
@@ -186,10 +185,10 @@ done
 
     let args = AcpSpawnArgs {
         session_id,
-        provider: AcpProvider::Agy,
+        command: "agy".to_owned(),
         cwd: dir.to_path_buf(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["acp".to_owned()],
         transcripts_dir: app.transcripts_dir.clone(),
         resume_acp_session_id: None,
         default_model: None,
@@ -479,7 +478,7 @@ async fn archived_acp_transcript_reads_and_deletes_with_archive(
 }
 
 #[tokio::test]
-async fn create_session_rejects_denied_env_and_non_empty_acp_args(
+async fn create_session_rejects_denied_env_and_nul_acp_args(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let h = build_harness("session-validation", AuthConfig::default())?;
     let ws_id = h
@@ -509,7 +508,7 @@ async fn create_session_rejects_denied_env_and_non_empty_acp_args(
         "workspace_id": ws_id.0,
         "name": "bad-args",
         "kind": "acp",
-        "acp": { "provider": "agy", "args": ["--dangerous"] }
+        "acp": { "provider": "agy", "args": ["--bad\u{0000}arg"] }
     });
     let bad_args_req = Request::builder()
         .method("POST")
@@ -523,7 +522,7 @@ async fn create_session_rejects_denied_env_and_non_empty_acp_args(
 }
 
 #[tokio::test]
-async fn create_profile_rejects_invalid_env_and_non_empty_acp_args(
+async fn create_profile_rejects_invalid_env_and_nul_acp_args(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let h = build_harness("profile-validation", AuthConfig::default())?;
 
@@ -545,7 +544,7 @@ async fn create_profile_rejects_invalid_env_and_non_empty_acp_args(
     let bad_args_body = json!({
         "name": "bad-args-profile",
         "kind": "acp",
-        "acp": { "provider": "agy", "args": ["--unsafe"] }
+        "acp": { "provider": "agy", "args": ["--bad\u{0000}arg"] }
     });
     let bad_args_req = Request::builder()
         .method("POST")
@@ -651,10 +650,10 @@ done
         .stderr(Stdio::piped());
     let args = AcpSpawnArgs {
         session_id: h.session_id,
-        provider: AcpProvider::Agy,
+        command: "agy".to_owned(),
         cwd: h.workspace_root.clone(),
         env: HashMap::new(),
-        extra_args: Vec::new(),
+        args: vec!["acp".to_owned()],
         transcripts_dir: h.app.transcripts_dir.clone(),
         resume_acp_session_id: None,
         default_model: None,
@@ -767,5 +766,48 @@ async fn put_session_env_rejects_denied_keys_for_suspended_acp_session(
         )?))?;
     let put_resp = h.router.oneshot(put_req).await?;
     assert_eq!(put_resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn profiles_api_accepts_custom_acp_command_and_rejects_empty(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("profiles-custom-acp", AuthConfig::default())?;
+
+    let ok_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/profiles")
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "name": "Custom ACP",
+            "kind": "acp",
+            "command": "",
+            "args": [],
+            "acp": {
+                "command": "my-acp-agent",
+                "args": ["--stdio"]
+            }
+        }))?))?;
+    let ok_resp = h.router.clone().oneshot(ok_req).await?;
+    assert_eq!(ok_resp.status(), StatusCode::CREATED);
+
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/profiles")
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "name": "Empty ACP",
+            "kind": "acp",
+            "command": "",
+            "args": [],
+            "acp": {
+                "command": "   ",
+                "args": []
+            }
+        }))?))?;
+    let bad_resp = h.router.oneshot(bad_req).await?;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }

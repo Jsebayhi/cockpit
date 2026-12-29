@@ -22,10 +22,10 @@ pub use ids::{
 pub use navigation::{NavigationContext, Tab, TabKind};
 pub use plugin::{PluginId, PluginSlot, PluginSnapshot, PluginState, PluginStatusFile};
 pub use session::{
-    acp_next_attention, default_notify_on, AcpLifecycleSignal, AcpProfileConfig, AcpProvider,
-    AgentBehavior, ArchivedFrom, ArchivedSession, AttentionState, ExitCodeAction, ExitCodePolicy,
-    ImagePasteMode, RecoverableSession, ResumeReadiness, SessionKind, SessionMetadata,
-    SessionProfile, SessionRegistry, SessionRuntimeSettings, SuspendedSession,
+    acp_next_attention, default_notify_on, AcpLifecycleSignal, AcpProfileConfig, AgentBehavior,
+    ArchivedFrom, ArchivedSession, AttentionState, ExitCodeAction, ExitCodePolicy, ImagePasteMode,
+    RecoverableSession, ResumeReadiness, SessionKind, SessionMetadata, SessionProfile,
+    SessionRegistry, SessionRuntimeSettings, SuspendedSession,
 };
 pub use state::{dedup_attention_states, CockpitState, STATE_SCHEMA_VERSION};
 pub use viewport::{ViewportGeometry, ViewportLease};
