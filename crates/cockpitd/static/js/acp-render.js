@@ -375,7 +375,8 @@ export function transcriptEntriesToMarkdown(title, entries) {
     } else if (kind === "turn_end" || kind === "turn_completed") {
       lines.push(`_Turn completed (${p.stopReason || "end_turn"})_`, "");
     } else if (kind === "session_exited" || kind === "closed") {
-      lines.push(`_Session ended (${p.reason || p.exitCode || "exited"})_`, "");
+      const reason = p.reason || (p.exitCode !== undefined ? `exit ${p.exitCode}` : p.clean === true ? "clean exit" : "exited");
+      lines.push(`_Session ended (${reason})_`, "");
     } else if (kind === "error") {
       lines.push(`**Error:** ${p.message || "unknown error"}`, "");
     }

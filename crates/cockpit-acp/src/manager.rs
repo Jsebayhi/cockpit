@@ -158,13 +158,12 @@ impl AcpRuntime {
             default_thought_level: launch.config.default_thought_level,
         })
         .await?;
+        let mut guard = self.sessions.write().await;
         if handle.is_closed().await {
             return Err(AcpError::AlreadyClosed);
         }
-        self.sessions
-            .write()
-            .await
-            .insert(session_id, handle.clone());
+        guard.insert(session_id, handle.clone());
+        drop(guard);
         Ok(AcpStartResult { handle, warnings })
     }
 

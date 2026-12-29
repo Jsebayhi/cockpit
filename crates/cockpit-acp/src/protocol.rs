@@ -392,7 +392,7 @@ fn redact_pem_blocks(input: &str) -> String {
     result
 }
 
-const URL_SCHEMES: [&str; 17] = [
+const URL_SCHEMES: [&str; 22] = [
     "https://",
     "http://",
     "socks5h://",
@@ -403,12 +403,17 @@ const URL_SCHEMES: [&str; 17] = [
     "postgresql://",
     "postgres://",
     "mysql://",
+    "mariadb://",
+    "sqlite://",
     "redis://",
     "rediss://",
     "mongodb+srv://",
     "mongodb://",
     "amqps://",
     "amqp://",
+    "ldap://",
+    "ldaps://",
+    "smtp://",
     "ssh://",
 ];
 

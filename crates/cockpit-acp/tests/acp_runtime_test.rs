@@ -498,4 +498,43 @@ fn build_acp_command_preserves_inherited_path_home_and_blocks_user_overrides() {
         envs.get(std::ffi::OsStr::new("SAFE_VAR")),
         Some(&Some(std::ffi::OsString::from("ok")))
     );
+
+    if cmd.as_std().get_program() == std::ffi::OsStr::new("systemd-run") {
+        let args: Vec<std::ffi::OsString> =
+            cmd.as_std().get_args().map(ToOwned::to_owned).collect();
+        let kill_idx = args
+            .iter()
+            .position(|a| a == "--property=KillMode=control-group");
+        let sep_idx = args.iter().position(|a| a == "--");
+        assert!(
+            matches!((kill_idx, sep_idx), (Some(k), Some(s)) if k < s),
+            "expected --property=KillMode=control-group before -- in {args:?}"
+        );
+    }
+}
+
+#[test]
+fn delete_transcript_removes_dangling_symlink() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("dangling-link")?;
+    let dir = tmp.path().join("transcripts");
+    fs::create_dir_all(&dir)?;
+    let sid = SessionId::new();
+    let link_path = transcript_path(&dir, sid);
+    let missing_target = tmp.path().join("does-not-exist.jsonl");
+    std::os::unix::fs::symlink(&missing_target, &link_path)?;
+    assert!(fs::symlink_metadata(&link_path)?.file_type().is_symlink());
+    delete_transcript(&dir, sid)?;
+    assert!(fs::symlink_metadata(&link_path).is_err());
+    Ok(())
+}
+
+#[test]
+fn redact_sensitive_strips_ldap_and_smtp_userinfo() {
+    let raw = "ldap://alice:s3cr3t@dir.internal:389 smtp://bob:mailpw@mail.example.com:587 sqlite://u:p@local.db";
+    let clean = redact_sensitive(raw);
+    assert!(!clean.contains("s3cr3t"));
+    assert!(!clean.contains("mailpw"));
+    assert!(clean.contains("ldap://[REDACTED]@dir.internal:389"));
+    assert!(clean.contains("smtp://[REDACTED]@mail.example.com:587"));
+    assert!(clean.contains("sqlite://[REDACTED]@local.db"));
 }

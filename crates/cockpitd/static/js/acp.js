@@ -21,7 +21,7 @@ const acpState = {
   snapshot: null,
   items: [],
   toolNodes: new Map(),
-  openCardKeys: new Set(),
+  cardOpenState: new Map(),
   permSubmitting: false,
   pendingPermissions: [],
   slashCommands: [],
@@ -198,11 +198,9 @@ function renderTimelineItems() {
     renderEmptyTimeline(activeAcpSession());
     return;
   }
-  const existingOpen = new Set();
   for (const d of tl.querySelectorAll("details[data-card-key]")) {
-    if (d.open) existingOpen.add(d.dataset.cardKey);
+    acpState.cardOpenState.set(d.dataset.cardKey, d.open);
   }
-  if (existingOpen.size > 0) acpState.openCardKeys = existingOpen;
   clearEl(tl);
   acpState.items.forEach((item, idx) => {
     let node = null;
@@ -224,10 +222,11 @@ function renderTimelineItems() {
     }
     if (node && cardKey) {
       node.dataset.cardKey = cardKey;
-      if (acpState.openCardKeys.has(cardKey)) node.open = true;
+      if (acpState.cardOpenState.has(cardKey)) {
+        node.open = acpState.cardOpenState.get(cardKey);
+      }
       node.addEventListener("toggle", () => {
-        if (node.open) acpState.openCardKeys.add(cardKey);
-        else acpState.openCardKeys.delete(cardKey);
+        acpState.cardOpenState.set(cardKey, node.open);
       });
     }
     if (node) tl.appendChild(node);
@@ -329,9 +328,10 @@ function ingestEvent(ev, renderImmediately) {
     syncAcpHeaderControls();
   } else if (kind === "session_exited" || kind === "closed") {
     acpState.promptInFlight = false;
-    if (acpState.snapshot) acpState.snapshot.status = "errored";
-    const reason = payload.reason || (payload.exitCode !== undefined ? `exit ${payload.exitCode}` : "exited");
-    acpState.items.push({ kind: "note", text: `Session ended (${reason})`, isError: true });
+    const isClean = payload.clean === true;
+    if (acpState.snapshot) acpState.snapshot.status = isClean ? "exited" : "errored";
+    const reason = payload.reason || (payload.exitCode !== undefined ? `exit ${payload.exitCode}` : isClean ? "clean exit" : "exited");
+    acpState.items.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
     closeEventStream();
     syncAcpHeaderControls();
   } else if (kind === "error") {
@@ -523,7 +523,7 @@ export function onAcpSessionChanged(sess, force = false) {
   }
   closeEventStream();
   if (acpState.sessionId !== sess.id) {
-    acpState.openCardKeys.clear();
+    acpState.cardOpenState.clear();
   }
   acpState.sessionId = sess.id;
   acpState.items = [];
@@ -867,7 +867,9 @@ function renderTranscriptBody() {
     } else if (kind === "turn_end" || kind === "turn_completed") {
       body.appendChild(renderSystemNote(`Turn completed (${p.stopReason || "done"})`, false));
     } else if (kind === "session_exited" || kind === "closed") {
-      body.appendChild(renderSystemNote(`Session ended (${p.reason || p.exitCode || "exited"})`, true));
+      const isClean = p.clean === true;
+      const reason = p.reason || (p.exitCode !== undefined ? `exit ${p.exitCode}` : isClean ? "clean exit" : "exited");
+      body.appendChild(renderSystemNote(`Session ended (${reason})`, !isClean));
     } else if (kind === "error") {
       body.appendChild(renderSystemNote(p.message || "Error", true));
     }

@@ -109,7 +109,15 @@ pub fn build_acp_command(
     let program = resolve_program_path(program_name);
     let mut cmd = if has_systemd_user_scope() {
         let mut c = Command::new("systemd-run");
-        c.args(["--user", "--scope", "--quiet", "--", &program, base_arg]);
+        c.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--property=KillMode=control-group",
+            "--",
+            &program,
+            base_arg,
+        ]);
         c
     } else {
         let mut c = Command::new(&program);

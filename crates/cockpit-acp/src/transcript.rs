@@ -154,6 +154,14 @@ impl TranscriptStore {
             self.capped = true;
             return Ok(());
         }
+        if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "refusing to write symlinked transcript",
+                ));
+            }
+        }
         let mut file = OpenOptions::new()
             .create(false)
             .append(true)
@@ -208,9 +216,23 @@ fn extract_chunk_text(payload: &Value) -> Option<&str> {
 }
 
 fn read_last_seq(path: &Path) -> u64 {
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    let Ok(file) = File::open(path) else {
+        return 0;
+    };
+    let mut content = String::new();
+    if file
+        .take(MAX_TRANSCRIPT_BYTES.saturating_add(1))
+        .read_to_string(&mut content)
+        .is_err()
+    {
+        return 0;
+    }
     content
         .lines()
         .rev()
@@ -274,8 +296,10 @@ pub fn read_transcript_page(
 
 pub fn delete_transcript(dir: &Path, session_id: SessionId) -> io::Result<()> {
     let path = transcript_path(dir, session_id);
-    if path.exists() {
-        fs::remove_file(path)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => fs::remove_file(path)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
     }
     Ok(())
 }
@@ -289,8 +313,17 @@ pub fn sweep_orphan_transcripts(dir: &Path, keep_ids: &HashSet<SessionId>) -> io
         let Ok(entry) = entry else {
             continue;
         };
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        if ft.is_symlink() {
+            if fs::remove_file(&path).is_ok() {
+                removed = removed.saturating_add(1);
+            }
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {

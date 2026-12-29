@@ -717,3 +717,55 @@ async fn put_session_env_rejects_denied_keys_for_acp_session(
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+#[tokio::test]
+async fn create_acp_session_rejects_top_level_args() -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("create-top-args", AuthConfig::default())?;
+    let ws_id = h
+        .app
+        .read_state_async(|g| g.workspaces().first().map(|w| w.id()))
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("expected workspace")?;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sessions")
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "workspace_id": ws_id.0,
+            "name": "bad-acp",
+            "kind": "acp",
+            "args": ["--dangerous"],
+            "acp": { "provider": "gemini" }
+        }))?))?;
+    let resp = h.router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn put_session_env_rejects_denied_keys_for_suspended_acp_session(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("put-env-suspended-denied", AuthConfig::default())?;
+    let sid = h.session_id;
+    let suspend_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/suspend", sid.0))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let suspend_resp = h.router.clone().oneshot(suspend_req).await?;
+    assert_eq!(suspend_resp.status(), StatusCode::NO_CONTENT);
+
+    let put_req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/sessions/{}/env", sid.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(
+            &json!({ "env": { "HOME": "/evil/home" } }),
+        )?))?;
+    let put_resp = h.router.oneshot(put_req).await?;
+    assert_eq!(put_resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}

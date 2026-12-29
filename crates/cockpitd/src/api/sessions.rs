@@ -193,6 +193,12 @@ pub async fn create_session(
     };
 
     if req.kind == SessionKind::Acp {
+        if !req.args.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "top-level args are not supported for ACP sessions",
+            ));
+        }
         let acp_cfg = req.acp.ok_or_else(|| {
             ApiError::new(StatusCode::BAD_REQUEST, "acp configuration is required")
         })?;
@@ -1281,6 +1287,8 @@ pub async fn put_session_env(
 ) -> Result<StatusCode, ApiError> {
     validate_env(&body.env)?;
     let session_id = SessionId(raw_id);
+    let lock = app.session_lifecycle_lock(session_id);
+    let _lifecycle = lock.lock().await;
     let state_kind = app
         .read_state_async(move |guard| {
             guard

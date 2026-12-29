@@ -55,6 +55,12 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         .default_dir
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    if req.kind == SessionKind::Acp && !req.args.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "top-level args are not supported for ACP sessions",
+        ));
+    }
     let args = req
         .args
         .into_iter()
