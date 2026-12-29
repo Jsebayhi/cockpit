@@ -3,6 +3,7 @@ import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, ref
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, restartSessionById, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
+import { openAcpTranscriptModal } from "./acp.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -351,8 +352,32 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
     document.getElementById("sess-name").value = "shell";
     writeAgentBehaviorFields("sess-agent", null);
     renderNotifyTriggerChips("sess-notify-chips", DEFAULT_NOTIFY_ON);
+    const acpModel = document.getElementById("sess-acp-model");
+    const acpMode = document.getElementById("sess-acp-mode");
+    const acpThought = document.getElementById("sess-acp-thought");
+    if (acpModel) acpModel.value = "";
+    if (acpMode) acpMode.value = "";
+    if (acpThought) acpThought.value = "";
+    setSessionWizardKind("tmux");
   }
   document.getElementById("sess-modal").classList.add("open");
+}
+
+export function setSessionWizardKind(kind) {
+  const isAcp = kind === "acp";
+  document.querySelectorAll("#sess-kind-toggle .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", (btn.dataset.arg || "tmux") === (isAcp ? "acp" : "tmux"));
+  });
+  const acpFields = document.getElementById("sess-acp-fields");
+  if (acpFields) acpFields.style.display = isAcp ? "flex" : "none";
+  const toggleDisplay = (el, hide) => {
+    if (el) el.style.display = hide ? "none" : "";
+  };
+  toggleDisplay(document.getElementById("sess-cmd-field"), isAcp);
+  toggleDisplay(document.getElementById("chk-sess-mouse")?.closest("label"), isAcp);
+  toggleDisplay(document.getElementById("chk-sess-image-paste")?.closest("label"), isAcp);
+  toggleDisplay(document.getElementById("sess-image-paste-mode")?.closest(".field"), isAcp);
+  toggleDisplay(document.getElementById("sess-agent-details"), isAcp);
 }
 
 export function syncWizardWorkdirFromWorkspace() {
@@ -509,6 +534,19 @@ export function applyPreset(preset) {
   const envWrap = document.getElementById("env-rows");
   envWrap.innerHTML = "";
   for (const [k, v] of Object.entries(preset.env || {})) addEnvRow("env-rows", k, v);
+  if (preset.kind === "acp" || preset.acp) {
+    setSessionWizardKind("acp");
+    const prov = document.getElementById("sess-acp-provider");
+    const model = document.getElementById("sess-acp-model");
+    const mode = document.getElementById("sess-acp-mode");
+    const thought = document.getElementById("sess-acp-thought");
+    if (prov && preset.acp?.provider) prov.value = preset.acp.provider;
+    if (model) model.value = preset.acp?.default_model || "";
+    if (mode) mode.value = preset.acp?.default_mode || "";
+    if (thought) thought.value = preset.acp?.default_thought_level || "";
+  } else {
+    setSessionWizardKind("tmux");
+  }
 }
 
 export function addEnvRow(containerId, k = "", v = "") {
@@ -996,7 +1034,9 @@ export async function submitWorkspace() {
 
 export async function submitSession() {
   const workspace_id = document.getElementById("sess-ws").value;
-  const name = document.getElementById("sess-name").value.trim() || "shell";
+  const activeKindBtn = document.querySelector("#sess-kind-toggle .seg-btn.active");
+  const kind = activeKindBtn?.dataset?.arg === "acp" ? "acp" : "tmux";
+  const name = document.getElementById("sess-name").value.trim() || (kind === "acp" ? "agent" : "shell");
   const command = document.getElementById("sess-cmd").value.trim();
   const args = document.getElementById("sess-args").value.trim().split(/\s+/).filter(Boolean);
   const label = document.getElementById("sess-label").value.trim() || null;
@@ -1011,17 +1051,26 @@ export async function submitSession() {
   const clone_from_context_id = !navigation_context_id
     ? (document.getElementById("sess-clone-nav-ctx")?.value || null)
     : null;
+  const acp = kind === "acp"
+    ? {
+        provider: document.getElementById("sess-acp-provider")?.value || "agy",
+        default_model: document.getElementById("sess-acp-model")?.value.trim() || null,
+        default_mode: document.getElementById("sess-acp-mode")?.value.trim() || null,
+        default_thought_level: document.getElementById("sess-acp-thought")?.value.trim() || null,
+        args: [],
+      }
+    : null;
 
   if (document.getElementById("chk-save-profile").checked) {
     const pname = document.getElementById("save-profile-name").value.trim() || name;
     await api("/api/v1/profiles", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: "⚡", command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
+      body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command, args, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
     });
   }
   const created = await api("/api/v1/sessions", {
     method: "POST",
-    body: JSON.stringify({ workspace_id, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
+    body: JSON.stringify({ workspace_id, kind, acp, name, command, args, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
   });
   if (created && created.session_id) {
     setClientSession(created.session_id);
@@ -1074,6 +1123,15 @@ export async function openSessionSettingsModalFor(sessionId, kind = "live", init
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
   writeAgentBehaviorFields("live-sess", sess.agent, false);
+
+  const isAcpSess = sess.kind === "acp";
+  const setHidden = (el, hide) => {
+    if (el) el.style.display = hide ? "none" : "";
+  };
+  setHidden(document.getElementById("live-sess-image-paste")?.closest("label"), isAcpSess);
+  setHidden(document.getElementById("live-sess-image-paste-mode")?.closest(".field"), isAcpSess);
+  setHidden(document.getElementById("live-sess-advanced-details"), isAcpSess);
+  setHidden(document.getElementById("live-sess-resume")?.closest(".field"), isAcpSess);
 
   const hintEl = document.getElementById("live-sess-env-hint");
   if (hintEl) hintEl.style.display = kind === "live" ? "block" : "none";
@@ -1297,18 +1355,30 @@ export async function renderArchiveResults() {
     if (r.kind === "archived") {
       const a = r.item;
       const dateStr = a.archived_at ? new Date(a.archived_at * 1000).toLocaleDateString() : "";
-      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">📦 Archived</span><strong>${escapeHtml(a.name)}</strong>${a.label ? `<span class="ctx-badge">${escapeHtml(a.label)}</span>` : ""}<span style="font-size:11px;color:var(--muted)">${escapeHtml(dateStr)}</span></div><div class="archive-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(a.command || "shell")}</div>`;
-      const resBtn = document.createElement("button");
-      resBtn.type = "button";
-      resBtn.className = "xs-btn primary";
-      resBtn.textContent = "▶ Resume";
-      resBtn.onclick = async () => {
+      const kindPrefix = a.kind === "acp" ? "✦ " : "";
+      const subCmd = a.kind === "acp" ? (a.acp?.provider || "acp") : (a.command || "shell");
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">📦 Archived</span><strong>${kindPrefix}${escapeHtml(a.name)}</strong>${a.label ? `<span class="ctx-badge">${escapeHtml(a.label)}</span>` : ""}<span style="font-size:11px;color:var(--muted)">${escapeHtml(dateStr)}</span></div><div class="archive-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(subCmd)}</div>`;
+      const resumeArchived = async () => {
         const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
         if (res && res.session_id) setClientSession(res.session_id);
         closeModals();
         await refreshState();
         setMobilePane("terminal");
       };
+      if (a.kind === "acp") {
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "xs-btn";
+        viewBtn.textContent = "📖 View";
+        viewBtn.title = "View ACP transcript";
+        viewBtn.onclick = () => openAcpTranscriptModal(a.id, a.name, { onResume: resumeArchived });
+        acts.appendChild(viewBtn);
+      }
+      const resBtn = document.createElement("button");
+      resBtn.type = "button";
+      resBtn.className = "xs-btn primary";
+      resBtn.textContent = "▶ Resume";
+      resBtn.onclick = resumeArchived;
       const settingsBtn = document.createElement("button");
       settingsBtn.type = "button";
       settingsBtn.className = "xs-btn";
@@ -1331,7 +1401,18 @@ export async function renderArchiveResults() {
       acts.appendChild(delBtn);
     } else if (r.kind === "suspended") {
       const s = r.item;
-      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">⏸ Suspended</span><strong>${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(s.command || "shell")}</div>`;
+      const kindPrefix = s.kind === "acp" ? "✦ " : "";
+      const subCmd = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">⏸ Suspended</span><strong>${kindPrefix}${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(subCmd)}</div>`;
+      if (s.kind === "acp") {
+        const viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.className = "xs-btn";
+        viewBtn.textContent = "📖 View";
+        viewBtn.title = "View ACP transcript";
+        viewBtn.onclick = () => openAcpTranscriptModal(s.id, s.name, { onResume: async () => { closeModals(); await resumeSuspendedSession(s.id); } });
+        acts.appendChild(viewBtn);
+      }
       const resBtn = document.createElement("button");
       resBtn.type = "button";
       resBtn.className = "xs-btn primary";
@@ -1353,7 +1434,9 @@ export async function renderArchiveResults() {
       acts.appendChild(arcBtn);
     } else {
       const s = r.item;
-      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">🟢 Live</span><strong>${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(s.command || "shell")}</div>`;
+      const kindPrefix = s.kind === "acp" ? "✦ " : "";
+      const subCmd = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+      main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">🟢 Live</span><strong>${kindPrefix}${escapeHtml(s.name)}</strong>${s.label ? `<span class="ctx-badge">${escapeHtml(s.label)}</span>` : ""}</div><div class="archive-row-sub">📁 ${escapeHtml(r.wsName)} · ${escapeHtml(subCmd)}</div>`;
       const focusBtn = document.createElement("button");
       focusBtn.type = "button";
       focusBtn.className = "xs-btn primary";

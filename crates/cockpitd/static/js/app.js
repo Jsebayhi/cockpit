@@ -41,6 +41,7 @@ import {
   scheduleArchiveSearch,
   setArchiveScope,
   setSessionSettingsTab,
+  setSessionWizardKind,
   submitSession,
   submitWorkspace,
   syncWizardCloneRow,
@@ -137,6 +138,16 @@ import {
   updateNotifyToggleUi,
   verifyOrReconnectOnResume,
 } from "./terminal.js";
+import {
+  cancelAcpPrompt,
+  closeAcpTranscriptModal,
+  exportAcpTranscriptMarkdown,
+  initAcpComposerBindings,
+  loadEarlierAcpTranscript,
+  onAcpConfigSelectChange,
+  openAcpMobileConfigSheet,
+  sendAcpPrompt,
+} from "./acp.js";
 
 // --- Panel Toggles & Desktop Resizers ---
 
@@ -367,6 +378,12 @@ registerMenuClosers({
 initOverlayDismissal();
 
 const CLICK_ACTIONS = {
+  "acp-cancel": () => cancelAcpPrompt(),
+  "acp-mob-config": () => openAcpMobileConfigSheet(),
+  "acp-send": () => sendAcpPrompt(),
+  "acp-transcript-close": () => closeAcpTranscriptModal(),
+  "acp-transcript-export": () => exportAcpTranscriptMarkdown(),
+  "acp-transcript-load-more": () => loadEarlierAcpTranscript(),
   "add-env-row": (el) => addEnvRow(el.dataset.arg),
   "apply-dotenv-paste": () => applyDotenvPaste(),
   "apply-external-reload": () => applyExternalReload(),
@@ -447,6 +464,7 @@ const CLICK_ACTIONS = {
   "save-pane2-file": () => savePane2File(),
   "save-profile-form": () => saveProfileForm(),
   "set-mobile-pane": (el) => setMobilePane(el.dataset.arg),
+  "set-sess-kind": (el) => setSessionWizardKind(el.dataset.arg || "tmux"),
   "set-sidebar-view": (el) => setSidebarView(el.dataset.arg),
   "submit-inline-create": () => submitInlineCreate(),
   "submit-lan-pair": () => submitLanPair(),
@@ -500,6 +518,15 @@ document.addEventListener("change", (ev) => {
   const el = ev.target && ev.target.closest ? ev.target.closest("[data-change-action]") : null;
   if (!el) return;
   switch (el.dataset.changeAction) {
+    case "acp-config-model":
+      onAcpConfigSelectChange("model", el.value);
+      break;
+    case "acp-config-mode":
+      onAcpConfigSelectChange("mode", el.value);
+      break;
+    case "acp-config-thought":
+      onAcpConfigSelectChange("thought_level", el.value);
+      break;
     case "save-profile-toggle": {
       const wrap = document.getElementById("save-profile-wrap");
       if (wrap) wrap.style.display = el.checked ? "flex" : "none";
@@ -616,6 +643,10 @@ if ("serviceWorker" in navigator) {
     const cleanUrl = window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash;
     window.history.replaceState({}, "", cleanUrl);
   }
+  initAcpComposerBindings();
+  window.addEventListener("cockpit:open-file", (ev) => {
+    if (ev.detail && ev.detail.path) openTerminalFileLink(ev.detail.path);
+  });
   await refreshState();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) flushUnsavedEditorChanges();

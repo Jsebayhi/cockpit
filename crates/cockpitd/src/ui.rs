@@ -93,6 +93,10 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
             "text/css; charset=utf-8",
             include_str!("../static/css/mobile.css"),
         ),
+        "css/acp.css" => (
+            "text/css; charset=utf-8",
+            include_str!("../static/css/acp.css"),
+        ),
         "js/state.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/state.js"),
@@ -156,6 +160,14 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
         "js/app.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/app.js"),
+        ),
+        "js/acp-render.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/acp-render.js"),
+        ),
+        "js/acp.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/acp.js"),
         ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };

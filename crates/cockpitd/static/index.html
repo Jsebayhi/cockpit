@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/static/css/terminal.css" />
   <link rel="stylesheet" href="/static/css/modals.css" />
   <link rel="stylesheet" href="/static/css/mobile.css" />
+  <link rel="stylesheet" href="/static/css/acp.css" />
 </head>
 <body class="mob-pane-terminal">
   <div class="app">
@@ -326,9 +327,15 @@
             <span id="term-ws-path" class="term-path"></span>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
+            <div class="acp-hdr-controls">
+              <select id="acp-model-select" data-change-action="acp-config-model" title="ACP Model" style="display:none"></select>
+              <select id="acp-mode-select" data-change-action="acp-config-mode" title="ACP Mode" style="display:none"></select>
+              <select id="acp-thought-select" data-change-action="acp-config-thought" title="Thought Level" style="display:none"></select>
+              <span id="acp-token-pill" class="acp-token-pill" style="display:none"></span>
+            </div>
             <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
             <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings (Alerts &amp; Agent)">⚙️</button>
-            <button class="icon-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
+            <button class="icon-btn term-fit-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
             <span class="term-hdr-divider"></span>
             <button type="button" id="btn-restart-session" class="icon-btn" data-action="restart-active-session" title="Restart session (suspend &amp; resume)">🔁 Restart</button>
             <button type="button" id="btn-suspend-session" class="icon-btn" data-action="suspend-active-session" title="Suspend session (frees RAM)">⏸ Suspend</button>
@@ -356,6 +363,22 @@
               <div class="ws-big"><span class="folder-icon">📁</span><span id="empty-ws-name">Cockpit</span></div>
               <div id="empty-ws-path" class="ws-sub">Add a workspace or launch a tmux terminal session to start working.</div>
               <button id="empty-launch-btn" class="primary" data-action="open-session-wizard">+ Launch Session</button>
+            </div>
+          </div>
+        </div>
+        <div id="acp-wrap" class="acp-wrap">
+          <div class="acp-mob-bar">
+            <button type="button" id="acp-mob-config-btn" class="acp-mob-config-btn" data-action="acp-mob-config">Model · Mode ▾</button>
+            <span id="acp-mob-token-pill" class="acp-token-pill" style="display:none"></span>
+          </div>
+          <div id="acp-timeline" class="acp-timeline"></div>
+          <div id="acp-perm-dock" class="acp-perm-dock"></div>
+          <div class="acp-composer-wrap">
+            <div id="acp-slash-popup" class="acp-slash-popup"></div>
+            <div class="acp-composer-row">
+              <textarea id="acp-composer-input" class="acp-composer-input" rows="1" placeholder="Message agent… (/ commands, @path)"></textarea>
+              <button type="button" id="acp-stop-btn" class="acp-stop-btn" data-action="acp-cancel" title="Cancel active turn">⏹ Stop</button>
+              <button type="button" id="acp-send-btn" class="primary acp-send-btn" data-action="acp-send" title="Send prompt (Enter)">Send</button>
             </div>
           </div>
         </div>
@@ -605,12 +628,35 @@
     <div class="modal">
       <div class="modal-hdr"><span>Launch New Session</span><button class="icon-btn" data-action="close-modals">✕</button></div>
       <div class="field">
+        <label>Session Kind</label>
+        <div id="sess-kind-toggle" class="segmented">
+          <button type="button" class="seg-btn active" data-action="set-sess-kind" data-arg="tmux">Terminal (tmux)</button>
+          <button type="button" class="seg-btn" data-action="set-sess-kind" data-arg="acp">✦ Agent (ACP)</button>
+        </div>
+      </div>
+      <div class="field">
         <label>Profile Preset</label>
         <div id="preset-pills" class="preset-pills"></div>
       </div>
       <div class="row-2">
         <div class="field"><label>Session Name</label><input id="sess-name" placeholder="e.g. dev-shell" /></div>
-        <div class="field"><label>Command (blank = shell)</label><input id="sess-cmd" placeholder="bash / agy / gemini" /></div>
+        <div class="field" id="sess-cmd-field"><label>Command (blank = shell)</label><input id="sess-cmd" placeholder="bash / agy / gemini" /></div>
+      </div>
+      <div id="sess-acp-fields" style="display:none;flex-direction:column;gap:8px">
+        <div class="row-2">
+          <div class="field">
+            <label>ACP Provider</label>
+            <select id="sess-acp-provider">
+              <option value="agy">agy</option>
+              <option value="gemini">gemini</option>
+            </select>
+          </div>
+          <div class="field"><label>Default Model (optional)</label><input id="sess-acp-model" placeholder="Provider default" /></div>
+        </div>
+        <div class="row-2">
+          <div class="field"><label>Default Mode (optional)</label><input id="sess-acp-mode" placeholder="Provider default" /></div>
+          <div class="field"><label>Thought Level (optional)</label><input id="sess-acp-thought" placeholder="Provider default" /></div>
+        </div>
       </div>
       <div class="row-2">
         <div class="field"><label>Arguments (optional)</label><input id="sess-args" placeholder="e.g. --model pro" /></div>
@@ -963,6 +1009,21 @@
         <button type="button" class="archive-scope-tab" data-action="archive-scope" data-arg="all">All</button>
       </div>
       <div id="archive-results" class="quick-open-list" style="max-height:58vh"></div>
+    </div>
+  </div>
+
+  <div id="acp-transcript-modal" class="modal-bg" data-action="backdrop-close-modals">
+    <div class="modal acp-transcript-modal">
+      <div class="modal-hdr">
+        <span id="acp-transcript-title">📖 ACP Transcript</span>
+        <div style="display:flex;gap:6px;align-items:center">
+          <button type="button" id="acp-transcript-load-more" class="xs-btn" data-action="acp-transcript-load-more" style="display:none">Load earlier</button>
+          <button type="button" id="acp-transcript-export" class="xs-btn" data-action="acp-transcript-export">Copy Markdown</button>
+          <button type="button" id="acp-transcript-resume" class="xs-btn primary" style="display:none">▶ Resume</button>
+          <button type="button" class="icon-btn" data-action="acp-transcript-close">✕</button>
+        </div>
+      </div>
+      <div id="acp-transcript-body" class="acp-transcript-body"></div>
     </div>
   </div>
 

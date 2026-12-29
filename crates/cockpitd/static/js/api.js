@@ -8,6 +8,7 @@ import { escapeHtml } from "./utils.js";
 import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
 import { connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
 import { onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
+import { handleGlobalAcpPermissionEvent, onAcpSessionChanged } from "./acp.js";
 
 // --- API & State ---
 export async function api(path, opts = {}) {
@@ -430,11 +431,20 @@ export async function refreshState() {
           warnBar.style.display = "none";
         }
       }
-      connectWs(activeSess.id);
+      if (activeSess.kind === "acp") {
+        if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
+        if (store.ws) { store.ws.onclose = null; store.ws.close(); store.ws = null; }
+        onAcpSessionChanged(activeSess);
+        setStatus("ok", "ACP Connected");
+      } else {
+        onAcpSessionChanged(null);
+        connectWs(activeSess.id);
+      }
       onActiveSessionChanged(activeSess.id);
       refreshWhiteboardMetaForActiveSession();
       updateSessionHeaderControls();
     } else {
+      onAcpSessionChanged(null);
       onActiveSessionChanged(null);
       updateWhiteboardButton();
       updateSessionHeaderControls();
@@ -478,6 +488,10 @@ function handleSseMessage(ev) {
         openMobileSessionsSheet();
       }
       notifySessionAttention(msg);
+      return;
+    }
+    if (msg.type === "acp_permission_requested") {
+      handleGlobalAcpPermissionEvent(msg);
       return;
     }
     if (msg.type !== "file_changed") return;

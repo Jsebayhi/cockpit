@@ -10,6 +10,7 @@ import { DEFAULT_NOTIFY_ON, escapeHtml } from "./utils.js";
 import { toggleMarkdownPreview } from "./sketchpad.js";
 import { flushUnsavedEditorChanges, saveCurrentFile } from "./split-markdown.js";
 import { archiveSessionById, fitAndResize, isIdleNotificationsEnabled, openRecoveryModal, renameActiveSession, restartSessionById, resumeSuspendedSession, sessionAttentionBadgeHtml, setMobileDockExpanded, suspendSessionById, syncMobileKeyboardCursorOffset } from "./terminal.js";
+import { openAcpTranscriptModal } from "./acp.js";
 
 // --- Mobile visualViewport Soft-Keyboard Lock ---
 if (window.visualViewport) {
@@ -254,7 +255,8 @@ export function openMobileSessionsSheet(tabOverride = null) {
           for (const s of sessions) {
             const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
             const isAct = activeSess && activeSess.id === s.id;
-            const cmdBin = ((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop();
+            const cmdBin = s.kind === "acp" ? (s.acp?.provider || "acp") : (((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop());
+            const kindPrefix = s.kind === "acp" ? "✦ " : "";
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
             const row = document.createElement("button");
@@ -263,7 +265,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
             row.innerHTML = `
               <span class="dot ${s.alive ? "ok" : "err"}"></span>
               <span class="mob-sheet-row-main">
-                <span class="mob-sheet-row-title"><span class="mob-row-name">${escapeHtml(s.name)}</span>${sessionAttentionBadgeHtml(s)}${s.label ? `<span>· ${escapeHtml(s.label)}</span>` : ""}</span>
+                <span class="mob-sheet-row-title"><span class="mob-row-name">${kindPrefix}${escapeHtml(s.name)}</span>${sessionAttentionBadgeHtml(s)}${s.label ? `<span>· ${escapeHtml(s.label)}</span>` : ""}</span>
                 <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(cmdBin)}</span>
               </span>`;
             row.onclick = async () => {
@@ -368,12 +370,14 @@ export function openMobileSessionsSheet(tabOverride = null) {
         } else {
           for (const s of suspSessions) {
             const sessWs = (store.appState.workspaces || []).find((w) => w.id === s.workspace_id);
+            const kindPrefix = s.kind === "acp" ? "✦ " : "";
+            const subLabel = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
             const row = document.createElement("button");
             row.type = "button";
             row.className = "mob-sheet-row";
-            row.innerHTML = `<span class="dot"></span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${escapeHtml(s.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(s.command || "shell")}</span></span>`;
+            row.innerHTML = `<span class="dot"></span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${kindPrefix}${escapeHtml(s.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(subLabel)}</span></span>`;
             row.onclick = () => {
               openMobileSheet(s.name, "", (inner) => {
                 const addOpt = (icon, label, fn) => {
@@ -384,6 +388,9 @@ export function openMobileSessionsSheet(tabOverride = null) {
                   b.onclick = () => { closeMobileSheet(); fn(); };
                   inner.appendChild(b);
                 };
+                if (s.kind === "acp") {
+                  addOpt("📖", "View Transcript", () => openAcpTranscriptModal(s.id, s.name, { onResume: () => resumeSuspendedSession(s.id) }));
+                }
                 addOpt("▶", "Resume Session", () => resumeSuspendedSession(s.id));
                 addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(s.id, "suspended", "launch", s));
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
@@ -411,6 +418,9 @@ export function openMobileSessionsSheet(tabOverride = null) {
                   b.onclick = () => { closeMobileSheet(); fn(); };
                   inner.appendChild(b);
                 };
+                if (s.kind === "acp") {
+                  addOpt("📖", "View Transcript", () => openAcpTranscriptModal(s.id, s.name, { onResume: () => resumeSuspendedSession(s.id) }));
+                }
                 addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(s.id, "suspended", "launch", s));
                 addOpt("📦", "Move to Archive", () => archiveSessionById(s.id, s.name, true));
               });
@@ -444,10 +454,18 @@ export function openMobileSessionsSheet(tabOverride = null) {
               return;
             }
             for (const a of data.archives) {
+              const kindPrefix = a.kind === "acp" ? "✦ " : "";
+              const subLabel = a.kind === "acp" ? (a.acp?.provider || "acp") : (a.command || "shell");
               const r = document.createElement("button");
               r.type = "button";
               r.className = "mob-sheet-row";
-              r.innerHTML = `<span>📦</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${escapeHtml(a.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(a.command || "shell")}</span></span>`;
+              r.innerHTML = `<span>📦</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${kindPrefix}${escapeHtml(a.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(subLabel)}</span></span>`;
+              const resumeArchived = async () => {
+                const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
+                if (res && res.session_id) setClientSession(res.session_id);
+                setMobilePane("terminal");
+                await refreshState();
+              };
               r.onclick = () => {
                 openMobileSheet(a.name, "", (inner) => {
                   const addOpt = (icon, label, fn, danger = false) => {
@@ -458,12 +476,10 @@ export function openMobileSessionsSheet(tabOverride = null) {
                     b.onclick = () => { closeMobileSheet(); fn(); };
                     inner.appendChild(b);
                   };
-                  addOpt("▶", "Resume Session", async () => {
-                    const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
-                    if (res && res.session_id) setClientSession(res.session_id);
-                    setMobilePane("terminal");
-                    await refreshState();
-                  });
+                  if (a.kind === "acp") {
+                    addOpt("📖", "View Transcript", () => openAcpTranscriptModal(a.id, a.name, { onResume: resumeArchived }));
+                  }
+                  addOpt("▶", "Resume Session", resumeArchived);
                   addOpt("⚙️", "Settings & Env", () => openSessionSettingsModalFor(a.id, "archived", "launch", a));
                   addOpt("🗑️", "Delete Permanently", () => {
                     openMobileConfirmSheet(`Delete "${a.name}" permanently?`, "Confirm Delete", async () => {

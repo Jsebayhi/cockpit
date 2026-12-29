@@ -5,6 +5,7 @@ import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
 import { escapeHtml } from "./utils.js";
 import { flushUnsavedEditorChanges } from "./split-markdown.js";
+import { insertPathIntoAcpComposer, isAcpSessionActive, onAcpSessionChanged, openAcpTranscriptModal } from "./acp.js";
 
 // --- xterm.js Initialization ---
 function openSafeExternalLink(ev, uri) {
@@ -465,6 +466,11 @@ export function formatShellSafePath(token) {
 export function sendPathToTerminal(token) {
   const safe = formatShellSafePath(token);
   if (!safe) return false;
+  if (isAcpSessionActive()) {
+    insertPathIntoAcpComposer(token);
+    flashSendPathBtn("✓ Sent");
+    return true;
+  }
   const text = `${safe} `;
   if (store.term && store.ws && store.ws.readyState === WebSocket.OPEN) {
     store.term.paste(text);
@@ -725,7 +731,8 @@ export function renderSessionBar() {
       pill.dataset.sessionId = s.id;
       const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
       const badgePart = sessionAttentionBadgeHtml(s);
-      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
+      const kindPrefix = s.kind === "acp" ? "✦ " : "";
+      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${kindPrefix}${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
       pill.onclick = async () => {
         await flushUnsavedEditorChanges();
         setClientSession(s.id);
@@ -989,9 +996,20 @@ export function renderSuspendedPopover() {
     row.className = "suspended-row";
     const main = document.createElement("div");
     main.className = "suspended-row-main";
-    main.innerHTML = `<span class="suspended-row-title">${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span><span class="suspended-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")} · ${escapeHtml(s.command || "shell")}</span>`;
+    const kindPrefix = s.kind === "acp" ? "✦ " : "";
+    const subLabel = s.kind === "acp" ? (s.acp?.provider || "acp") : (s.command || "shell");
+    main.innerHTML = `<span class="suspended-row-title">${kindPrefix}${escapeHtml(s.name)}${s.label ? ` · ${escapeHtml(s.label)}` : ""}</span><span class="suspended-row-sub">📁 ${escapeHtml(ws ? ws.name : "Workspace")} · ${escapeHtml(subLabel)}</span>`;
     const actions = document.createElement("div");
     actions.style.cssText = "display:flex;gap:4px;flex-shrink:0";
+    if (s.kind === "acp") {
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "xs-btn";
+      viewBtn.textContent = "📖 View";
+      viewBtn.title = "View ACP transcript";
+      viewBtn.onclick = () => openAcpTranscriptModal(s.id, s.name, { onResume: () => resumeSuspendedSession(s.id) });
+      actions.appendChild(viewBtn);
+    }
     const settingsBtn = document.createElement("button");
     settingsBtn.type = "button";
     settingsBtn.className = "xs-btn";
@@ -1204,6 +1222,11 @@ export async function verifyOrReconnectOnResume(forceImmediately = false) {
     const active = getActiveSession();
     if (!active) {
       setStatus("ok", "Ready");
+      return;
+    }
+    if (active.kind === "acp") {
+      onAcpSessionChanged(active);
+      setStatus("ok", "ACP Connected");
       return;
     }
 
