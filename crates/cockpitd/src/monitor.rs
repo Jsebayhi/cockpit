@@ -289,6 +289,170 @@ struct KnownSessionSnapshot {
     resume_id: Option<String>,
 }
 
+pub(crate) async fn handle_dead_pane(
+    app: &Arc<AppState>,
+    sid: SessionId,
+    exit_policy: &cockpit_core::ExitCodePolicy,
+    dead_status: Option<i32>,
+    dead_signal: Option<i32>,
+    now_secs: u64,
+) -> bool {
+    let lock = app.session_lifecycle_lock(sid);
+    let _guard = lock.lock().await;
+    let action = exit_policy.resolve(dead_status, dead_signal);
+    let persisted = match action {
+        cockpit_core::ExitCodeAction::Close => app
+            .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+                let _ = guard.remove_session(sid);
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("{err:?}")),
+        cockpit_core::ExitCodeAction::Suspend => app
+            .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+                let _ = guard.suspend_session(sid, now_secs);
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("{err:?}")),
+        cockpit_core::ExitCodeAction::Archive => {
+            let archived = app
+                .read_state_async(move |guard| {
+                    guard.sessions().iter().find(|s| s.id == sid).map(|meta| {
+                        let ws_name = guard
+                            .find_workspace(meta.workspace_id)
+                            .map_or_else(|| "Workspace".to_owned(), |w| w.name().to_owned());
+                        let nav_name = guard
+                            .navigation_context(meta.navigation_context_id)
+                            .map(|c| c.name().to_owned());
+                        cockpit_core::ArchivedSession {
+                            session: cockpit_core::RecoverableSession::from(meta),
+                            workspace_name: ws_name,
+                            navigation_context_name: nav_name,
+                            archived_at: now_secs,
+                            archived_from: cockpit_core::ArchivedFrom::Live,
+                        }
+                    })
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(archived) = archived else {
+                return false;
+            };
+            let archives_add = Arc::clone(&app.archives);
+            let archive_res = tokio::task::spawn_blocking(move || {
+                archives_add
+                    .lock()
+                    .map_err(|_| "archive lock poisoned".to_owned())
+                    .and_then(|mut g| g.add(archived).map_err(|err| format!("{err:?}")))
+            })
+            .await
+            .map_err(|err| format!("{err:?}"))
+            .and_then(|res| res);
+            if let Err(err) = archive_res {
+                tracing::error!(
+                    session_id = ?sid,
+                    error = %err,
+                    "failed to persist archived session exit; keeping tmux pane for retry"
+                );
+                return false;
+            }
+            app.mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+                let _ = guard.remove_session(sid);
+                Ok(())
+            })
+            .await
+            .map_err(|err| format!("{err:?}"))
+        }
+    };
+    if let Err(err) = persisted {
+        tracing::error!(
+            session_id = ?sid,
+            error = %err,
+            "failed to persist session exit transition; keeping tmux pane for retry"
+        );
+        return false;
+    }
+    let _ = app
+        .with_runtime_async(move |rt| {
+            let _ = rt.terminate_session(sid);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await;
+    app.cleanup_ephemeral_session_maps(&[sid]);
+    app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+    true
+}
+
+pub async fn reconcile_exited_session(
+    app: &Arc<AppState>,
+    session_id: SessionId,
+    now_secs: u64,
+) -> bool {
+    let target_meta = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id && s.kind == cockpit_core::SessionKind::Tmux)
+                .map(|s| (s.tmux_target.clone(), s.agent.exit_policy.clone()))
+        })
+        .await
+        .ok()
+        .flatten();
+    let Some((tmux_target, exit_policy)) = target_meta else {
+        return false;
+    };
+    let Ok(live_sessions) = app.with_runtime_async(|rt| rt.list_live_sessions()).await else {
+        return false;
+    };
+    if let Some(info) = live_sessions
+        .into_iter()
+        .find(|s| s.tmux_name == tmux_target)
+    {
+        if !info.pane_dead {
+            return false;
+        }
+        return handle_dead_pane(
+            app,
+            session_id,
+            &exit_policy,
+            info.pane_dead_status,
+            info.pane_dead_signal,
+            now_secs,
+        )
+        .await;
+    }
+    let lock = app.session_lifecycle_lock(session_id);
+    let _guard = lock.lock().await;
+    let res = app
+        .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
+            let _ = guard.suspend_session(session_id, now_secs);
+            Ok(())
+        })
+        .await;
+    match res {
+        Ok(()) => {
+            tracing::warn!(
+                session_id = ?session_id,
+                "tmux session disappeared unexpectedly; auto-suspended"
+            );
+            app.cleanup_ephemeral_session_maps(&[session_id]);
+            app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            true
+        }
+        Err(err) => {
+            tracing::error!(
+                session_id = ?session_id,
+                error = ?err,
+                "failed to persist auto-suspend for missing tmux session"
+            );
+            false
+        }
+    }
+}
+
 /// Performs one non-blocking monitor pass over live tmux sessions.
 pub async fn poll_sessions_once(
     app: &Arc<AppState>,
@@ -329,24 +493,37 @@ pub async fn poll_sessions_once(
     let known_ids: Vec<SessionId> = known_sessions.iter().map(|s| s.id).collect();
     tracker.retain_known(&known_ids);
 
-    // Reap sessions that exited normally during this same boot.
-    let dead_ids: Vec<SessionId> = known_sessions
+    let missing_ids: Vec<SessionId> = known_sessions
         .iter()
         .filter(|s| !by_name.contains_key(&s.tmux_target))
         .map(|s| s.id)
         .collect();
-    if !dead_ids.is_empty() {
-        let dead_for_save = dead_ids.clone();
-        let _ = app
+    if !missing_ids.is_empty() {
+        let missing_for_save = missing_ids.clone();
+        let save_res = app
             .mutate_and_save_async(move |guard| -> Result<(), cockpit_core::DomainError> {
-                for sid in &dead_for_save {
-                    let _ = guard.remove_session(*sid);
+                for sid in &missing_for_save {
+                    let _ = guard.suspend_session(*sid, now_secs);
                 }
                 Ok(())
             })
             .await;
-        app.cleanup_ephemeral_session_maps(&dead_ids);
-        app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+        match save_res {
+            Ok(()) => {
+                tracing::warn!(
+                    count = missing_ids.len(),
+                    "tmux sessions disappeared unexpectedly at runtime; auto-suspended"
+                );
+                app.cleanup_ephemeral_session_maps(&missing_ids);
+                app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            }
+            Err(err) => {
+                tracing::error!(
+                    error = ?err,
+                    "failed to persist auto-suspend for missing tmux sessions; will retry"
+                );
+            }
+        }
     }
 
     let mut tracking_updates: Vec<(SessionId, Option<String>, Option<String>)> = Vec::new();
@@ -356,85 +533,15 @@ pub async fn poll_sessions_once(
             continue;
         };
         if info.pane_dead {
-            let sid = snap.id;
-            let action = snap
-                .agent
-                .exit_policy
-                .resolve(info.pane_dead_status, info.pane_dead_signal);
-            let _ = app
-                .with_runtime_async(move |rt| {
-                    let _ = rt.terminate_session(sid);
-                    Ok::<_, std::convert::Infallible>(())
-                })
-                .await;
-            match action {
-                cockpit_core::ExitCodeAction::Close => {
-                    let _ = app
-                        .mutate_and_save_async(
-                            move |guard| -> Result<(), cockpit_core::DomainError> {
-                                let _ = guard.remove_session(sid);
-                                Ok(())
-                            },
-                        )
-                        .await;
-                }
-                cockpit_core::ExitCodeAction::Suspend => {
-                    let _ = app
-                        .mutate_and_save_async(
-                            move |guard| -> Result<(), cockpit_core::DomainError> {
-                                let _ = guard.suspend_session(sid, now_secs);
-                                Ok(())
-                            },
-                        )
-                        .await;
-                }
-                cockpit_core::ExitCodeAction::Archive => {
-                    if let Ok(Some(archived)) = app
-                        .read_state_async(move |guard| {
-                            guard.sessions().iter().find(|s| s.id == sid).map(|meta| {
-                                let ws_name = guard.find_workspace(meta.workspace_id).map_or_else(
-                                    || "Workspace".to_owned(),
-                                    |w| w.name().to_owned(),
-                                );
-                                let nav_name = guard
-                                    .navigation_context(meta.navigation_context_id)
-                                    .map(|c| c.name().to_owned());
-                                cockpit_core::ArchivedSession {
-                                    session: cockpit_core::RecoverableSession::from(meta),
-                                    workspace_name: ws_name,
-                                    navigation_context_name: nav_name,
-                                    archived_at: now_secs,
-                                    archived_from: cockpit_core::ArchivedFrom::Live,
-                                }
-                            })
-                        })
-                        .await
-                    {
-                        let archives_add = Arc::clone(&app.archives);
-                        let saved = tokio::task::spawn_blocking(move || {
-                            archives_add
-                                .lock()
-                                .ok()
-                                .and_then(|mut g| g.add(archived).ok())
-                                .is_some()
-                        })
-                        .await
-                        .unwrap_or(false);
-                        if saved {
-                            let _ = app
-                                .mutate_and_save_async(
-                                    move |guard| -> Result<(), cockpit_core::DomainError> {
-                                        let _ = guard.remove_session(sid);
-                                        Ok(())
-                                    },
-                                )
-                                .await;
-                        }
-                    }
-                }
-            }
-            app.cleanup_ephemeral_session_maps(&[sid]);
-            app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            let _ = handle_dead_pane(
+                app,
+                snap.id,
+                &snap.agent.exit_policy,
+                info.pane_dead_status,
+                info.pane_dead_signal,
+                now_secs,
+            )
+            .await;
             continue;
         }
         let behavior = &snap.agent;

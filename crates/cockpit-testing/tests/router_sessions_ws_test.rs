@@ -810,3 +810,189 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
     assert!(has_archived);
     Ok(())
 }
+
+#[tokio::test]
+async fn poll_sessions_once_auto_suspends_unexpectedly_missing_tmux_session(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cockpit-missing-tmux")?;
+    let mut initial = CockpitState::new();
+    let ws = cockpit_core::Workspace::new("MissingWs", dir.0.to_string_lossy().into_owned())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let nav_id = initial
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .map(|c| c.id())
+        .ok_or("default nav context missing")?;
+
+    let sid = SessionId::new();
+    initial.register_session_in_context(sid, ws_id, nav_id, "lost-sess", "agy")?;
+
+    let runtime = MockSessionRuntime::new();
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(runtime),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig::default(),
+    ));
+    let mut tracker = cockpitd::monitor::SessionMonitorTracker::new();
+    cockpitd::monitor::poll_sessions_once(&app, &mut tracker, 1_700_000_000).await;
+
+    let (live_count, susp_ids) = app
+        .read_state_async(|g| {
+            let ids: Vec<SessionId> = g
+                .suspended_sessions()
+                .iter()
+                .map(|s| s.session.id)
+                .collect();
+            (g.sessions().len(), ids)
+        })
+        .await
+        .map_err(|_| "state lock")?;
+
+    assert_eq!(live_count, 0);
+    assert_eq!(susp_ids, vec![sid]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn poll_sessions_once_preserves_dead_pane_on_save_failure_and_recovers_on_retry(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cockpit-save-fail-retry")?;
+    let blocker = dir.0.join("blocker");
+    std::fs::write(&blocker, b"not-a-directory")?;
+
+    let mut initial = CockpitState::new();
+    let ws = cockpit_core::Workspace::new("RetryWs", dir.0.to_string_lossy().into_owned())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let nav_id = initial
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .map(|c| c.id())
+        .ok_or("default nav context missing")?;
+
+    let sid = SessionId::new();
+    initial.register_session_in_context(sid, ws_id, nav_id, "crash-retry", "agy")?;
+
+    let mut runtime = MockSessionRuntime::new();
+    let geom = cockpit_core::ViewportGeometry::new(80, 24)?;
+    use cockpit_session::SessionRuntime as _;
+    runtime.launch_session(cockpit_session::SessionLaunchConfig {
+        session_id: sid,
+        workspace_dir: dir.0.clone(),
+        command: vec!["agy".to_owned()],
+        geometry: geom,
+        env: std::collections::HashMap::new(),
+        mouse_mode: true,
+    })?;
+    if let Some(m) = runtime.get_mut(sid) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_status = Some(1);
+    }
+
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(runtime),
+        AtomicStateStore::new(blocker.join("state.json")),
+        AuthConfig::default(),
+    ));
+    let mut tracker = cockpitd::monitor::SessionMonitorTracker::new();
+    cockpitd::monitor::poll_sessions_once(&app, &mut tracker, 1_700_000_000).await;
+
+    let (live_after_fail, susp_after_fail) = app
+        .read_state_async(|g| (g.sessions().len(), g.suspended_sessions().len()))
+        .await
+        .map_err(|_| "state lock")?;
+    let tmux_after_fail = app
+        .with_runtime_async(|rt| rt.list_live_sessions())
+        .await
+        .map_err(|_| "runtime lock")?;
+    assert_eq!(live_after_fail, 1);
+    assert_eq!(susp_after_fail, 0);
+    assert_eq!(tmux_after_fail.len(), 1);
+
+    std::fs::remove_file(&blocker)?;
+    std::fs::create_dir_all(&blocker)?;
+    cockpitd::monitor::poll_sessions_once(&app, &mut tracker, 1_700_000_005).await;
+
+    let (live_after_retry, susp_ids_after_retry) = app
+        .read_state_async(|g| {
+            let ids: Vec<SessionId> = g
+                .suspended_sessions()
+                .iter()
+                .map(|s| s.session.id)
+                .collect();
+            (g.sessions().len(), ids)
+        })
+        .await
+        .map_err(|_| "state lock")?;
+    let tmux_after_retry = app
+        .with_runtime_async(|rt| rt.list_live_sessions())
+        .await
+        .map_err(|_| "runtime lock")?;
+    assert_eq!(live_after_retry, 0);
+    assert_eq!(susp_ids_after_retry, vec![sid]);
+    assert!(tmux_after_retry.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconcile_exited_session_suspends_crashed_pane_instead_of_deleting(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("cockpit-reconcile-exit")?;
+    let mut initial = CockpitState::new();
+    let ws = cockpit_core::Workspace::new("ReconcileWs", dir.0.to_string_lossy().into_owned())?;
+    let ws_id = ws.id();
+    initial.add_workspace(ws)?;
+    let nav_id = initial
+        .navigation_contexts()
+        .iter()
+        .find(|c| c.workspace_id() == ws_id)
+        .map(|c| c.id())
+        .ok_or("default nav context missing")?;
+
+    let sid = SessionId::new();
+    initial.register_session_in_context(sid, ws_id, nav_id, "crash-ws", "agy")?;
+
+    let mut runtime = MockSessionRuntime::new();
+    let geom = cockpit_core::ViewportGeometry::new(80, 24)?;
+    use cockpit_session::SessionRuntime as _;
+    runtime.launch_session(cockpit_session::SessionLaunchConfig {
+        session_id: sid,
+        workspace_dir: dir.0.clone(),
+        command: vec!["agy".to_owned()],
+        geometry: geom,
+        env: std::collections::HashMap::new(),
+        mouse_mode: true,
+    })?;
+    if let Some(m) = runtime.get_mut(sid) {
+        m.telemetry.pane_dead = true;
+        m.telemetry.pane_dead_status = Some(1);
+    }
+
+    let app = Arc::new(AppState::new(
+        initial,
+        Box::new(runtime),
+        AtomicStateStore::new(dir.0.join("state.json")),
+        AuthConfig::default(),
+    ));
+    assert!(cockpitd::monitor::reconcile_exited_session(&app, sid, 1_700_000_000).await);
+
+    let (live_count, susp_ids) = app
+        .read_state_async(|g| {
+            let ids: Vec<SessionId> = g
+                .suspended_sessions()
+                .iter()
+                .map(|s| s.session.id)
+                .collect();
+            (g.sessions().len(), ids)
+        })
+        .await
+        .map_err(|_| "state lock")?;
+    assert_eq!(live_count, 0);
+    assert_eq!(susp_ids, vec![sid]);
+    Ok(())
+}

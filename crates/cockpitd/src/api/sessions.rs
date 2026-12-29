@@ -1907,7 +1907,10 @@ async fn handle_session_ws(
             release_lease(&app);
             let still_alive = is_session_alive_in_tmux(&app, session_id).await;
             if !still_alive {
-                reap_single_session(&app, session_id).await;
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let _ = crate::monitor::reconcile_exited_session(&app, session_id, now_secs).await;
                 let _ = sender
                     .send(Message::Close(Some(CloseFrame {
                         code: 4000,
@@ -2099,7 +2102,10 @@ async fn handle_session_ws(
     if pty_eof {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         if !is_session_alive_in_tmux(&app, session_id).await {
-            reap_single_session(&app, session_id).await;
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let _ = crate::monitor::reconcile_exited_session(&app, session_id, now_secs).await;
             let _ = sender
                 .send(Message::Close(Some(CloseFrame {
                     code: 4000,
@@ -2121,16 +2127,6 @@ async fn is_session_alive_in_tmux(app: &AppState, session_id: SessionId) -> bool
     })
     .await
     .unwrap_or(true)
-}
-
-async fn reap_single_session(app: &AppState, session_id: SessionId) {
-    let _ = app
-        .mutate_and_save_async(move |guard| -> Result<(), std::convert::Infallible> {
-            let _ = guard.remove_session(session_id);
-            Ok(())
-        })
-        .await;
-    app.cleanup_ephemeral_session_maps(&[session_id]);
 }
 
 #[cfg(test)]
