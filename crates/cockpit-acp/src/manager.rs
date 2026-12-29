@@ -127,9 +127,11 @@ impl AcpRuntime {
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().map(Arc::clone));
-        let sessions_ref = Arc::clone(&self.sessions);
+        let sessions_ref = Arc::downgrade(&self.sessions);
         let on_exit: AcpExitCallback = Arc::new(move |sid, exited_instance_id| {
-            let sessions = Arc::clone(&sessions_ref);
+            let Some(sessions) = sessions_ref.upgrade() else {
+                return;
+            };
             tokio::spawn(async move {
                 let mut guard = sessions.write().await;
                 if guard
@@ -156,6 +158,9 @@ impl AcpRuntime {
             default_thought_level: launch.config.default_thought_level,
         })
         .await?;
+        if handle.is_closed().await {
+            return Err(AcpError::AlreadyClosed);
+        }
         self.sessions
             .write()
             .await

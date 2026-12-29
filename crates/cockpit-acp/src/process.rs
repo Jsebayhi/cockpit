@@ -14,6 +14,18 @@ use crate::protocol::{read_bounded_line, redact_sensitive, BoundedLine};
 pub const MAX_STDERR_LINES: usize = 200;
 const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 
+const STRIPPED_INHERITED_ENV_KEYS: [&str; 9] = [
+    "ENV",
+    "BASH_ENV",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_PATH",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+];
+
 const DENIED_ENV_KEYS: [&str; 15] = [
     "PATH",
     "ENV",
@@ -107,7 +119,7 @@ pub fn build_acp_command(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    for key in DENIED_ENV_KEYS {
+    for key in STRIPPED_INHERITED_ENV_KEYS {
         cmd.env_remove(key);
     }
     for (k, v) in env {

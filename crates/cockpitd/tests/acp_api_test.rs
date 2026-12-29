@@ -700,3 +700,20 @@ done
     handle.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn put_session_env_rejects_denied_keys_for_acp_session(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("put-env-denied", AuthConfig::default())?;
+    let req = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/sessions/{}/env", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(
+            &json!({ "env": { "PATH": "/evil/bin" } }),
+        )?))?;
+    let resp = h.router.oneshot(req).await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    Ok(())
+}

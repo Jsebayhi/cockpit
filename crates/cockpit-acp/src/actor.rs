@@ -510,12 +510,12 @@ impl AcpHandle {
             let mut guard = handle.shared.lock().await;
             guard.acp_session_id = acp_session_id.clone();
             guard.warnings = warnings.clone();
-        }
-        if let Some(cb) = &handle.notify_cb {
-            cb(AcpNotifyEvent::ResumeIdUpdated {
-                session_id: handle.session_id,
-                acp_session_id,
-            });
+            if let Some(cb) = &handle.notify_cb {
+                cb(AcpNotifyEvent::ResumeIdUpdated {
+                    session_id: handle.session_id,
+                    acp_session_id,
+                });
+            }
         }
 
         if let Some(model_id) = args.default_model.filter(|s| !s.trim().is_empty()) {
@@ -602,21 +602,23 @@ impl AcpHandle {
             }
             guard.prompt_in_flight = true;
             guard.status = "working".to_owned();
-            let mut t_guard = self.transcript.lock().await;
-            guard.push_event(
-                "user_message",
-                json!({ "content": { "type": "text", "text": text } }),
-                &self.broadcast_tx,
-                &mut t_guard,
-            );
+            {
+                let mut t_guard = self.transcript.lock().await;
+                guard.push_event(
+                    "user_message",
+                    json!({ "content": { "type": "text", "text": text } }),
+                    &self.broadcast_tx,
+                    &mut t_guard,
+                );
+            }
+            if let Some(cb) = &self.notify_cb {
+                cb(AcpNotifyEvent::Lifecycle {
+                    session_id: self.session_id,
+                    signal: AcpLifecycleSignal::PromptStarted,
+                });
+            }
             guard.acp_session_id.clone()
         };
-        if let Some(cb) = &self.notify_cb {
-            cb(AcpNotifyEvent::Lifecycle {
-                session_id: self.session_id,
-                signal: AcpLifecycleSignal::PromptStarted,
-            });
-        }
 
         let params = session_prompt_text_params(&acp_session_id, text);
         let handle = self.clone();
@@ -636,66 +638,68 @@ impl AcpHandle {
                     } else {
                         AcpLifecycleSignal::TurnCompleted
                     };
-                    let notify_closed = {
+                    {
                         let mut guard = handle.shared.lock().await;
                         guard.prompt_in_flight = false;
                         if !guard.closed {
                             guard.status = "idle".to_owned();
                         }
                         let closed = guard.closed;
-                        let mut t_guard = handle.transcript.lock().await;
-                        if let Some(store) = t_guard.as_mut() {
-                            let _ = store.flush();
+                        {
+                            let mut t_guard = handle.transcript.lock().await;
+                            if let Some(store) = t_guard.as_mut() {
+                                let _ = store.flush();
+                            }
+                            if !closed {
+                                guard.push_event(
+                                    "turn_end",
+                                    json!({ "stopReason": stop_reason }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
                         }
                         if !closed {
-                            guard.push_event(
-                                "turn_end",
-                                json!({ "stopReason": stop_reason }),
-                                &handle.broadcast_tx,
-                                &mut t_guard,
-                            );
-                        }
-                        closed
-                    };
-                    if !notify_closed {
-                        if let Some(cb) = &handle.notify_cb {
-                            cb(AcpNotifyEvent::Lifecycle {
-                                session_id: handle.session_id,
-                                signal,
-                            });
+                            if let Some(cb) = &handle.notify_cb {
+                                cb(AcpNotifyEvent::Lifecycle {
+                                    session_id: handle.session_id,
+                                    signal,
+                                });
+                            }
                         }
                     }
                 }
                 Err(err) => {
                     handle.cancel_all_pending_permissions().await;
                     let msg = redact_sensitive(&err.to_string());
-                    let notify_closed = {
+                    {
                         let mut guard = handle.shared.lock().await;
                         guard.prompt_in_flight = false;
                         let closed = guard.closed;
                         if !closed {
                             guard.status = "errored".to_owned();
                         }
-                        let mut t_guard = handle.transcript.lock().await;
-                        if let Some(store) = t_guard.as_mut() {
-                            let _ = store.flush();
+                        {
+                            let mut t_guard = handle.transcript.lock().await;
+                            if let Some(store) = t_guard.as_mut() {
+                                let _ = store.flush();
+                            }
+                            if !closed {
+                                guard.push_event(
+                                    "error",
+                                    json!({ "message": msg }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
                         }
                         if !closed {
-                            guard.push_event(
-                                "error",
-                                json!({ "message": msg }),
-                                &handle.broadcast_tx,
-                                &mut t_guard,
-                            );
-                        }
-                        closed
-                    };
-                    if !notify_closed {
-                        if let Some(cb) = &handle.notify_cb {
-                            cb(AcpNotifyEvent::Lifecycle {
-                                session_id: handle.session_id,
-                                signal: AcpLifecycleSignal::ProtocolError,
-                            });
+                            if let Some(cb) = &handle.notify_cb {
+                                cb(AcpNotifyEvent::Lifecycle {
+                                    session_id: handle.session_id,
+                                    signal: AcpLifecycleSignal::ProtocolError,
+                                });
+                            }
                         }
                     }
                 }
@@ -726,7 +730,7 @@ impl AcpHandle {
         permission_id: Uuid,
         reply: PermissionReply,
     ) -> Result<(), AcpError> {
-        let (rpc_id, response_payload, still_pending) = {
+        let (rpc_id, response_payload) = {
             let mut guard = self.shared.lock().await;
             let Some(pending) = guard.pending_permissions.get(&permission_id) else {
                 return Err(AcpError::PermissionNotFound);
@@ -753,30 +757,32 @@ impl AcpHandle {
             } else {
                 "working".to_owned()
             };
-            let mut t_guard = self.transcript.lock().await;
-            guard.push_event(
-                "permission_resolved",
-                json!({
-                    "id": permission_id,
-                    "outcome": match &reply {
-                        PermissionReply::Cancelled => json!("cancelled"),
-                        PermissionReply::Selected { option_id } => json!({ "selected": option_id }),
-                    }
-                }),
-                &self.broadcast_tx,
-                &mut t_guard,
-            );
-            (removed.rpc_id, result_val, still_pending)
+            {
+                let mut t_guard = self.transcript.lock().await;
+                guard.push_event(
+                    "permission_resolved",
+                    json!({
+                        "id": permission_id,
+                        "outcome": match &reply {
+                            PermissionReply::Cancelled => json!("cancelled"),
+                            PermissionReply::Selected { option_id } => json!({ "selected": option_id }),
+                        }
+                    }),
+                    &self.broadcast_tx,
+                    &mut t_guard,
+                );
+            }
+            if let Some(cb) = &self.notify_cb {
+                cb(AcpNotifyEvent::Lifecycle {
+                    session_id: self.session_id,
+                    signal: AcpLifecycleSignal::PermissionResolved { still_pending },
+                });
+            }
+            (removed.rpc_id, result_val)
         };
 
         self.write_json(&JsonRpcResponse::ok(rpc_id, response_payload))
             .await?;
-        if let Some(cb) = &self.notify_cb {
-            cb(AcpNotifyEvent::Lifecycle {
-                session_id: self.session_id,
-                signal: AcpLifecycleSignal::PermissionResolved { still_pending },
-            });
-        }
         Ok(())
     }
 
@@ -885,7 +891,7 @@ impl AcpHandle {
     }
 
     async fn cancel_all_pending_permissions(&self) {
-        let (pending, should_notify): (Vec<PendingPermission>, bool) = {
+        let pending: Vec<PendingPermission> = {
             let mut guard = self.shared.lock().await;
             let drained: Vec<PendingPermission> =
                 guard.pending_permissions.drain().map(|(_, v)| v).collect();
@@ -896,17 +902,27 @@ impl AcpHandle {
                 } else {
                     "idle".to_owned()
                 };
-                let mut t_guard = self.transcript.lock().await;
-                for item in &drained {
-                    guard.push_event(
-                        "permission_resolved",
-                        json!({ "id": item.view.id, "outcome": "cancelled" }),
-                        &self.broadcast_tx,
-                        &mut t_guard,
-                    );
+                {
+                    let mut t_guard = self.transcript.lock().await;
+                    for item in &drained {
+                        guard.push_event(
+                            "permission_resolved",
+                            json!({ "id": item.view.id, "outcome": "cancelled" }),
+                            &self.broadcast_tx,
+                            &mut t_guard,
+                        );
+                    }
+                }
+                if let Some(cb) = &self.notify_cb {
+                    cb(AcpNotifyEvent::Lifecycle {
+                        session_id: self.session_id,
+                        signal: AcpLifecycleSignal::PermissionResolved {
+                            still_pending: false,
+                        },
+                    });
                 }
             }
-            (drained, had_pending && !guard.closed)
+            drained
         };
         for item in pending {
             let _ = self
@@ -915,16 +931,6 @@ impl AcpHandle {
                     permission_cancelled_result(),
                 ))
                 .await;
-        }
-        if should_notify {
-            if let Some(cb) = &self.notify_cb {
-                cb(AcpNotifyEvent::Lifecycle {
-                    session_id: self.session_id,
-                    signal: AcpLifecycleSignal::PermissionResolved {
-                        still_pending: false,
-                    },
-                });
-            }
         }
     }
 
@@ -1149,13 +1155,26 @@ impl AcpHandle {
                         created_at: tokio::time::Instant::now(),
                     },
                 );
-                let mut t_guard = self.transcript.lock().await;
-                guard.push_event(
-                    "permission_requested",
-                    serde_json::to_value(&view).unwrap_or(Value::Null),
-                    &self.broadcast_tx,
-                    &mut t_guard,
-                );
+                {
+                    let mut t_guard = self.transcript.lock().await;
+                    guard.push_event(
+                        "permission_requested",
+                        serde_json::to_value(&view).unwrap_or(Value::Null),
+                        &self.broadcast_tx,
+                        &mut t_guard,
+                    );
+                }
+                if let Some(cb) = &self.notify_cb {
+                    cb(AcpNotifyEvent::PermissionRequested {
+                        session_id: self.session_id,
+                        permission_id,
+                        title: title.unwrap_or_else(|| "Permission requested".to_owned()),
+                    });
+                    cb(AcpNotifyEvent::Lifecycle {
+                        session_id: self.session_id,
+                        signal: AcpLifecycleSignal::PermissionRequested,
+                    });
+                }
                 true
             }
         };
@@ -1164,25 +1183,12 @@ impl AcpHandle {
             let _ = self
                 .write_json(&JsonRpcResponse::ok(id, permission_cancelled_result()))
                 .await;
-            return;
-        }
-
-        if let Some(cb) = &self.notify_cb {
-            cb(AcpNotifyEvent::PermissionRequested {
-                session_id: self.session_id,
-                permission_id,
-                title: title.unwrap_or_else(|| "Permission requested".to_owned()),
-            });
-            cb(AcpNotifyEvent::Lifecycle {
-                session_id: self.session_id,
-                signal: AcpLifecycleSignal::PermissionRequested,
-            });
         }
     }
 
     async fn expire_stale_permissions(&self) {
         let now = tokio::time::Instant::now();
-        let (expired, became_empty): (Vec<(Uuid, Value)>, bool) = {
+        let expired: Vec<(Uuid, Value)> = {
             let mut guard = self.shared.lock().await;
             let ids: Vec<Uuid> = guard
                 .pending_permissions
@@ -1206,8 +1212,16 @@ impl AcpHandle {
                 } else {
                     "idle".to_owned()
                 };
+                if let Some(cb) = &self.notify_cb {
+                    cb(AcpNotifyEvent::Lifecycle {
+                        session_id: self.session_id,
+                        signal: AcpLifecycleSignal::PermissionResolved {
+                            still_pending: false,
+                        },
+                    });
+                }
             }
-            (removed, drained_all && !guard.closed)
+            removed
         };
         for (perm_id, rpc_id) in expired {
             let _ = self
@@ -1221,16 +1235,6 @@ impl AcpHandle {
                 &self.broadcast_tx,
                 &mut t_guard,
             );
-        }
-        if became_empty {
-            if let Some(cb) = &self.notify_cb {
-                cb(AcpNotifyEvent::Lifecycle {
-                    session_id: self.session_id,
-                    signal: AcpLifecycleSignal::PermissionResolved {
-                        still_pending: false,
-                    },
-                });
-            }
         }
     }
 }
@@ -1353,7 +1357,7 @@ fn spawn_dispatcher(
             .flatten()
             .map(|s| s.success())
             .unwrap_or(false);
-        let emit_exit = {
+        {
             let mut guard = handle.shared.lock().await;
             let was_closed = guard.closed;
             guard.closed = true;
@@ -1365,28 +1369,27 @@ fn spawn_dispatcher(
                 } else {
                     "errored".to_owned()
                 };
-                let mut t_guard = handle.transcript.lock().await;
-                guard.push_event(
-                    "session_exited",
-                    json!({ "clean": clean }),
-                    &handle.broadcast_tx,
-                    &mut t_guard,
-                );
+                {
+                    let mut t_guard = handle.transcript.lock().await;
+                    guard.push_event(
+                        "session_exited",
+                        json!({ "clean": clean }),
+                        &handle.broadcast_tx,
+                        &mut t_guard,
+                    );
+                }
+                if let Some(cb) = &handle.notify_cb {
+                    cb(AcpNotifyEvent::Lifecycle {
+                        session_id: handle.session_id,
+                        signal: AcpLifecycleSignal::ProcessExited { clean },
+                    });
+                }
             }
-            !was_closed
-        };
+        }
         {
             let mut t_guard = handle.transcript.lock().await;
             if let Some(store) = t_guard.as_mut() {
                 let _ = store.flush();
-            }
-        }
-        if emit_exit {
-            if let Some(cb) = &handle.notify_cb {
-                cb(AcpNotifyEvent::Lifecycle {
-                    session_id: handle.session_id,
-                    signal: AcpLifecycleSignal::ProcessExited { clean },
-                });
             }
         }
         let _ = done_tx.send(true);

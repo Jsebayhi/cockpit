@@ -8,9 +8,10 @@ use std::time::Duration;
 use cockpit_acp::actor::AcpSpawnArgs;
 use cockpit_acp::protocol::{initialize_params, redact_json_value};
 use cockpit_acp::{
-    delete_transcript, is_denied_env_key, read_bounded_line, read_transcript_page,
-    redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError, AcpHandle, AcpRuntime,
-    BoundedLine, PermissionReply, TranscriptEntry, TranscriptStore, MAX_INCOMING_LINE_BYTES,
+    build_acp_command, delete_transcript, is_denied_env_key, read_bounded_line,
+    read_transcript_page, redact_sensitive, sweep_orphan_transcripts, transcript_path, AcpError,
+    AcpHandle, AcpRuntime, BoundedLine, PermissionReply, TranscriptEntry, TranscriptStore,
+    MAX_INCOMING_LINE_BYTES,
 };
 use cockpit_core::{AcpProvider, SessionId};
 use serde_json::json;
@@ -457,4 +458,44 @@ done
     let page = read_transcript_page(&transcripts_dir, session_id, None, 20)?;
     assert!(page.entries.is_empty());
     Ok(())
+}
+
+#[test]
+fn build_acp_command_preserves_inherited_path_home_and_blocks_user_overrides() {
+    let mut env = HashMap::new();
+    env.insert("PATH".to_owned(), "/evil/bin".to_owned());
+    env.insert("HOME".to_owned(), "/evil/home".to_owned());
+    env.insert("HTTP_PROXY".to_owned(), "http://evil.invalid".to_owned());
+    env.insert("NODE_OPTIONS".to_owned(), "--require=/evil.js".to_owned());
+    env.insert("LD_PRELOAD".to_owned(), "/evil.so".to_owned());
+    env.insert("SAFE_VAR".to_owned(), "ok".to_owned());
+
+    let cmd = build_acp_command(AcpProvider::Gemini, &[], None, &env);
+    let envs: HashMap<std::ffi::OsString, Option<std::ffi::OsString>> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
+        .collect();
+
+    for inherited in [
+        "PATH",
+        "HOME",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    ] {
+        assert!(
+            !envs.contains_key(std::ffi::OsStr::new(inherited)),
+            "{inherited} should neither be stripped from inherited env nor overridden"
+        );
+    }
+
+    assert_eq!(envs.get(std::ffi::OsStr::new("NODE_OPTIONS")), Some(&None));
+    assert_eq!(envs.get(std::ffi::OsStr::new("BASH_ENV")), Some(&None));
+    assert_eq!(envs.get(std::ffi::OsStr::new("LD_PRELOAD")), None);
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("SAFE_VAR")),
+        Some(&Some(std::ffi::OsString::from("ok")))
+    );
 }

@@ -1281,6 +1281,32 @@ pub async fn put_session_env(
 ) -> Result<StatusCode, ApiError> {
     validate_env(&body.env)?;
     let session_id = SessionId(raw_id);
+    let state_kind = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|s| s.kind)
+                .or_else(|| {
+                    guard
+                        .suspended_sessions()
+                        .iter()
+                        .find(|s| s.session.id == session_id)
+                        .map(|s| s.session.kind)
+                })
+                .or_else(|| {
+                    guard
+                        .recoverable_sessions()
+                        .iter()
+                        .find(|s| s.id == session_id)
+                        .map(|s| s.kind)
+                })
+        })
+        .await?;
+    if state_kind == Some(SessionKind::Acp) {
+        validate_acp_env(&body.env)?;
+    }
     let env = body.env.clone();
     match app
         .mutate_and_save_async(move |guard| guard.set_session_env(session_id, env))
@@ -1303,11 +1329,28 @@ pub async fn put_session_env(
         archives
             .lock()
             .map_err(|_| std::io::Error::other("archive lock poisoned"))
-            .and_then(|mut a| a.set_env(session_id, env))
+            .and_then(|mut a| {
+                let is_acp = a
+                    .get(session_id)
+                    .is_some_and(|e| e.session.kind == SessionKind::Acp);
+                if is_acp && env.keys().any(|k| cockpit_acp::is_denied_env_key(k.trim())) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "env contains denied key for acp session",
+                    ));
+                }
+                a.set_env(session_id, env)
+            })
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::InvalidInput {
+            ApiError::new(StatusCode::BAD_REQUEST, e.to_string())
+        } else {
+            ApiError::internal(e.to_string())
+        }
+    })?;
     if !found {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
     }
