@@ -150,9 +150,17 @@ export async function openUniversalResumeSheet(ctx) {
           if (sess.resume_id && ctx.supportsLoadSession && ctx.sessionId) {
             closeSheet();
             if (ctx.onLoadAgentSession) await ctx.onLoadAgentSession(sess.resume_id);
-          } else {
+          } else if (sess.id) {
             closeSheet();
-            if (ctx.onSwitchSession && sess.id) ctx.onSwitchSession(sess.id);
+            try {
+              const res = await api(`/api/v1/archives/${encodeURIComponent(sess.id)}/resume`, {
+                method: "POST",
+              });
+              const targetId = (res && res.session_id) || sess.id;
+              if (ctx.onSwitchSession) ctx.onSwitchSession(targetId);
+            } catch (err) {
+              if (ctx.onError) ctx.onError(`Resume archive failed: ${err.message}`);
+            }
           }
         });
         archivedWrap.appendChild(btn);

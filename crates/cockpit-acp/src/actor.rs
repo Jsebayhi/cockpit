@@ -170,9 +170,11 @@ pub type AcpExitCallback = Arc<dyn Fn(SessionId, u64) + Send + Sync>;
 enum DispatcherMsg {
     Incoming(IncomingMessage),
     EndLoadReplay {
+        epoch: u64,
         discard_ring: bool,
         ack: oneshot::Sender<()>,
     },
+    StdoutEof,
 }
 
 struct PendingPermission {
@@ -206,6 +208,7 @@ struct SharedState {
     next_seq: u64,
     warnings: Vec<String>,
     replaying_load: bool,
+    load_epoch: u64,
     load_in_flight: bool,
     prompt_in_flight: bool,
     closed: bool,
@@ -243,6 +246,7 @@ impl SharedState {
             next_seq: start_seq.saturating_add(1),
             warnings,
             replaying_load: false,
+            load_epoch: 0,
             load_in_flight: false,
             prompt_in_flight: false,
             closed: false,
@@ -498,30 +502,41 @@ impl AcpHandle {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
         {
-            {
+            let epoch = {
                 let mut guard = handle.shared.lock().await;
+                guard.load_epoch = guard.load_epoch.saturating_add(1);
                 guard.replaying_load = true;
-            }
+                guard.load_epoch
+            };
             let load_res = handle
                 .control_rpc("session/load", Some(session_load_params(prev_id, &cwd_str)))
                 .await;
             let (ack_tx, ack_rx) = oneshot::channel();
             let discard_ring = load_res.is_err();
-            if reader_tx
+            let sent = reader_tx
                 .send(DispatcherMsg::EndLoadReplay {
+                    epoch,
                     discard_ring,
                     ack: ack_tx,
                 })
                 .await
-                .is_ok()
-            {
-                let _ = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+                .is_ok();
+            let acked = if sent {
+                tokio::time::timeout(Duration::from_secs(2), ack_rx)
+                    .await
+                    .is_ok()
             } else {
+                false
+            };
+            if !acked {
                 let mut guard = handle.shared.lock().await;
-                guard.replaying_load = false;
-                if discard_ring {
-                    guard.ring.clear();
-                    guard.ring_bytes = 0;
+                if guard.load_epoch == epoch {
+                    guard.load_epoch = guard.load_epoch.saturating_add(1);
+                    guard.replaying_load = false;
+                    if discard_ring {
+                        guard.ring.clear();
+                        guard.ring_bytes = 0;
+                    }
                 }
             }
             match load_res {
@@ -1019,13 +1034,33 @@ impl AcpHandle {
                 return Err(AcpError::UnsupportedCapability("loadSession".to_owned()));
             }
             guard.load_in_flight = true;
+            guard.cwd.clone()
+        };
+        let handle = self.clone();
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let res = handle.load_session_inner(target_acp_session_id, cwd).await;
+            let _ = tx.send(res);
+        });
+        rx.await
+            .map_err(|_| AcpError::Protocol("session load task terminated".to_owned()))?
+    }
+
+    async fn load_session_inner(
+        &self,
+        target_acp_session_id: String,
+        cwd: String,
+    ) -> Result<String, AcpError> {
+        self.cancel_all_pending_permissions().await;
+        let epoch = {
+            let mut guard = self.shared.lock().await;
+            guard.load_epoch = guard.load_epoch.saturating_add(1);
             guard.replaying_load = true;
             guard.ring.clear();
             guard.ring_bytes = 0;
             guard.latest_plan = None;
-            guard.cwd.clone()
+            guard.load_epoch
         };
-        self.cancel_all_pending_permissions().await;
         let load_res = self
             .control_rpc(
                 "session/load",
@@ -1034,22 +1069,31 @@ impl AcpHandle {
             .await;
         let (ack_tx, ack_rx) = oneshot::channel();
         let discard_ring = load_res.is_err();
-        if self
+        let sent = self
             .reader_tx
             .send(DispatcherMsg::EndLoadReplay {
+                epoch,
                 discard_ring,
                 ack: ack_tx,
             })
             .await
-            .is_ok()
-        {
-            let _ = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+            .is_ok();
+        let acked = if sent {
+            tokio::time::timeout(Duration::from_secs(2), ack_rx)
+                .await
+                .is_ok()
         } else {
+            false
+        };
+        if !acked {
             let mut guard = self.shared.lock().await;
-            guard.replaying_load = false;
-            if discard_ring {
-                guard.ring.clear();
-                guard.ring_bytes = 0;
+            if guard.load_epoch == epoch {
+                guard.load_epoch = guard.load_epoch.saturating_add(1);
+                guard.replaying_load = false;
+                if discard_ring {
+                    guard.ring.clear();
+                    guard.ring_bytes = 0;
+                }
             }
         }
         let val = match load_res {
@@ -1057,7 +1101,10 @@ impl AcpHandle {
             Err(err) => {
                 let mut guard = self.shared.lock().await;
                 guard.load_in_flight = false;
-                guard.replaying_load = false;
+                if guard.load_epoch == epoch {
+                    guard.load_epoch = guard.load_epoch.saturating_add(1);
+                    guard.replaying_load = false;
+                }
                 return Err(err);
             }
         };
@@ -1590,6 +1637,7 @@ fn spawn_stdout_reader(
             }
         }
         pending_rpcs.lock().await.clear();
+        let _ = reader_tx.send(DispatcherMsg::StdoutEof).await;
     });
 }
 
@@ -1622,14 +1670,23 @@ fn spawn_dispatcher(
                             handle.handle_server_request(id, &method, params).await;
                         }
                         DispatcherMsg::Incoming(IncomingMessage::Response { .. }) => {}
-                        DispatcherMsg::EndLoadReplay { discard_ring, ack } => {
+                        DispatcherMsg::EndLoadReplay {
+                            epoch,
+                            discard_ring,
+                            ack,
+                        } => {
                             let mut guard = handle.shared.lock().await;
-                            guard.replaying_load = false;
-                            if discard_ring {
-                                guard.ring.clear();
-                                guard.ring_bytes = 0;
+                            if guard.load_epoch == epoch {
+                                guard.replaying_load = false;
+                                if discard_ring {
+                                    guard.ring.clear();
+                                    guard.ring_bytes = 0;
+                                }
                             }
                             let _ = ack.send(());
+                        }
+                        DispatcherMsg::StdoutEof => {
+                            break;
                         }
                     }
                 }

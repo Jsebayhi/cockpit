@@ -163,17 +163,16 @@ function syncQueueTray() {
     onEdit: (item) => {
       const input = getEl("acp-composer-input");
       const sid = acpState.sessionId;
+      if (!input || !sid) return;
       removeQueuedPrompt(sid, item.id);
-      if (input) {
-        const draft = input.value.trim();
-        const draftAtts = acpState.attachments.slice();
-        if (draft || draftAtts.length > 0) {
-          enqueuePrompt(sid, draft, draftAtts);
-        }
-        input.value = item.text || "";
-        autoSizeComposer(input);
-        input.focus();
+      const draft = input.value;
+      const draftAtts = acpState.attachments.slice();
+      if (draft.trim() || draftAtts.length > 0) {
+        enqueuePrompt(sid, draft, draftAtts);
       }
+      input.value = item.text || "";
+      autoSizeComposer(input);
+      input.focus();
       acpState.attachments = Array.isArray(item.attachments) ? item.attachments.slice() : [];
       renderAttachTray();
       syncQueueTray();
@@ -562,26 +561,30 @@ function ingestEvent(ev, renderImmediately) {
     acpState.latestPlan = entries.length > 0 ? payload : null;
     syncPlanStrip();
   } else if (kind === "session_loaded") {
-    acpState.items = [];
-    acpState.cardOpenState.clear();
-    acpState.pendingPermissions = [];
-    acpState.latestPlan = null;
-    acpState.ringStartSeq = null;
-    acpState.hasMoreEarlier = false;
-    acpState.promptInFlight = false;
-    if (acpState.snapshot) {
-      acpState.snapshot.status = "idle";
-      if (payload.acp_session_id) acpState.snapshot.acp_session_id = payload.acp_session_id;
+    if (renderImmediately) {
+      acpState.items = [];
+      acpState.cardOpenState.clear();
+      acpState.pendingPermissions = [];
+      acpState.latestPlan = null;
+      acpState.ringStartSeq = null;
+      acpState.hasMoreEarlier = false;
+      acpState.promptInFlight = false;
+      if (acpState.snapshot) {
+        acpState.snapshot.status = "idle";
+        if (payload.acp_session_id) acpState.snapshot.acp_session_id = payload.acp_session_id;
+      }
     }
     acpState.items.push({
       kind: "note",
       text: `Loaded session ${payload.acp_session_id || ""}`.trim(),
       isError: false,
     });
-    syncPlanStrip();
-    syncEarlierBanner();
-    renderPermissionDock();
-    syncAcpHeaderControls();
+    if (renderImmediately) {
+      syncPlanStrip();
+      syncEarlierBanner();
+      renderPermissionDock();
+      syncAcpHeaderControls();
+    }
   } else if (kind === "available_commands_update") {
     if (Array.isArray(payload.availableCommands)) {
       acpState.slashCommands = payload.availableCommands;
@@ -790,11 +793,12 @@ async function denyAllAcpPermissions() {
           method: "POST",
           body: JSON.stringify({ outcome: "cancelled" }),
         });
+        if (acpState.sessionId !== sid) return;
+        acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
       } catch (err) {
+        if (acpState.sessionId !== sid) return;
         failures.push(err.message);
       }
-      if (acpState.sessionId !== sid) return;
-      acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
     }
     if (failures.length > 0 && acpState.sessionId === sid) {
       acpState.items.push({ kind: "note", text: `Some permissions could not be denied: ${failures[0]}`, isError: true });
@@ -1161,9 +1165,11 @@ function fileToResizedInlineImage(file, maxEdge = 1600) {
 }
 
 async function addImageFilesToAcp(fileList) {
+  const sid = acpState.sessionId;
   const files = Array.from(fileList || []).filter((f) => ALLOWED_IMAGE_TYPES.has(f.type));
-  if (files.length === 0) return;
+  if (!sid || files.length === 0) return;
   for (const file of files) {
+    if (acpState.sessionId !== sid) return;
     if (acpState.attachments.length >= MAX_PROMPT_IMAGES) {
       acpState.items.push({ kind: "note", text: `At most ${MAX_PROMPT_IMAGES} images can be attached per prompt.`, isError: true });
       renderTimelineItems();
@@ -1171,9 +1177,11 @@ async function addImageFilesToAcp(fileList) {
     }
     try {
       const att = await fileToResizedInlineImage(file);
+      if (acpState.sessionId !== sid) return;
       acpState.attachments.push(att);
       renderAttachTray();
     } catch (err) {
+      if (acpState.sessionId !== sid) return;
       acpState.items.push({ kind: "note", text: `Image attach failed: ${err.message}`, isError: true });
       renderTimelineItems();
     }
@@ -1261,19 +1269,23 @@ export async function interruptAndSendAcpPrompt() {
   autoSizeComposer(input);
   syncQueueTray();
   const cancelled = await cancelAcpPrompt();
-  if (!cancelled && acpState.sessionId === sid) {
+  if (!cancelled) {
     const failed = consumeInterruptPending(sid);
-    if (failed && !input.value) {
-      input.value = failed.text || "";
-      acpState.attachments = Array.isArray(failed.attachments) ? failed.attachments.slice() : [];
-      renderAttachTray();
-      autoSizeComposer(input);
-    } else if (failed) {
-      unshiftQueuedPrompt(sid, failed.text, failed.attachments);
+    if (failed) {
+      if (acpState.sessionId === sid && !input.value) {
+        input.value = failed.text || "";
+        acpState.attachments = Array.isArray(failed.attachments) ? failed.attachments.slice() : [];
+        renderAttachTray();
+        autoSizeComposer(input);
+      } else {
+        unshiftQueuedPrompt(sid, failed.text, failed.attachments);
+      }
     }
-    acpState.items.push({ kind: "note", text: "Interrupt cancel failed; prompt was not queued to interrupt.", isError: true });
-    renderTimelineItems();
-    syncQueueTray();
+    if (acpState.sessionId === sid) {
+      acpState.items.push({ kind: "note", text: "Interrupt cancel failed; prompt was not queued to interrupt.", isError: true });
+      renderTimelineItems();
+      syncQueueTray();
+    }
   }
 }
 
@@ -1301,6 +1313,7 @@ export async function applyAcpConfig(patch) {
       syncAcpHeaderControls();
     }
   } catch (err) {
+    if (acpState.sessionId !== sid) return;
     acpState.items.push({ kind: "note", text: `Config update failed: ${err.message}`, isError: true });
     renderTimelineItems();
     syncAcpHeaderControls();
@@ -1414,6 +1427,10 @@ function executeSlashCommand(cmd) {
       supportsListSessions: Boolean(snap && snap.supports_list_sessions),
       onSwitchSession: (id) => setClientSession(id),
       onLoadAgentSession: (aid) => loadAgentSessionById(aid),
+      onError: (msg) => {
+        acpState.items.push({ kind: "note", text: msg, isError: true });
+        renderTimelineItems();
+      },
     });
   } else if (cmd.name === "new") {
     openSessionWizard();

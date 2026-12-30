@@ -119,7 +119,10 @@ export function renderQueueTray(container, sessionId, handlers = {}) {
     const cancelInt = el("button", "xs-btn", "Cancel Interrupt");
     cancelInt.type = "button";
     cancelInt.addEventListener("click", () => {
-      consumeInterruptPending(sessionId);
+      const pending = consumeInterruptPending(sessionId);
+      if (pending) {
+        unshiftQueuedPrompt(sessionId, pending.text, pending.attachments);
+      }
       if (handlers.onChange) handlers.onChange();
     });
     hdrActions.appendChild(cancelInt);
