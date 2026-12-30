@@ -61,9 +61,33 @@ deploy_ui() {
     echo "==> UI deploy SUCCESS: ${active_link} -> ${release_dir} (no cockpitd restart needed)"
 }
 
+check_disk_space() {
+    local target="$1"
+    local min_kb="${COCKPIT_MIN_FREE_KB:-1048576}"
+    local avail_kb
+    avail_kb="$(df -Pk "${target}" | awk 'NR==2 {print $4}')"
+    if [ -z "${avail_kb}" ] || [ "${avail_kb}" -lt "${min_kb}" ]; then
+        echo "error: insufficient free disk space on ${target} (${avail_kb:-0} KB available, need at least ${min_kb} KB)" >&2
+        exit 1
+    fi
+}
+
+DATA_CHECK="${HOME}"
+if [ -d "${DATA_DIR}" ]; then
+    DATA_CHECK="${DATA_DIR}"
+fi
+check_disk_space "${DATA_CHECK}"
+
 if [ "${UI_ONLY}" -eq 1 ]; then
     deploy_ui
     exit 0
+fi
+
+check_disk_space "${REPO_ROOT}"
+
+if [ -x "${SCRIPT_DIR}/preflight.sh" ]; then
+    echo "==> Running preflight check..."
+    "${SCRIPT_DIR}/preflight.sh"
 fi
 
 echo "==> Running full verification gate (just verify)..."
