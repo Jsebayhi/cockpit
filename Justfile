@@ -128,6 +128,10 @@ release: dev-up
     mkdir -p dist
     cp target/release/cockpitd dist/cockpitd
 
+# Read-only pre-deploy risk assessment (live vs HEAD diff, high-risk paths, healthz, sessions, disk)
+preflight:
+    ./scripts/preflight.sh
+
 # Atomic hot-redeploy via `cockpitd service install` with automatic rollback on healthz failure
 deploy:
     ./scripts/deploy.sh
