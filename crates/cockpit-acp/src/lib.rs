@@ -15,7 +15,10 @@ pub use protocol::{
     read_bounded_line, redact_sensitive, session_prompt_params, AcpPromptImage, BoundedLine,
     MAX_INCOMING_LINE_BYTES, MAX_PROMPT_IMAGES,
 };
-pub use shim::{run_acp_shim, AcpShimConfig, ShimClientMsg, ShimServerMsg, SHIM_PROTOCOL_VERSION};
+pub use shim::{
+    run_acp_shim, AcpShimConfig, ShimClientMsg, ShimServerMsg, MAX_SHIM_SERVER_LINE_BYTES,
+    SHIM_PROTOCOL_VERSION,
+};
 pub use transcript::{
     delete_transcript, read_transcript_page, sweep_orphan_transcripts, transcript_path,
     TranscriptEntry, TranscriptPage, TranscriptStore, MAX_TRANSCRIPT_BYTES,

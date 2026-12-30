@@ -42,10 +42,12 @@ deploy_ui() {
 
     sha="$(cd "${REPO_ROOT}" && git rev-parse --short HEAD 2>/dev/null || echo "nogit")"
     stamp="$(date +%Y%m%d-%H%M%S)"
-    release_dir="${releases_dir}/${stamp}-${sha}"
-
     mkdir -p "${releases_dir}"
-    cp -a "${src_dir}" "${release_dir}"
+    release_dir="$(mktemp -d "${releases_dir}/${stamp}-${sha}.XXXXXX")"
+    cp -a "${src_dir}/." "${release_dir}/"
+    if [ -e "${active_link}" ] && [ ! -L "${active_link}" ]; then
+        mv "${active_link}" "${active_link}.bak-${stamp}"
+    fi
     ln -sfn "${release_dir}" "${tmp_link}"
     mv -Tf "${tmp_link}" "${active_link}"
 

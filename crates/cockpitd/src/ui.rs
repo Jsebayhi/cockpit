@@ -66,13 +66,24 @@ fn load_static_text(
     if !canonical_file.starts_with(&canonical_dir) {
         return Cow::Borrowed(embedded);
     }
-    let Ok(meta) = std::fs::metadata(&canonical_file) else {
+    let Ok(file) = std::fs::File::open(&canonical_file) else {
+        return Cow::Borrowed(embedded);
+    };
+    let Ok(meta) = file.metadata() else {
         return Cow::Borrowed(embedded);
     };
     if !meta.is_file() || meta.len() > MAX_EXTERNAL_STATIC_BYTES {
         return Cow::Borrowed(embedded);
     }
-    match std::fs::read_to_string(&canonical_file) {
+    let mut bytes = Vec::new();
+    let limit = MAX_EXTERNAL_STATIC_BYTES.saturating_add(1);
+    if std::io::Read::read_to_end(&mut std::io::Read::take(file, limit), &mut bytes).is_err() {
+        return Cow::Borrowed(embedded);
+    }
+    if bytes.len() as u64 > MAX_EXTERNAL_STATIC_BYTES {
+        return Cow::Borrowed(embedded);
+    }
+    match String::from_utf8(bytes) {
         Ok(content) => Cow::Owned(content),
         Err(_) => Cow::Borrowed(embedded),
     }

@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use cockpit_acp::actor::AcpReattachArgs;
 use cockpit_acp::shim::{write_shim_msg, AcpShimConfig, ShimClientMsg, ShimServerMsg};
-use cockpit_acp::{run_acp_shim, AcpHandle, PermissionReply, SHIM_PROTOCOL_VERSION};
+use cockpit_acp::{
+    read_transcript_page, run_acp_shim, AcpError, AcpHandle, PermissionReply, SHIM_PROTOCOL_VERSION,
+};
 use cockpit_core::SessionId;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -343,6 +345,13 @@ async fn in_flight_prompt_survives_detach_and_reattach() -> Result<(), Box<dyn s
     handle.detach().await;
     assert_eq!(exit_count.load(Ordering::SeqCst), 0);
 
+    let page = read_transcript_page(&transcripts_dir, session_id, None, 200)?;
+    assert!(!page.entries.iter().any(|entry| entry.kind == "error"));
+    assert!(!page.entries.iter().any(|entry| {
+        entry.kind == "permission_resolved"
+            && entry.payload.get("outcome").and_then(Value::as_str) == Some("cancelled")
+    }));
+
     let reattached = reattach_handle(
         session_id,
         &sock_path,
@@ -414,6 +423,13 @@ async fn pending_permission_survives_detach_and_reattach() -> Result<(), Box<dyn
     handle.detach().await;
     assert_eq!(exit_count.load(Ordering::SeqCst), 0);
 
+    let page = read_transcript_page(&transcripts_dir, session_id, None, 200)?;
+    assert!(!page.entries.iter().any(|entry| entry.kind == "error"));
+    assert!(!page.entries.iter().any(|entry| {
+        entry.kind == "permission_resolved"
+            && entry.payload.get("outcome").and_then(Value::as_str) == Some("cancelled")
+    }));
+
     let reattached = reattach_handle(
         session_id,
         &sock_path,
@@ -464,6 +480,36 @@ async fn pending_permission_survives_detach_and_reattach() -> Result<(), Box<dyn
 
     reattached.shutdown().await;
     let _ = tokio::time::timeout(Duration::from_secs(5), shim_task).await??;
+    assert!(!sock_path.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reattach_rejects_uninitialized_shim_and_terminates_it(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = ShortTempDir::new("uninit")?;
+    let state_dir = tmp.path().join("st");
+    let sock_path = tmp.path().join("sock").join("s.sock");
+    let transcripts_dir = tmp.path().join("tr");
+    let script = write_fake_acp_script(tmp.path(), &state_dir)?;
+    let shim_task = start_shim(sock_path.clone(), tmp.path().to_path_buf(), script).await?;
+
+    let err = AcpHandle::reattach_via_shim(AcpReattachArgs {
+        session_id: SessionId::new(),
+        command: "fake-acp".to_owned(),
+        cwd: tmp.path().to_path_buf(),
+        socket_path: sock_path.clone(),
+        transcripts_dir,
+        notify_cb: None,
+        on_exit: None,
+    })
+    .await
+    .err()
+    .ok_or("expected reattach to fail on uninitialized shim")?;
+    assert!(matches!(err, AcpError::Protocol(_)));
+
+    let res = tokio::time::timeout(Duration::from_secs(5), shim_task).await??;
+    assert!(res.is_ok());
     assert!(!sock_path.exists());
     Ok(())
 }

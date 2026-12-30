@@ -264,6 +264,7 @@ impl AcpRuntime {
     }
 
     pub async fn sweep_stale_shim_sockets(&self, live_ids: &HashSet<SessionId>) {
+        use std::os::unix::fs::FileTypeExt;
         let Some((shim_dir, _)) = self.shim.lock().ok().and_then(|g| g.clone()) else {
             return;
         };
@@ -275,8 +276,26 @@ impl AcpRuntime {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if name_str.ends_with(".sock") && !live_names.contains(name_str.as_ref()) {
-                let _ = std::fs::remove_file(entry.path());
+            if !name_str.ends_with(".sock") || live_names.contains(name_str.as_ref()) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_socket() {
+                continue;
+            }
+            match tokio::net::UnixStream::connect(&path).await {
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+                _ => {}
             }
         }
     }

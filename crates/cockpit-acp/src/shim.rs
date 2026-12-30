@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -20,10 +20,15 @@ pub const MAX_SHIM_RING_FRAMES: usize = 2048;
 pub const MAX_SHIM_RING_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_SHIM_STDERR_LINES: usize = 128;
 pub const MAX_SHIM_META_BYTES: usize = 512 * 1024;
+pub const MAX_SHIM_SERVER_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SHIM_CLIENT_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SHIM_STDERR_LINE_BYTES: usize = 16 * 1024;
 const SHIM_POST_EXIT_GRACE: Duration = Duration::from_secs(10);
-const SHIM_CLIENT_CHANNEL_CAPACITY: usize = 512;
+const SHIM_CLIENT_CHANNEL_CAPACITY: usize = MAX_SHIM_RING_FRAMES;
+const SHIM_STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const SHIM_STDOUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const SHIM_SHUTDOWN_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
+const SHIM_EXITED_SEND_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub struct AcpShimConfig {
@@ -103,7 +108,7 @@ impl ShimState {
         }
     }
 
-    fn push_stdout(&mut self, line: String) -> (u64, Option<mpsc::Sender<ShimServerMsg>>) {
+    fn push_stdout(&mut self, line: String) -> (u64, Option<(u64, mpsc::Sender<ShimServerMsg>)>) {
         let seq = self.next_seq;
         self.next_seq = seq.saturating_add(1);
         let len = line.len();
@@ -118,7 +123,11 @@ impl ShimState {
         }
         self.stdout_ring_bytes = self.stdout_ring_bytes.saturating_add(len);
         self.stdout_ring.push_back((seq, line, len));
-        (seq, self.active_client_tx.clone())
+        let client = self
+            .active_client_tx
+            .clone()
+            .map(|tx| (self.active_client_id, tx));
+        (seq, client)
     }
 
     fn push_stderr(&mut self, line: String) -> Option<mpsc::Sender<ShimServerMsg>> {
@@ -233,7 +242,9 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
     let (terminate_tx, mut terminate_rx) = mpsc::channel::<()>(1);
     let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel::<Option<i32>>();
 
-    spawn_child_stdout_task(stdout, Arc::clone(&state));
+    let (stdout_eof_tx, stdout_eof_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut stdout_eof_rx = Some(stdout_eof_rx);
+    spawn_child_stdout_task(stdout, Arc::clone(&state), stdout_eof_tx);
     spawn_child_stderr_task(stderr, Arc::clone(&state));
     spawn_child_wait_task(child, Arc::clone(&state), exit_tx);
 
@@ -270,6 +281,9 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
             }
             code_res = &mut exit_rx, if exit_grace.is_none() => {
                 let exit_code = code_res.ok().flatten();
+                if let Some(eof_rx) = stdout_eof_rx.take() {
+                    let _ = tokio::time::timeout(SHIM_STDOUT_DRAIN_TIMEOUT, eof_rx).await;
+                }
                 let client_tx = {
                     let mut guard = state.lock().await;
                     guard.exited = true;
@@ -277,7 +291,11 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
                     guard.active_client_tx.clone()
                 };
                 if let Some(tx) = client_tx {
-                    let _ = tx.try_send(ShimServerMsg::Exited { exit_code });
+                    let _ = tokio::time::timeout(
+                        SHIM_EXITED_SEND_TIMEOUT,
+                        tx.send(ShimServerMsg::Exited { exit_code }),
+                    )
+                    .await;
                 }
                 exit_grace = Some(Box::pin(tokio::time::sleep(SHIM_POST_EXIT_GRACE)));
             }
@@ -318,15 +336,24 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
     }
 
     if terminate_requested {
-        drop(stdin_arc.lock().await.take());
+        if let Ok(mut guard) =
+            tokio::time::timeout(SHIM_SHUTDOWN_LOCK_TIMEOUT, stdin_arc.lock()).await
+        {
+            drop(guard.take());
+        }
     }
     let _ = std::fs::remove_file(&config.socket_path);
     Ok(())
 }
 
 async fn prepare_socket_path(socket_path: &Path) -> Result<(), String> {
-    if !socket_path.exists() {
-        return Ok(());
+    let meta = match std::fs::symlink_metadata(socket_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(format!("failed to stat existing shim socket: {err}")),
+    };
+    if !meta.file_type().is_socket() {
+        return Err("existing path at shim socket location is not a unix socket".to_owned());
     }
     match UnixStream::connect(socket_path).await {
         Ok(_) => Err("shim socket is already owned by a live process".to_owned()),
@@ -343,7 +370,11 @@ async fn prepare_socket_path(socket_path: &Path) -> Result<(), String> {
     }
 }
 
-fn spawn_child_stdout_task(stdout: tokio::process::ChildStdout, state: Arc<Mutex<ShimState>>) {
+fn spawn_child_stdout_task(
+    stdout: tokio::process::ChildStdout,
+    state: Arc<Mutex<ShimState>>,
+    eof_tx: tokio::sync::oneshot::Sender<()>,
+) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::with_capacity(4096);
@@ -364,14 +395,23 @@ fn spawn_child_stdout_task(stdout: tokio::process::ChildStdout, state: Arc<Mutex
             if line.is_empty() {
                 continue;
             }
-            let (seq, client_tx) = {
+            let (seq, client) = {
                 let mut guard = state.lock().await;
                 guard.push_stdout(line.clone())
             };
-            if let Some(tx) = client_tx {
-                let _ = tx.try_send(ShimServerMsg::Stdout { seq, line });
+            if let Some((cid, tx)) = client {
+                if matches!(
+                    tx.try_send(ShimServerMsg::Stdout { seq, line }),
+                    Err(mpsc::error::TrySendError::Full(_))
+                ) {
+                    let mut guard = state.lock().await;
+                    if guard.active_client_id == cid {
+                        guard.active_client_tx = None;
+                    }
+                }
             }
         }
+        let _ = eof_tx.send(());
     });
 }
 
@@ -552,16 +592,29 @@ async fn run_client_loop(
         let Ok(msg) = serde_json::from_str::<ShimClientMsg>(trimmed) else {
             continue;
         };
+        let is_active = {
+            let guard = state.lock().await;
+            guard.active_client_id == client_id
+        };
+        if !is_active {
+            break;
+        }
         match msg {
             ShimClientMsg::Stdin { line } => {
-                let mut guard = stdin_arc.lock().await;
+                let Ok(mut guard) =
+                    tokio::time::timeout(SHIM_STDIN_WRITE_TIMEOUT, stdin_arc.lock()).await
+                else {
+                    break;
+                };
                 if let Some(child_stdin) = guard.as_mut() {
                     let mut bytes = line.into_bytes();
                     bytes.push(b'\n');
-                    if child_stdin.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                    if child_stdin.flush().await.is_err() {
+                    let write_res = tokio::time::timeout(SHIM_STDIN_WRITE_TIMEOUT, async {
+                        child_stdin.write_all(&bytes).await?;
+                        child_stdin.flush().await
+                    })
+                    .await;
+                    if !matches!(write_res, Ok(Ok(()))) {
                         break;
                     }
                 }
@@ -572,7 +625,11 @@ async fn run_client_loop(
                     .unwrap_or(usize::MAX);
                 if size <= MAX_SHIM_META_BYTES {
                     let mut guard = state.lock().await;
-                    guard.meta = Some(meta);
+                    if guard.active_client_id == client_id {
+                        guard.meta = Some(meta);
+                    }
+                } else {
+                    eprintln!("acp-shim: ignoring oversized SetMeta ({size} bytes)");
                 }
             }
             ShimClientMsg::Terminate => {

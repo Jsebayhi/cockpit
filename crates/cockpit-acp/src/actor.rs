@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +26,8 @@ use crate::protocol::{
     MAX_PROMPT_IMAGES,
 };
 use crate::shim::{
-    write_shim_msg, ShimClientMsg, ShimServerMsg, MAX_SHIM_STDERR_LINES, SHIM_PROTOCOL_VERSION,
+    write_shim_msg, ShimClientMsg, ShimServerMsg, MAX_SHIM_SERVER_LINE_BYTES,
+    MAX_SHIM_STDERR_LINES, SHIM_PROTOCOL_VERSION,
 };
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
@@ -173,7 +174,10 @@ pub type AcpNotifyCallback = Arc<dyn Fn(AcpNotifyEvent) + Send + Sync>;
 pub type AcpExitCallback = Arc<dyn Fn(SessionId, u64) + Send + Sync>;
 
 enum DispatcherMsg {
-    Incoming(IncomingMessage),
+    Incoming {
+        msg: IncomingMessage,
+        seq: Option<u64>,
+    },
     EndLoadReplay {
         epoch: u64,
         discard_ring: bool,
@@ -515,6 +519,7 @@ pub struct AcpHandle {
     instance_id: u64,
     writer: Arc<Mutex<Option<AcpTransportWriter>>>,
     is_shim: bool,
+    detached: Arc<AtomicBool>,
     next_id: Arc<Mutex<u64>>,
     pending_rpcs: PendingRpcMap,
     shared: Arc<Mutex<SharedState>>,
@@ -578,6 +583,7 @@ impl AcpHandle {
             instance_id,
             writer: writer_arc,
             is_shim: false,
+            detached: Arc::new(AtomicBool::new(false)),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -618,6 +624,9 @@ impl AcpHandle {
         {
             return Err(AcpError::Protocol("invalid ACP command or args".to_owned()));
         }
+        let store = TranscriptStore::open(&args.transcripts_dir, args.session_id)
+            .map_err(|e| AcpError::Io(e.to_string()))?;
+        let start_seq = store.last_seq();
         let mut cmd = build_acp_shim_command(
             &shim_exe,
             &socket_path,
@@ -661,9 +670,6 @@ impl AcpHandle {
             return Err(AcpError::AlreadyClosed);
         }
 
-        let store = TranscriptStore::open(&args.transcripts_dir, args.session_id)
-            .map_err(|e| AcpError::Io(e.to_string()))?;
-        let start_seq = store.last_seq();
         let cwd_str = args.cwd.to_string_lossy().into_owned();
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shared = Arc::new(Mutex::new(SharedState::new(
@@ -683,11 +689,13 @@ impl AcpHandle {
         let (done_tx, done_rx) = watch::channel(false);
         let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
 
+        let detached = Arc::new(AtomicBool::new(false));
         let handle = Self {
             session_id: args.session_id,
             instance_id,
             writer: writer_arc,
             is_shim: true,
+            detached: Arc::clone(&detached),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -710,6 +718,7 @@ impl AcpHandle {
             reader_tx.clone(),
             Arc::clone(&shared),
             stderr_ring,
+            detached,
         );
         spawn_dispatcher(
             dispatch_handle,
@@ -746,6 +755,7 @@ impl AcpHandle {
             meta,
             stderr_tail,
             exited,
+            gap,
             ..
         } = attached
         else {
@@ -754,12 +764,28 @@ impl AcpHandle {
             ));
         };
         if protocol_version != SHIM_PROTOCOL_VERSION {
+            let _ = write_shim_msg(&mut write_half, &ShimClientMsg::Terminate).await;
             return Err(AcpError::Protocol(format!(
                 "acp-shim protocol mismatch: got {protocol_version}, expected {SHIM_PROTOCOL_VERSION}"
             )));
         }
         if exited {
             return Err(AcpError::AlreadyClosed);
+        }
+
+        let Some(meta_val) = meta else {
+            let _ = write_shim_msg(&mut write_half, &ShimClientMsg::Terminate).await;
+            return Err(AcpError::Protocol(
+                "acp-shim session is uninitialized (missing metadata)".to_owned(),
+            ));
+        };
+        let parsed_meta = serde_json::from_value::<ShimSessionMeta>(meta_val)
+            .map_err(|err| AcpError::Protocol(format!("invalid acp-shim metadata: {err}")))?;
+        if parsed_meta.acp_session_id.trim().is_empty() {
+            let _ = write_shim_msg(&mut write_half, &ShimClientMsg::Terminate).await;
+            return Err(AcpError::Protocol(
+                "acp-shim session is uninitialized (empty acp_session_id)".to_owned(),
+            ));
         }
 
         let store = TranscriptStore::open(&args.transcripts_dir, args.session_id)
@@ -773,11 +799,19 @@ impl AcpHandle {
             start_seq,
             Vec::new(),
         );
-        let mut initial_next_id = 1_u64;
-        if let Some(meta_val) = meta {
-            if let Ok(parsed) = serde_json::from_value::<ShimSessionMeta>(meta_val) {
-                initial_next_id = parsed.next_rpc_id.max(1);
-                state.apply_shim_meta(parsed);
+        let initial_next_id = parsed_meta.next_rpc_id.max(1);
+        state.apply_shim_meta(parsed_meta);
+        if gap {
+            state.warnings.push(
+                "acp-shim replay buffer overflowed while detached; some events may be missing"
+                    .to_owned(),
+            );
+            if state.prompt_in_flight {
+                state.prompt_in_flight = false;
+                state.in_flight_prompt_rpc_id = None;
+                if state.status == "working" {
+                    state.status = "idle".to_owned();
+                }
             }
         }
         let in_flight_rpc_id = state.in_flight_prompt_rpc_id;
@@ -802,11 +836,13 @@ impl AcpHandle {
             None
         };
 
+        let detached = Arc::new(AtomicBool::new(false));
         let handle = Self {
             session_id: args.session_id,
             instance_id,
             writer: writer_arc,
             is_shim: true,
+            detached: Arc::clone(&detached),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -823,7 +859,14 @@ impl AcpHandle {
         let mut dispatch_handle = handle.clone();
         dispatch_handle.shutdown_tx = Arc::new(Mutex::new(None));
 
-        spawn_shim_reader(reader, pending_rpcs, reader_tx, shared, stderr_ring);
+        spawn_shim_reader(
+            reader,
+            pending_rpcs,
+            reader_tx,
+            shared,
+            stderr_ring,
+            detached,
+        );
         spawn_dispatcher(
             dispatch_handle,
             reader_rx,
@@ -840,13 +883,13 @@ impl AcpHandle {
     }
 
     pub async fn detach(&self) {
+        self.detached.store(true, Ordering::SeqCst);
         {
             let mut t_guard = self.transcript.lock().await;
             if let Some(store) = t_guard.as_mut() {
                 let _ = store.flush();
             }
         }
-        self.sync_shim_meta().await;
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
             let _ = tx.send(DispatcherStopMode::Detach);
         }
@@ -1846,7 +1889,10 @@ fn spawn_stdout_reader(
                 }
                 other => {
                     if reader_tx
-                        .send(DispatcherMsg::Incoming(other))
+                        .send(DispatcherMsg::Incoming {
+                            msg: other,
+                            seq: None,
+                        })
                         .await
                         .is_err()
                     {
@@ -2061,6 +2107,9 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
             ))),
             Err(_) => Err(AcpError::AlreadyClosed),
         };
+        if handle.detached.load(Ordering::SeqCst) {
+            return;
+        }
         match result {
             Ok(val) => {
                 let stop_reason = val
@@ -2185,7 +2234,7 @@ async fn read_next_shim_msg(
 ) -> Result<ShimServerMsg, AcpError> {
     tokio::time::timeout(timeout, async {
         loop {
-            let status = read_bounded_line(reader, buf, MAX_INCOMING_LINE_BYTES)
+            let status = read_bounded_line(reader, buf, MAX_SHIM_SERVER_LINE_BYTES)
                 .await
                 .map_err(|e| AcpError::Io(e.to_string()))?;
             match status {
@@ -2212,12 +2261,13 @@ fn spawn_shim_reader(
     reader_tx: mpsc::Sender<DispatcherMsg>,
     shared: Arc<Mutex<SharedState>>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
+    detached: Arc<AtomicBool>,
 ) {
     tokio::spawn(async move {
         let mut buf = Vec::with_capacity(4096);
         loop {
             let Ok(status) =
-                read_bounded_line(&mut reader, &mut buf, MAX_INCOMING_LINE_BYTES).await
+                read_bounded_line(&mut reader, &mut buf, MAX_SHIM_SERVER_LINE_BYTES).await
             else {
                 break;
             };
@@ -2236,21 +2286,29 @@ fn spawn_shim_reader(
             };
             match frame {
                 ShimServerMsg::Stdout { seq, line } => {
-                    {
+                    let trimmed_line = line.trim();
+                    if trimmed_line.is_empty() {
                         let mut guard = shared.lock().await;
                         if seq > guard.last_shim_seq {
                             guard.last_shim_seq = seq;
                         }
-                    }
-                    let trimmed_line = line.trim();
-                    if trimmed_line.is_empty() {
                         continue;
                     }
                     let Ok(msg) = parse_incoming_line(trimmed_line) else {
+                        let mut guard = shared.lock().await;
+                        if seq > guard.last_shim_seq {
+                            guard.last_shim_seq = seq;
+                        }
                         continue;
                     };
                     match msg {
                         IncomingMessage::Response { id, result, error } => {
+                            {
+                                let mut guard = shared.lock().await;
+                                if seq > guard.last_shim_seq {
+                                    guard.last_shim_seq = seq;
+                                }
+                            }
                             if let Some(tx) = pending_rpcs.lock().await.remove(&id) {
                                 let res = match error {
                                     Some(err) => Err(err),
@@ -2261,7 +2319,10 @@ fn spawn_shim_reader(
                         }
                         other => {
                             if reader_tx
-                                .send(DispatcherMsg::Incoming(other))
+                                .send(DispatcherMsg::Incoming {
+                                    msg: other,
+                                    seq: Some(seq),
+                                })
                                 .await
                                 .is_err()
                             {
@@ -2278,17 +2339,21 @@ fn spawn_shim_reader(
                     ring.push_back(line);
                 }
                 ShimServerMsg::Exited { exit_code } => {
-                    pending_rpcs.lock().await.clear();
-                    let _ = reader_tx
-                        .send(DispatcherMsg::ShimExited { exit_code })
-                        .await;
+                    if !detached.load(Ordering::SeqCst) {
+                        pending_rpcs.lock().await.clear();
+                        let _ = reader_tx
+                            .send(DispatcherMsg::ShimExited { exit_code })
+                            .await;
+                    }
                     return;
                 }
                 ShimServerMsg::Attached { .. } => {}
             }
         }
-        pending_rpcs.lock().await.clear();
-        let _ = reader_tx.send(DispatcherMsg::StdoutEof).await;
+        if !detached.load(Ordering::SeqCst) {
+            pending_rpcs.lock().await.clear();
+            let _ = reader_tx.send(DispatcherMsg::StdoutEof).await;
+        }
     });
 }
 
@@ -2315,13 +2380,23 @@ fn spawn_dispatcher(
                         break DispatcherStopMode::Terminate;
                     };
                     match msg {
-                        DispatcherMsg::Incoming(IncomingMessage::Notification { method, params }) => {
-                            handle.handle_notification(&method, params).await;
+                        DispatcherMsg::Incoming { msg, seq } => {
+                            match msg {
+                                IncomingMessage::Notification { method, params } => {
+                                    handle.handle_notification(&method, params).await;
+                                }
+                                IncomingMessage::ServerRequest { id, method, params } => {
+                                    handle.handle_server_request(id, &method, params).await;
+                                }
+                                IncomingMessage::Response { .. } => {}
+                            }
+                            if let Some(s) = seq {
+                                let mut guard = handle.shared.lock().await;
+                                if s > guard.last_shim_seq {
+                                    guard.last_shim_seq = s;
+                                }
+                            }
                         }
-                        DispatcherMsg::Incoming(IncomingMessage::ServerRequest { id, method, params }) => {
-                            handle.handle_server_request(id, &method, params).await;
-                        }
-                        DispatcherMsg::Incoming(IncomingMessage::Response { .. }) => {}
                         DispatcherMsg::EndLoadReplay {
                             epoch,
                             discard_ring,
@@ -2349,6 +2424,26 @@ fn spawn_dispatcher(
             }
         };
         if stop_mode == DispatcherStopMode::Detach {
+            while let Ok(msg) = reader_rx.try_recv() {
+                if let DispatcherMsg::Incoming { msg: incoming, seq } = msg {
+                    match incoming {
+                        IncomingMessage::Notification { method, params } => {
+                            handle.handle_notification(&method, params).await;
+                        }
+                        IncomingMessage::ServerRequest { id, method, params } => {
+                            handle.handle_server_request(id, &method, params).await;
+                        }
+                        IncomingMessage::Response { .. } => {}
+                    }
+                    if let Some(s) = seq {
+                        let mut guard = handle.shared.lock().await;
+                        if s > guard.last_shim_seq {
+                            guard.last_shim_seq = s;
+                        }
+                    }
+                }
+            }
+            handle.sync_shim_meta().await;
             {
                 let mut guard = handle.writer.lock().await;
                 drop(guard.take());
