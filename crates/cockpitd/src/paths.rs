@@ -37,6 +37,17 @@ fn xdg_cache_base() -> Option<PathBuf> {
         })
 }
 
+fn xdg_data_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
+        })
+}
+
 /// Resolves `$XDG_CONFIG_HOME/cockpit` (fallback `$HOME/.config/cockpit`).
 #[must_use]
 pub fn cockpit_config_dir() -> Option<PathBuf> {
@@ -67,12 +78,30 @@ pub fn whiteboard_cache_dir() -> Option<PathBuf> {
     cockpit_cache_dir().map(|base| base.join("whiteboards"))
 }
 
+#[must_use]
+pub fn cockpit_data_dir() -> Option<PathBuf> {
+    xdg_data_base().map(|base| base.join("cockpit"))
+}
+
+#[must_use]
+pub fn resolve_static_dir() -> Option<PathBuf> {
+    std::env::var_os("COCKPIT_STATIC_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| cockpit_data_dir().map(|base| base.join("static")))
+}
+
 /// Resolves `$XDG_RUNTIME_DIR/cockpit`.
 #[must_use]
 pub fn runtime_cockpit_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .map(|base| PathBuf::from(base).join("cockpit"))
+}
+
+#[must_use]
+pub fn acp_shim_runtime_dir() -> Option<PathBuf> {
+    runtime_cockpit_dir().map(|base| base.join("acp"))
 }
 
 /// Resolves and creates `$XDG_CONFIG_HOME/cockpit`.

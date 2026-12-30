@@ -132,6 +132,9 @@ release: dev-up
 deploy:
     ./scripts/deploy.sh
 
+deploy-ui:
+    ./scripts/deploy.sh --ui-only
+
 # Trigger transactional GitHub Actions Release pipeline via temporary `vX.Y.Z-release` tag
 ship bump="patch":
     ./scripts/ship.sh {{bump}}

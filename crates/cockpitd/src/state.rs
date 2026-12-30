@@ -121,6 +121,7 @@ pub struct AppState {
     pub acp: Arc<cockpit_acp::AcpRuntime>,
     pub transcripts_dir: PathBuf,
     pub permission_notified: Mutex<HashSet<uuid::Uuid>>,
+    pub static_dir: Option<PathBuf>,
 }
 
 fn read_idle_threshold_secs() -> u64 {
@@ -182,6 +183,7 @@ impl AppState {
             acp,
             transcripts_dir,
             permission_notified: Mutex::new(HashSet::new()),
+            static_dir: crate::paths::resolve_static_dir(),
         }
     }
 
@@ -223,6 +225,12 @@ impl AppState {
         if let Ok(mut locks) = self.lifecycle_locks.lock() {
             locks.retain(|sid, w| !ids.contains(sid) && w.strong_count() > 0);
         }
+    }
+
+    #[must_use]
+    pub fn with_static_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.static_dir = dir;
+        self
     }
 
     /// Overrides the Whiteboard cache root (used by hermetic integration tests).

@@ -1,9 +1,16 @@
 //! Embedded responsive Phone-First & Desktop UI served directly by `cockpitd`.
 
-use axum::extract::Path as AxumPath;
+use std::borrow::Cow;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 
+use crate::state::AppState;
+
+const MAX_EXTERNAL_STATIC_BYTES: u64 = 5 * 1024 * 1024;
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const SW_JS: &str = include_str!("../static/sw.js");
 
@@ -42,25 +49,37 @@ const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
   <line x1="98" y1="120" x2="140" y2="120" stroke="#3fb950" stroke-width="12" stroke-linecap="round"/>
 </svg>"##;
 
-pub async fn index() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_SECURITY_POLICY, CSP_HEADER),
-            (header::REFERRER_POLICY, "no-referrer"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (
-                header::HeaderName::from_static("cross-origin-opener-policy"),
-                "same-origin",
-            ),
-        ],
-        Html(INDEX_HTML),
-    )
+fn load_static_text(
+    static_dir: Option<&Path>,
+    rel_path: &str,
+    embedded: &'static str,
+) -> Cow<'static, str> {
+    let Some(dir) = static_dir else {
+        return Cow::Borrowed(embedded);
+    };
+    let Ok(canonical_dir) = std::fs::canonicalize(dir) else {
+        return Cow::Borrowed(embedded);
+    };
+    let Ok(canonical_file) = std::fs::canonicalize(canonical_dir.join(rel_path)) else {
+        return Cow::Borrowed(embedded);
+    };
+    if !canonical_file.starts_with(&canonical_dir) {
+        return Cow::Borrowed(embedded);
+    }
+    let Ok(meta) = std::fs::metadata(&canonical_file) else {
+        return Cow::Borrowed(embedded);
+    };
+    if !meta.is_file() || meta.len() > MAX_EXTERNAL_STATIC_BYTES {
+        return Cow::Borrowed(embedded);
+    }
+    match std::fs::read_to_string(&canonical_file) {
+        Ok(content) => Cow::Owned(content),
+        Err(_) => Cow::Borrowed(embedded),
+    }
 }
 
-pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
-    let (content_type, body): (&'static str, &'static str) = match path.as_str() {
+fn lookup_embedded_asset(rel_path: &str) -> Option<(&'static str, &'static str)> {
+    let entry = match rel_path {
         "css/tokens.css" => (
             "text/css; charset=utf-8",
             include_str!("../static/css/tokens.css"),
@@ -177,8 +196,37 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("../static/js/acp.js"),
         ),
-        _ => return StatusCode::NOT_FOUND.into_response(),
+        _ => return None,
     };
+    Some(entry)
+}
+
+pub async fn index(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    let body = load_static_text(app.static_dir.as_deref(), "index.html", INDEX_HTML);
+    (
+        [
+            (header::CONTENT_SECURITY_POLICY, CSP_HEADER),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (
+                header::HeaderName::from_static("cross-origin-opener-policy"),
+                "same-origin",
+            ),
+        ],
+        Html(body),
+    )
+}
+
+pub async fn static_asset(
+    State(app): State<Arc<AppState>>,
+    AxumPath(path): AxumPath<String>,
+) -> Response {
+    let Some((content_type, embedded)) = lookup_embedded_asset(path.as_str()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let body = load_static_text(app.static_dir.as_deref(), path.as_str(), embedded);
 
     (
         [
@@ -191,34 +239,41 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
         .into_response()
 }
 
-pub async fn manifest() -> impl IntoResponse {
+pub async fn manifest(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    let body = load_static_text(
+        app.static_dir.as_deref(),
+        "manifest.webmanifest",
+        MANIFEST_JSON,
+    );
     (
         [
             (header::CONTENT_TYPE, "application/manifest+json"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        MANIFEST_JSON,
+        body,
     )
 }
 
-pub async fn icon_svg() -> impl IntoResponse {
+pub async fn icon_svg(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    let body = load_static_text(app.static_dir.as_deref(), "icon.svg", ICON_SVG);
     (
         [
             (header::CONTENT_TYPE, "image/svg+xml"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        ICON_SVG,
+        body,
     )
 }
 
-pub async fn service_worker() -> impl IntoResponse {
+pub async fn service_worker(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    let body = load_static_text(app.static_dir.as_deref(), "sw.js", SW_JS);
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        SW_JS,
+        body,
     )
 }
 
@@ -226,8 +281,8 @@ pub async fn service_worker() -> impl IntoResponse {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn all_static_assets_on_disk_are_served_and_csp_covers_cdn_scripts(
+    #[test]
+    fn all_static_assets_on_disk_are_served_and_csp_covers_cdn_scripts(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let static_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         for sub in ["css", "js"] {
@@ -240,11 +295,9 @@ mod tests {
                         .and_then(|n| n.to_str())
                         .ok_or("non-utf8 static filename")?;
                     let rel = format!("{sub}/{fname}");
-                    let resp = static_asset(AxumPath(rel.clone())).await;
-                    assert_eq!(
-                        resp.status(),
-                        StatusCode::OK,
-                        "static/{rel} exists on disk but is missing from ui::static_asset"
+                    assert!(
+                        lookup_embedded_asset(&rel).is_some(),
+                        "static/{rel} exists on disk but is missing from ui::lookup_embedded_asset"
                     );
                 }
             }
@@ -266,6 +319,51 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn load_static_text_overrides_falls_back_and_rejects_escape(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("cockpit-ui-test-{}", uuid::Uuid::new_v4()));
+        let static_dir = root.join("static");
+        let outside_dir = root.join("outside");
+        std::fs::create_dir_all(static_dir.join("js"))?;
+        std::fs::create_dir_all(&outside_dir)?;
+
+        std::fs::write(static_dir.join("index.html"), "<html>override</html>")?;
+        std::fs::write(static_dir.join("js/app.js"), "console.log('override');")?;
+        assert_eq!(
+            load_static_text(Some(&static_dir), "index.html", INDEX_HTML),
+            "<html>override</html>"
+        );
+        assert_eq!(
+            load_static_text(Some(&static_dir), "js/app.js", "embedded"),
+            "console.log('override');"
+        );
+        assert_eq!(
+            load_static_text(Some(&static_dir), "js/missing.js", "embedded"),
+            "embedded"
+        );
+
+        let secret_file = outside_dir.join("secret.js");
+        std::fs::write(&secret_file, "secret")?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret_file, static_dir.join("js/escape.js"))?;
+            assert_eq!(
+                load_static_text(Some(&static_dir), "js/escape.js", "embedded"),
+                "embedded"
+            );
+        }
+        assert_eq!(
+            load_static_text(Some(&static_dir), "../outside/secret.js", "embedded"),
+            "embedded"
+        );
+        assert!(lookup_embedded_asset("../etc/passwd").is_none());
+        assert!(lookup_embedded_asset("js/unknown.js").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 }
