@@ -17,10 +17,11 @@ use crate::process::{build_acp_command, AcpChildProcess};
 use crate::protocol::{
     initialize_params, parse_incoming_line, permission_cancelled_result,
     permission_selected_result, read_bounded_line, redact_json_value, redact_sensitive,
-    session_cancel_params, session_load_params, session_new_params, session_prompt_params,
-    session_set_config_option_params, session_set_mode_params, session_set_model_params,
-    AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcError, JsonRpcNotification,
-    JsonRpcRequest, JsonRpcResponse, MAX_INCOMING_LINE_BYTES, MAX_PROMPT_IMAGES,
+    session_cancel_params, session_list_params, session_load_params, session_new_params,
+    session_prompt_params, session_set_config_option_params, session_set_mode_params,
+    session_set_model_params, AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcError,
+    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, MAX_INCOMING_LINE_BYTES,
+    MAX_PROMPT_IMAGES,
 };
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
@@ -53,6 +54,8 @@ pub enum AcpError {
     InvalidConfig(String),
     #[error("maximum live acp sessions reached ({0})")]
     LimitReached(usize),
+    #[error("acp capability not supported: {0}")]
+    UnsupportedCapability(String),
     #[error("acp session already closed")]
     AlreadyClosed,
     #[error("acp protocol error: {0}")]
@@ -97,6 +100,13 @@ pub struct TokenUsage {
     pub context_limit: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpCapabilities {
+    pub supports_image_prompt: bool,
+    pub supports_load_session: bool,
+    pub supports_list_sessions: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpSnapshot {
     pub session_id: SessionId,
@@ -112,6 +122,9 @@ pub struct AcpSnapshot {
     pub available_commands: Vec<Value>,
     pub token_usage: TokenUsage,
     pub supports_image_prompt: bool,
+    pub supports_load_session: bool,
+    pub supports_list_sessions: bool,
+    pub latest_plan: Option<Value>,
     pub pending_permissions: Vec<PendingPermissionView>,
     pub recent_events: Vec<AcpEvent>,
     pub last_seq: u64,
@@ -173,6 +186,7 @@ struct SharedState {
     session_id: SessionId,
     acp_session_id: String,
     command: String,
+    cwd: String,
     status: String,
     current_model: Option<String>,
     available_models: Vec<Value>,
@@ -183,6 +197,9 @@ struct SharedState {
     available_commands: Vec<Value>,
     token_usage: TokenUsage,
     supports_image_prompt: bool,
+    supports_load_session: bool,
+    supports_list_sessions: bool,
+    latest_plan: Option<Value>,
     pending_permissions: HashMap<Uuid, PendingPermission>,
     ring: VecDeque<(AcpEvent, usize)>,
     ring_bytes: usize,
@@ -194,11 +211,18 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn new(session_id: SessionId, command: String, start_seq: u64, warnings: Vec<String>) -> Self {
+    fn new(
+        session_id: SessionId,
+        command: String,
+        cwd: String,
+        start_seq: u64,
+        warnings: Vec<String>,
+    ) -> Self {
         Self {
             session_id,
             acp_session_id: String::new(),
             command,
+            cwd,
             status: "idle".to_owned(),
             current_model: None,
             available_models: Vec::new(),
@@ -209,6 +233,9 @@ impl SharedState {
             available_commands: Vec::new(),
             token_usage: TokenUsage::default(),
             supports_image_prompt: false,
+            supports_load_session: false,
+            supports_list_sessions: false,
+            latest_plan: None,
             pending_permissions: HashMap::new(),
             ring: VecDeque::new(),
             ring_bytes: 0,
@@ -293,6 +320,9 @@ impl SharedState {
             available_commands: self.available_commands.clone(),
             token_usage: self.token_usage.clone(),
             supports_image_prompt: self.supports_image_prompt,
+            supports_load_session: self.supports_load_session,
+            supports_list_sessions: self.supports_list_sessions,
+            latest_plan: self.latest_plan.clone(),
             pending_permissions: self
                 .pending_permissions
                 .values()
@@ -381,10 +411,12 @@ impl AcpHandle {
             .map_err(|e| AcpError::Io(e.to_string()))?;
         let start_seq = store.last_seq();
 
+        let cwd_str = args.cwd.to_string_lossy().into_owned();
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shared = Arc::new(Mutex::new(SharedState::new(
             args.session_id,
             args.command,
+            cwd_str.clone(),
             start_seq,
             Vec::new(),
         )));
@@ -429,18 +461,29 @@ impl AcpHandle {
                 return Err(err);
             }
         };
-        let supports_image_prompt = init_val
-            .get("agentCapabilities")
+        let caps = init_val.get("agentCapabilities");
+        let supports_image_prompt = caps
             .and_then(|c| c.get("promptCapabilities"))
             .and_then(|p| p.get("image"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let session_caps = caps.and_then(|c| {
+            c.get("sessionCapabilities")
+                .or_else(|| c.get("session_capabilities"))
+        });
+        let supports_load_session = caps
+            .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || session_caps.and_then(|sc| sc.get("load")).is_some();
+        let supports_list_sessions = session_caps.and_then(|sc| sc.get("list")).is_some();
         {
             let mut guard = handle.shared.lock().await;
             guard.supports_image_prompt = supports_image_prompt;
+            guard.supports_load_session = supports_load_session;
+            guard.supports_list_sessions = supports_list_sessions;
         }
 
-        let cwd_str = args.cwd.to_string_lossy().into_owned();
         let mut warnings = Vec::new();
         let acp_session_id = if let Some(prev_id) = args
             .resume_acp_session_id
@@ -949,6 +992,81 @@ impl AcpHandle {
         Ok(())
     }
 
+    pub async fn load_session(&self, target_acp_session_id: String) -> Result<String, AcpError> {
+        if target_acp_session_id.is_empty()
+            || target_acp_session_id.len() > 256
+            || target_acp_session_id.chars().any(char::is_control)
+        {
+            return Err(AcpError::InvalidConfig("invalid acp session id".to_owned()));
+        }
+        let cwd = {
+            let guard = self.shared.lock().await;
+            if guard.closed {
+                return Err(AcpError::AlreadyClosed);
+            }
+            if guard.prompt_in_flight {
+                return Err(AcpError::Busy);
+            }
+            if !guard.supports_load_session {
+                return Err(AcpError::UnsupportedCapability("loadSession".to_owned()));
+            }
+            guard.cwd.clone()
+        };
+        let val = self
+            .control_rpc(
+                "session/load",
+                Some(session_load_params(&target_acp_session_id, &cwd)),
+            )
+            .await?;
+        self.ingest_session_metadata(&val).await;
+        {
+            let mut guard = self.shared.lock().await;
+            guard.acp_session_id = target_acp_session_id.clone();
+            guard.latest_plan = None;
+            guard.pending_permissions.clear();
+            guard.status = "idle".to_owned();
+            guard.ring.clear();
+            guard.ring_bytes = 0;
+            let mut t_guard = self.transcript.lock().await;
+            guard.push_event(
+                "session_loaded",
+                json!({ "acp_session_id": target_acp_session_id }),
+                &self.broadcast_tx,
+                &mut t_guard,
+            );
+            if let Some(cb) = &self.notify_cb {
+                cb(AcpNotifyEvent::ResumeIdUpdated {
+                    session_id: self.session_id,
+                    acp_session_id: target_acp_session_id.clone(),
+                });
+            }
+        }
+        Ok(target_acp_session_id)
+    }
+
+    pub async fn list_agent_sessions(&self) -> Result<Value, AcpError> {
+        let cwd = {
+            let guard = self.shared.lock().await;
+            if guard.closed {
+                return Err(AcpError::AlreadyClosed);
+            }
+            if !guard.supports_list_sessions {
+                return Err(AcpError::UnsupportedCapability("session/list".to_owned()));
+            }
+            guard.cwd.clone()
+        };
+        let mut val = self
+            .control_rpc("session/list", Some(session_list_params(&cwd)))
+            .await?;
+        redact_json_value(&mut val);
+        if let Some(arr) = val.get_mut("sessions").and_then(Value::as_array_mut) {
+            arr.truncate(100);
+        } else if let Some(arr) = val.as_array_mut() {
+            arr.truncate(100);
+        }
+        Ok(val)
+    }
+
     pub async fn shutdown(&self) {
         {
             let mut guard = self.shared.lock().await;
@@ -1133,6 +1251,25 @@ impl AcpHandle {
             }
             "usage_update" => {
                 apply_usage_fields(&mut guard.token_usage, &update);
+            }
+            "plan" => {
+                let entries = update
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .map(|arr| cap_and_redact_array(arr));
+                match entries {
+                    Some(list) if !list.is_empty() => {
+                        let mut plan_obj = update.clone();
+                        redact_json_value(&mut plan_obj);
+                        if let Some(map) = plan_obj.as_object_mut() {
+                            map.insert("entries".to_owned(), Value::Array(list));
+                        }
+                        guard.latest_plan = Some(plan_obj);
+                    }
+                    _ => {
+                        guard.latest_plan = None;
+                    }
+                }
             }
             _ => {}
         }

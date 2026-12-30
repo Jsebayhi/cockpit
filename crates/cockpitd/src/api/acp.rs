@@ -40,6 +40,11 @@ pub struct AcpInlineImage {
 }
 
 #[derive(Deserialize)]
+pub struct AcpLoadSessionRequest {
+    pub acp_session_id: String,
+}
+
+#[derive(Deserialize)]
 pub struct AcpPromptRequest {
     #[serde(default)]
     pub text: String,
@@ -71,6 +76,9 @@ fn map_acp_error(err: AcpError) -> ApiError {
             ApiError::new(StatusCode::BAD_REQUEST, err.to_string())
         }
         AcpError::LimitReached(_) => ApiError::new(StatusCode::TOO_MANY_REQUESTS, err.to_string()),
+        AcpError::UnsupportedCapability(_) => {
+            ApiError::new(StatusCode::NOT_IMPLEMENTED, err.to_string())
+        }
         AcpError::Protocol(_) | AcpError::Io(_) => {
             ApiError::new(StatusCode::BAD_GATEWAY, err.to_string())
         }
@@ -436,4 +444,31 @@ pub async fn post_acp_config(
         .await;
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     Ok(Json(snapshot))
+}
+
+pub async fn post_acp_load(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<AcpLoadSessionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let session_id = SessionId(raw_id);
+    let handle = resolve_live_acp_handle(&app, session_id).await?;
+    let loaded_id = handle
+        .load_session(req.acp_session_id.trim().to_owned())
+        .await
+        .map_err(map_acp_error)?;
+    app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "acp_session_id": loaded_id
+    })))
+}
+
+pub async fn get_acp_sessions(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
+    let list = handle.list_agent_sessions().await.map_err(map_acp_error)?;
+    Ok(Json(list))
 }

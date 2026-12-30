@@ -244,6 +244,13 @@ pub fn session_load_params(session_id: &str, cwd: &str) -> Value {
 }
 
 #[must_use]
+pub fn session_list_params(cwd: &str) -> Value {
+    json!({
+        "cwd": cwd
+    })
+}
+
+#[must_use]
 pub fn session_prompt_text_params(session_id: &str, text: &str) -> Value {
     json!({
         "sessionId": session_id,

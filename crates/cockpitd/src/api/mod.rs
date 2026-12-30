@@ -24,8 +24,9 @@ use crate::files::FileApiError;
 use crate::state::{RuntimeTaskError, StateLockError, StateMutateError};
 
 pub use acp::{
-    get_acp_events_sse, get_acp_snapshot, get_acp_transcript, post_acp_cancel, post_acp_config,
-    post_acp_permission, post_acp_prompt, AcpEventsQuery, AcpPromptRequest, AcpTranscriptQuery,
+    get_acp_events_sse, get_acp_sessions, get_acp_snapshot, get_acp_transcript, post_acp_cancel,
+    post_acp_config, post_acp_load, post_acp_permission, post_acp_prompt, AcpEventsQuery,
+    AcpLoadSessionRequest, AcpPromptRequest, AcpTranscriptQuery,
 };
 pub use archives::{
     delete_archived_session, list_archives, resume_archived_session, ArchiveSearchQuery,

@@ -5,7 +5,7 @@ pub mod protocol;
 pub mod transcript;
 
 pub use actor::{
-    AcpConfigUpdate, AcpError, AcpEvent, AcpHandle, AcpNotifyEvent, AcpSnapshot,
+    AcpCapabilities, AcpConfigUpdate, AcpError, AcpEvent, AcpHandle, AcpNotifyEvent, AcpSnapshot,
     PendingPermissionView, PermissionOptionView, PermissionReply, TokenUsage,
 };
 pub use manager::{AcpRuntime, AcpSessionLaunch, AcpStartResult, MAX_LIVE_ACP_SESSIONS};

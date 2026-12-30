@@ -275,6 +275,11 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             "/api/v1/sessions/{id}/acp/config",
             post(api::post_acp_config),
         )
+        .route("/api/v1/sessions/{id}/acp/load", post(api::post_acp_load))
+        .route(
+            "/api/v1/sessions/{id}/acp/sessions",
+            get(api::get_acp_sessions),
+        )
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&app_state),
             api::enforce_channel_auth,

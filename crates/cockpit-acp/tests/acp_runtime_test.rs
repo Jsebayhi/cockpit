@@ -944,3 +944,174 @@ async fn send_prompt_with_images_fallback_mode_and_missing_fallback_error(
     handle.shutdown().await;
     Ok(())
 }
+
+async fn spawn_caps_mock(
+    tmp: &TempDir,
+    caps_json: &str,
+) -> Result<AcpHandle, Box<dyn std::error::Error>> {
+    let script_path = tmp.path().join("mock_caps.sh");
+    let script = format!(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentCapabilities":{caps_json}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"cap-sess-1"}}}}\n' "$id"
+      ;;
+    *'"method":"session/list"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessions":[{{"sessionId":"s-1","title":"Demo Bearer secret123"}},{{"sessionId":"s-2","title":"Other"}}]}}}}\n' "$id"
+      ;;
+    *'"method":"session/load"'*)
+      target=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"%s"}}}}\n' "$id" "$target"
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *'"text":"plan-and-flood"'*)
+          printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"plan","entries":[{{"content":"step 1","status":"in_progress"}}]}}}}}}\n'
+          i=1
+          while [ "$i" -le 520 ]; do
+            printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"chunk %d"}}}}}}}}\n' "$i"
+            i=$((i + 1))
+          done
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+          ;;
+        *'"text":"clear-plan"'*)
+          printf '{{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"plan","entries":[]}}}}}}\n'
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+          ;;
+        *'"text":"slow"'*)
+          sleep 0.4
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+          ;;
+        *)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id"
+          ;;
+      esac
+      ;;
+  esac
+done
+"#
+    );
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let (handle, _warnings) = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-caps".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await?;
+    Ok(handle)
+}
+
+#[tokio::test]
+async fn capabilities_load_list_and_plan_cache_survives_eviction(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("caps-full")?;
+    let handle = spawn_caps_mock(
+        &tmp,
+        r#"{"loadSession":true,"sessionCapabilities":{"list":{},"load":{}}}"#,
+    )
+    .await?;
+    let snap = handle.snapshot().await;
+    assert!(snap.supports_load_session);
+    assert!(snap.supports_list_sessions);
+    assert!(snap.latest_plan.is_none());
+
+    let sessions_val = handle.list_agent_sessions().await?;
+    let sessions_json = serde_json::to_string(&sessions_val)?;
+    assert!(!sessions_json.contains("secret123"));
+    assert!(sessions_json.contains("s-1"));
+
+    handle.send_prompt("plan-and-flood").await?;
+    for _ in 0..40 {
+        let s = handle.snapshot().await;
+        if s.status == "idle" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let after_flood = handle.snapshot().await;
+    assert!(after_flood.latest_plan.is_some());
+    assert!(after_flood.recent_events.iter().all(|e| e.kind != "plan"));
+
+    handle.send_prompt("clear-plan").await?;
+    for _ in 0..20 {
+        let s = handle.snapshot().await;
+        if s.status == "idle" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(handle.snapshot().await.latest_plan.is_none());
+
+    let bad = handle.load_session("bad\nid".to_owned()).await;
+    assert!(matches!(bad, Err(AcpError::InvalidConfig(_))));
+    let empty = handle.load_session(String::new()).await;
+    assert!(matches!(empty, Err(AcpError::InvalidConfig(_))));
+
+    handle.send_prompt("slow").await?;
+    let busy = handle.load_session("target-2".to_owned()).await;
+    assert!(matches!(busy, Err(AcpError::Busy)));
+    for _ in 0..30 {
+        if handle.snapshot().await.status == "idle" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    let loaded = handle.load_session("target-2".to_owned()).await?;
+    assert_eq!(loaded, "target-2");
+    let after_load = handle.snapshot().await;
+    assert_eq!(after_load.acp_session_id, "target-2");
+    assert!(after_load
+        .recent_events
+        .iter()
+        .any(|e| e.kind == "session_loaded"));
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_capabilities_return_error() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("caps-none")?;
+    let handle = spawn_caps_mock(&tmp, r#"{}"#).await?;
+    let snap = handle.snapshot().await;
+    assert!(!snap.supports_load_session);
+    assert!(!snap.supports_list_sessions);
+
+    assert!(matches!(
+        handle.list_agent_sessions().await,
+        Err(AcpError::UnsupportedCapability(_))
+    ));
+    assert!(matches!(
+        handle.load_session("other-id".to_owned()).await,
+        Err(AcpError::UnsupportedCapability(_))
+    ));
+    handle.shutdown().await;
+    Ok(())
+}
