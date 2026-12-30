@@ -1,4 +1,4 @@
-function el(tag, className, text) {
+export function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = String(text);
@@ -176,7 +176,7 @@ export function buildUnifiedDiffLines(oldText, newText) {
   return lines;
 }
 
-function extractToolDiffs(payload) {
+export function extractToolDiffs(payload) {
   const content = Array.isArray(payload && payload.content) ? payload.content : [];
   return content.filter((item) => item && item.type === "diff");
 }
@@ -195,7 +195,7 @@ function extractToolTextOutputs(payload) {
   return texts;
 }
 
-function extractToolPath(payload) {
+export function extractToolPath(payload) {
   if (!payload) return null;
   if (Array.isArray(payload.locations) && payload.locations.length > 0) {
     const loc = payload.locations[0];
@@ -345,6 +345,147 @@ export function renderMessageBubble(role, text, images = []) {
     box.appendChild(content);
   }
   return box;
+}
+
+export function classifyToolKind(payload) {
+  const kind = String((payload && payload.kind) || "").toLowerCase();
+  const title = String((payload && payload.title) || "").toLowerCase();
+  const probe = `${kind} ${title}`;
+  if (/(edit|write|patch|replace|create|delete|modify)/.test(probe)) return "edit";
+  if (/(read|view|open|cat|stat|list_dir|ls)/.test(probe)) return "read";
+  if (/(search|grep|find|glob|rg|locate)/.test(probe)) return "search";
+  if (/(bash|shell|exec|command|terminal|run|cmd)/.test(probe)) return "shell";
+  return "other";
+}
+
+export function createTurnBlock(turnNumber, label, statusText, isActive) {
+  const section = el("section", isActive ? "acp-turn-block active" : "acp-turn-block");
+  section.dataset.turnIndex = String(turnNumber);
+  const hdr = el("div", "acp-turn-hdr");
+  const title = el("span", "acp-turn-title", label);
+  hdr.appendChild(title);
+  if (statusText) {
+    hdr.appendChild(el("span", "acp-turn-status", statusText));
+  }
+  section.appendChild(hdr);
+  const body = el("div", "acp-turn-body");
+  section.appendChild(body);
+  return { section, body };
+}
+
+export function createToolBurstStrip(entries, burstKey, savedOpen, getSavedOpen, onToggle, onOpenFile) {
+  const details = el("details", "acp-burst");
+  details.dataset.cardKey = burstKey;
+  const counts = { read: 0, edit: 0, shell: 0, search: 0, other: 0 };
+  const filePaths = [];
+  const seenFiles = new Set();
+  let thoughtCount = 0;
+  let hasFailure = false;
+  for (const entry of entries) {
+    if (entry.kind === "thought") {
+      thoughtCount += 1;
+      continue;
+    }
+    const p = entry.payload || {};
+    if (String(p.status || "") === "failed") hasFailure = true;
+    const cat = classifyToolKind(p);
+    counts[cat] += 1;
+    const fp = extractToolPath(p);
+    if (fp && !seenFiles.has(fp)) {
+      seenFiles.add(fp);
+      filePaths.push(fp);
+    }
+  }
+  if (savedOpen !== undefined) details.open = savedOpen;
+  else if (hasFailure) details.open = true;
+
+  const summary = el("summary", hasFailure ? "acp-burst-summary has-failure" : "acp-burst-summary");
+  const left = el("span", "acp-burst-left");
+  left.appendChild(el("span", "acp-burst-icon", hasFailure ? "⚠" : "⚡"));
+  const parts = [];
+  if (thoughtCount > 0) parts.push(`${thoughtCount} thought`);
+  for (const key of ["read", "edit", "search", "shell", "other"]) {
+    if (counts[key] > 0) parts.push(`${counts[key]} ${key}`);
+  }
+  left.appendChild(el("span", "acp-burst-counts", parts.join(" · ") || `${entries.length} steps`));
+  summary.appendChild(left);
+
+  if (filePaths.length > 0) {
+    const filesWrap = el("span", "acp-burst-files");
+    for (const fp of filePaths.slice(0, 4)) {
+      const base = fp.split("/").pop() || fp;
+      const pill = el("button", "acp-file-pill", base);
+      pill.type = "button";
+      pill.title = fp;
+      pill.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof onOpenFile === "function") onOpenFile(fp);
+      });
+      filesWrap.appendChild(pill);
+    }
+    if (filePaths.length > 4) {
+      filesWrap.appendChild(el("span", "acp-burst-more", `+${filePaths.length - 4}`));
+    }
+    summary.appendChild(filesWrap);
+  }
+  details.appendChild(summary);
+
+  const body = el("div", "acp-burst-body");
+  entries.forEach((entry, idx) => {
+    if (entry.kind === "thought") {
+      const card = renderThoughtCard(entry.text || "");
+      const key = `thought:${entry.seq ?? `${burstKey}:${idx}`}`;
+      card.dataset.cardKey = key;
+      const innerSaved = typeof getSavedOpen === "function" ? getSavedOpen(key) : undefined;
+      if (innerSaved !== undefined) card.open = innerSaved;
+      if (typeof onToggle === "function") {
+        card.addEventListener("toggle", () => onToggle(key, card.open));
+      }
+      body.appendChild(card);
+    } else if (entry.kind === "tool") {
+      const card = renderToolCard(entry.payload, onOpenFile);
+      const key = `tool:${entry.toolCallId || entry.seq || `${burstKey}:${idx}`}`;
+      card.dataset.cardKey = key;
+      const innerSaved = typeof getSavedOpen === "function" ? getSavedOpen(key) : undefined;
+      if (innerSaved !== undefined) card.open = innerSaved;
+      if (typeof onToggle === "function") {
+        card.addEventListener("toggle", () => onToggle(key, card.open));
+      }
+      body.appendChild(card);
+    }
+  });
+  details.appendChild(body);
+  if (typeof onToggle === "function") {
+    details.addEventListener("toggle", () => onToggle(burstKey, details.open));
+  }
+  return details;
+}
+
+export function renderEphemeralPlanStrip(payload) {
+  const entries = Array.isArray(payload && payload.entries) ? payload.entries : [];
+  if (entries.length === 0) return null;
+  const doneCount = entries.filter((e) => e && e.status === "completed").length;
+  const inProg = entries.find((e) => e && e.status === "in_progress");
+  const details = el("details", "acp-plan-strip-details");
+  const summary = el("summary", "acp-plan-strip-summary");
+  summary.appendChild(el("span", "acp-plan-strip-badge", `Plan ${doneCount}/${entries.length}`));
+  const label = inProg && inProg.content ? String(inProg.content) : (entries[0] && entries[0].content ? String(entries[0].content) : "");
+  if (label) {
+    summary.appendChild(el("span", "acp-plan-strip-current", label));
+  }
+  details.appendChild(summary);
+  const list = el("ul", "acp-plan-list acp-plan-strip-list");
+  for (const entry of entries) {
+    const li = el("li", "acp-plan-item");
+    const status = String((entry && entry.status) || "pending");
+    const mark = status === "completed" ? "✅" : status === "in_progress" ? "🔄" : "⬜";
+    li.appendChild(el("span", "", mark));
+    li.appendChild(el("span", "", (entry && entry.content) || ""));
+    list.appendChild(li);
+  }
+  details.appendChild(list);
+  return details;
 }
 
 export function renderSystemNote(text, isError) {

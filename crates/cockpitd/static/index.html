@@ -372,7 +372,17 @@
             <span id="acp-mob-token-pill" class="acp-token-pill" style="display:none"></span>
             <button type="button" class="icon-btn" data-action="open-mobile-overflow-sheet" title="Session actions">⋯</button>
           </div>
-          <div id="acp-timeline" class="acp-timeline"></div>
+          <div id="acp-mob-hud" class="acp-mob-hud" role="region" aria-label="Session status"></div>
+          <div id="acp-plan-strip" class="acp-plan-strip" hidden></div>
+          <button type="button" id="acp-earlier-banner" class="acp-earlier-banner" data-action="acp-load-earlier" hidden>↑ Load earlier turns</button>
+          <div class="acp-timeline-wrap">
+            <div id="acp-timeline" class="acp-timeline"></div>
+            <div id="acp-turn-nav" class="acp-turn-nav" aria-label="Turn navigation">
+              <button type="button" class="acp-turn-nav-btn" data-action="acp-turn-prev" title="Previous turn ([)">↑ Turn</button>
+              <button type="button" class="acp-turn-nav-btn" data-action="acp-turn-next" title="Next turn (])">↓ Turn</button>
+              <button type="button" id="acp-jump-live-btn" class="acp-turn-nav-btn acp-jump-live-btn" data-action="acp-jump-live" title="Jump to live bottom" hidden>↓ Live</button>
+            </div>
+          </div>
           <div id="acp-perm-dock" class="acp-perm-dock"></div>
           <div class="acp-composer-wrap">
             <div id="acp-slash-popup" class="acp-slash-popup"></div>

@@ -1,9 +1,12 @@
 import { store, isMobileViewport } from "./state.js";
 import { api } from "./api.js";
 import {
+  createToolBurstStrip,
+  createTurnBlock,
   extractChunkText,
   formatTokenMeter,
   mergeToolPayload,
+  renderEphemeralPlanStrip,
   renderMessageBubble,
   renderPlanCard,
   renderSystemNote,
@@ -33,6 +36,10 @@ const acpState = {
   slashCommands: [],
   slashSelectedIdx: 0,
   promptInFlight: false,
+  latestPlan: null,
+  ringStartSeq: null,
+  earlierLoading: false,
+  hasMoreEarlier: false,
   transcriptModalSessionId: null,
   transcriptEntries: [],
   transcriptNextBeforeSeq: null,
@@ -207,6 +214,80 @@ function scheduleAcpTimelineRender() {
   renderTimelineItems();
 }
 
+function syncPlanStrip() {
+  const strip = getEl("acp-plan-strip");
+  if (!strip) return;
+  clearEl(strip);
+  const node = acpState.latestPlan ? renderEphemeralPlanStrip(acpState.latestPlan) : null;
+  if (!node) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  strip.appendChild(node);
+}
+
+function syncEarlierBanner() {
+  const banner = getEl("acp-earlier-banner");
+  if (!banner) return;
+  const show = Boolean(
+    acpState.sessionId && (acpState.hasMoreEarlier || (acpState.ringStartSeq !== null && acpState.ringStartSeq > 1))
+  );
+  banner.hidden = !show;
+  banner.disabled = acpState.earlierLoading;
+  banner.textContent = acpState.earlierLoading ? "Loading earlier turns…" : "↑ Load earlier turns";
+}
+
+function updateJumpLiveVisibility() {
+  const tl = getEl("acp-timeline");
+  const btn = getEl("acp-jump-live-btn");
+  if (!tl || !btn) return;
+  const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
+  btn.hidden = dist < 140;
+}
+
+export function jumpAcpToLive() {
+  scrollTimelineToBottom();
+  updateJumpLiveVisibility();
+}
+
+export function jumpAcpTurn(delta) {
+  const tl = getEl("acp-timeline");
+  if (!tl) return;
+  const turns = Array.from(tl.querySelectorAll(".acp-turn-block"));
+  if (turns.length === 0) return;
+  const scrollTop = tl.scrollTop;
+  let currentIdx = 0;
+  for (let i = 0; i < turns.length; i += 1) {
+    if (turns[i].offsetTop <= scrollTop + 24) currentIdx = i;
+  }
+  const targetIdx = Math.max(0, Math.min(turns.length - 1, currentIdx + delta));
+  turns[targetIdx].scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function groupItemsIntoTurns(items) {
+  const turns = [];
+  let current = null;
+  let nextTurnNum = 1;
+  for (const item of items) {
+    if (item.kind === "user") {
+      current = { index: nextTurnNum, label: `#${nextTurnNum}`, status: "", items: [item] };
+      nextTurnNum += 1;
+      turns.push(current);
+      continue;
+    }
+    if (!current) {
+      current = { index: 0, label: "#0 · Session Activity", status: "", items: [] };
+      turns.push(current);
+    }
+    current.items.push(item);
+    if (item.kind === "note" && item.turnStatus) {
+      current.status = item.turnStatus;
+    }
+  }
+  return turns;
+}
+
 function renderTimelineItems() {
   const tl = getEl("acp-timeline");
   if (!tl) return;
@@ -214,42 +295,61 @@ function renderTimelineItems() {
   acpState.toolNodes.clear();
   if (acpState.items.length === 0) {
     renderEmptyTimeline(activeAcpSession());
+    updateJumpLiveVisibility();
+    syncEarlierBanner();
     return;
   }
   for (const d of tl.querySelectorAll("details[data-card-key]")) {
     acpState.cardOpenState.set(d.dataset.cardKey, d.open);
   }
   clearEl(tl);
-  acpState.items.forEach((item, idx) => {
-    let node = null;
-    let cardKey = null;
-    if (item.kind === "user" || item.kind === "agent") {
-      node = renderMessageBubble(item.kind, item.text, item.images);
-    } else if (item.kind === "thought") {
-      cardKey = `thought:${item.seq ?? idx}`;
-      node = renderThoughtCard(item.text);
-    } else if (item.kind === "tool") {
-      cardKey = `tool:${item.toolCallId || item.seq || idx}`;
-      node = renderToolCard(item.payload, handleOpenToolFile);
-      if (item.toolCallId) acpState.toolNodes.set(item.toolCallId, node);
-    } else if (item.kind === "plan") {
-      cardKey = "plan";
-      node = renderPlanCard(item.payload);
-    } else if (item.kind === "note") {
-      node = renderSystemNote(item.text, item.isError);
-    }
-    if (node && cardKey) {
-      node.dataset.cardKey = cardKey;
-      if (acpState.cardOpenState.has(cardKey)) {
-        node.open = acpState.cardOpenState.get(cardKey);
+  const turns = groupItemsIntoTurns(acpState.items);
+  const activeWorking = acpState.promptInFlight || (acpState.snapshot && acpState.snapshot.status === "working");
+  turns.forEach((turn, tIdx) => {
+    const isLastTurn = tIdx === turns.length - 1;
+    const isActive = Boolean(isLastTurn && activeWorking && turn.index > 0);
+    const statusText = isActive ? "working…" : turn.status;
+    const { section, body } = createTurnBlock(turn.index, turn.label, statusText, isActive);
+    let burst = [];
+    let burstIdx = 0;
+    const flushBurst = () => {
+      if (burst.length === 0) return;
+      const burstKey = `burst:${turn.index}:${burstIdx}`;
+      burstIdx += 1;
+      const saved = acpState.cardOpenState.has(burstKey) ? acpState.cardOpenState.get(burstKey) : undefined;
+      const strip = createToolBurstStrip(
+        burst,
+        burstKey,
+        saved,
+        (key) => (acpState.cardOpenState.has(key) ? acpState.cardOpenState.get(key) : undefined),
+        (key, open) => acpState.cardOpenState.set(key, open),
+        handleOpenToolFile
+      );
+      body.appendChild(strip);
+      burst = [];
+    };
+    for (const item of turn.items) {
+      if (item.kind === "thought" || item.kind === "tool") {
+        burst.push(item);
+        continue;
       }
-      node.addEventListener("toggle", () => {
-        acpState.cardOpenState.set(cardKey, node.open);
-      });
+      flushBurst();
+      let node = null;
+      if (item.kind === "user" || item.kind === "agent") {
+        node = renderMessageBubble(item.kind, item.text, item.images);
+      } else if (item.kind === "plan") {
+        continue;
+      } else if (item.kind === "note") {
+        node = renderSystemNote(item.text, item.isError);
+      }
+      if (node) body.appendChild(node);
     }
-    if (node) tl.appendChild(node);
+    flushBurst();
+    tl.appendChild(section);
   });
   if (wasNearBottom) scrollTimelineToBottom();
+  updateJumpLiveVisibility();
+  syncEarlierBanner();
 }
 
 function ingestEvent(ev, renderImmediately) {
@@ -305,12 +405,30 @@ function ingestEvent(ev, renderImmediately) {
       acpState.items.push({ kind: "tool", toolCallId, payload, seq: ev.seq });
     }
   } else if (kind === "plan") {
-    const existingIdx = acpState.items.findIndex((i) => i.kind === "plan");
-    if (existingIdx >= 0) {
-      acpState.items[existingIdx].payload = payload;
-    } else {
-      acpState.items.push({ kind: "plan", payload });
+    const entries = Array.isArray(payload.entries) ? payload.entries : [];
+    acpState.latestPlan = entries.length > 0 ? payload : null;
+    syncPlanStrip();
+  } else if (kind === "session_loaded") {
+    acpState.items = [];
+    acpState.cardOpenState.clear();
+    acpState.pendingPermissions = [];
+    acpState.latestPlan = null;
+    acpState.ringStartSeq = null;
+    acpState.hasMoreEarlier = false;
+    acpState.promptInFlight = false;
+    if (acpState.snapshot) {
+      acpState.snapshot.status = "idle";
+      if (payload.acp_session_id) acpState.snapshot.acp_session_id = payload.acp_session_id;
     }
+    acpState.items.push({
+      kind: "note",
+      text: `Loaded session ${payload.acp_session_id || ""}`.trim(),
+      isError: false,
+    });
+    syncPlanStrip();
+    syncEarlierBanner();
+    renderPermissionDock();
+    syncAcpHeaderControls();
   } else if (kind === "available_commands_update") {
     if (Array.isArray(payload.availableCommands)) {
       acpState.slashCommands = payload.availableCommands;
@@ -353,7 +471,7 @@ function ingestEvent(ev, renderImmediately) {
     acpState.promptInFlight = false;
     if (acpState.snapshot) acpState.snapshot.status = "idle";
     const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
-    acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false });
+    acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
     syncAcpHeaderControls();
   } else if (kind === "session_exited" || kind === "closed") {
     acpState.promptInFlight = false;
@@ -524,21 +642,109 @@ export async function loadAcpSnapshot(sessionId) {
     acpState.snapshot = snap;
     acpState.items = [];
     acpState.lastSeq = 0;
+    acpState.latestPlan = snap.latest_plan && Array.isArray(snap.latest_plan.entries) && snap.latest_plan.entries.length > 0
+      ? snap.latest_plan
+      : null;
+    const recent = Array.isArray(snap.recent_events) ? snap.recent_events : [];
+    acpState.ringStartSeq = recent.length > 0 && typeof recent[0].seq === "number" ? recent[0].seq : null;
+    acpState.hasMoreEarlier = Boolean(acpState.ringStartSeq !== null && acpState.ringStartSeq > 1);
     acpState.pendingPermissions = Array.isArray(snap.pending_permissions) ? snap.pending_permissions.slice() : [];
     acpState.slashCommands = Array.isArray(snap.available_commands) ? snap.available_commands.slice() : [];
     acpState.promptInFlight = snap.status === "working" || snap.status === "needs_input";
-    for (const ev of snap.recent_events || []) {
+    for (const ev of recent) {
       ingestEvent(ev, false);
     }
     if (typeof snap.last_seq === "number" && snap.last_seq > acpState.lastSeq) {
       acpState.lastSeq = snap.last_seq;
     }
+    syncPlanStrip();
+    syncEarlierBanner();
     renderTimelineItems();
     renderPermissionDock();
     syncAcpHeaderControls();
   } catch (err) {
     acpState.items = [{ kind: "note", text: `Unable to load ACP session: ${err.message}`, isError: true }];
     renderTimelineItems();
+  }
+}
+
+function ingestTimelineEntry(targetItems, ev) {
+  if (!ev || typeof ev !== "object") return;
+  const kind = ev.kind || "";
+  const payload = ev.payload || {};
+  if (kind === "user_message") {
+    const text = extractChunkText(payload);
+    const images = Array.isArray(payload.images) ? payload.images : [];
+    if (!text && images.length === 0) return;
+    targetItems.push({ kind: "user", text, images, seq: ev.seq, fromChunk: false });
+  } else if (kind === "user_message_chunk") {
+    const text = extractChunkText(payload);
+    if (!text) return;
+    const prev = targetItems[targetItems.length - 1];
+    if (prev && prev.kind === "user" && prev.fromChunk) prev.text += text;
+    else targetItems.push({ kind: "user", text, seq: ev.seq, fromChunk: true });
+  } else if (kind === "agent_message_chunk") {
+    const text = extractChunkText(payload);
+    if (!text) return;
+    const prev = targetItems[targetItems.length - 1];
+    if (prev && prev.kind === "agent") prev.text += text;
+    else targetItems.push({ kind: "agent", text, seq: ev.seq });
+  } else if (kind === "agent_thought_chunk") {
+    const text = extractChunkText(payload);
+    if (!text) return;
+    const prev = targetItems[targetItems.length - 1];
+    if (prev && prev.kind === "thought") prev.text += text;
+    else targetItems.push({ kind: "thought", text, seq: ev.seq });
+  } else if (kind === "tool_call" || kind === "tool_call_update") {
+    const toolCallId = payload.toolCallId || payload.id || null;
+    const existingIdx = toolCallId
+      ? targetItems.findIndex((i) => i.kind === "tool" && i.toolCallId === toolCallId)
+      : -1;
+    if (existingIdx >= 0) {
+      targetItems[existingIdx].payload = mergeToolPayload(targetItems[existingIdx].payload, payload);
+    } else {
+      targetItems.push({ kind: "tool", toolCallId, payload, seq: ev.seq });
+    }
+  } else if (kind === "turn_end" || kind === "turn_completed") {
+    const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
+    targetItems.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
+  } else if (kind === "session_exited" || kind === "closed") {
+    const isClean = payload.clean === true;
+    const reason = payload.reason || (payload.exitCode !== undefined ? `exit ${payload.exitCode}` : isClean ? "clean exit" : "exited");
+    targetItems.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
+  } else if (kind === "error") {
+    targetItems.push({ kind: "note", text: payload.message || "ACP error", isError: true });
+  }
+}
+
+export async function loadEarlierTimelineTurns() {
+  const sid = acpState.sessionId;
+  if (!sid || acpState.earlierLoading || acpState.ringStartSeq === null || acpState.ringStartSeq <= 1) return;
+  acpState.earlierLoading = true;
+  syncEarlierBanner();
+  const tl = getEl("acp-timeline");
+  const prevHeight = tl ? tl.scrollHeight : 0;
+  try {
+    const page = await api(`/api/v1/sessions/${sid}/acp/transcript?before_seq=${acpState.ringStartSeq}&limit=100`);
+    if (acpState.sessionId !== sid) return;
+    const incoming = Array.isArray(page.entries) ? page.entries : [];
+    const earlierItems = [];
+    for (const entry of incoming) {
+      ingestTimelineEntry(earlierItems, entry);
+    }
+    acpState.items = earlierItems.concat(acpState.items);
+    acpState.ringStartSeq = page.has_more && page.next_before_seq ? page.next_before_seq : 1;
+    acpState.hasMoreEarlier = Boolean(page.has_more);
+    renderTimelineItems();
+    if (tl) {
+      tl.scrollTop += Math.max(0, tl.scrollHeight - prevHeight);
+    }
+  } catch (err) {
+    acpState.items.unshift({ kind: "note", text: `Failed to load earlier turns: ${err.message}`, isError: true });
+    renderTimelineItems();
+  } finally {
+    acpState.earlierLoading = false;
+    syncEarlierBanner();
   }
 }
 
@@ -565,6 +771,11 @@ export function onAcpSessionChanged(sess, force = false) {
   acpState.attachments = [];
   acpState.lastSeq = 0;
   acpState.snapshot = null;
+  acpState.latestPlan = null;
+  acpState.ringStartSeq = null;
+  acpState.hasMoreEarlier = false;
+  syncPlanStrip();
+  syncEarlierBanner();
   renderAttachTray();
   renderEmptyTimeline(sess);
   renderPermissionDock();
@@ -580,6 +791,11 @@ export function deactivateAcpSession() {
   acpState.snapshot = null;
   acpState.attachments = [];
   acpState.pendingPermissions = [];
+  acpState.latestPlan = null;
+  acpState.ringStartSeq = null;
+  acpState.hasMoreEarlier = false;
+  syncPlanStrip();
+  syncEarlierBanner();
   renderAttachTray();
   syncAcpHeaderControls();
   renderPermissionDock();
@@ -958,6 +1174,30 @@ export function initAcpComposerBindings() {
         addImageFilesToAcp(fileInput.files);
       }
       fileInput.value = "";
+    });
+  }
+  const tl = getEl("acp-timeline");
+  if (tl && tl.dataset.acpScrollBound !== "1") {
+    tl.dataset.acpScrollBound = "1";
+    tl.addEventListener("scroll", () => updateJumpLiveVisibility(), { passive: true });
+  }
+  if (document.body && document.body.dataset.acpKeyBound !== "1") {
+    document.body.dataset.acpKeyBound = "1";
+    document.addEventListener("keydown", (ev) => {
+      if (!isAcpSessionActive()) return;
+      const target = ev.target;
+      const tag = target && target.tagName ? target.tagName.toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable)) {
+        return;
+      }
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (ev.key === "[") {
+        ev.preventDefault();
+        jumpAcpTurn(-1);
+      } else if (ev.key === "]") {
+        ev.preventDefault();
+        jumpAcpTurn(1);
+      }
     });
   }
   const wrap = input.closest(".acp-composer-wrap");
