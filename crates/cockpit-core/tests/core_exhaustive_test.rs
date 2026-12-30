@@ -484,7 +484,11 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
     // Verify suspend_missing_sessions preserves live tmux sessions and auto-suspends missing ones
     let s_c = SessionId::new();
     mig_state.register_session(s_c, ws_m, "c", "bash")?;
-    let moved = mig_state.suspend_missing_sessions(&[s_c.tmux_name()], 1001);
+    let moved = mig_state.suspend_missing_sessions(
+        &[s_c.tmux_name()],
+        &std::collections::HashSet::new(),
+        1001,
+    );
     assert_eq!(moved, 1);
     assert_eq!(mig_state.sessions().len(), 1);
     assert_eq!(mig_state.sessions().first().map(|s| s.id), Some(s_c));
@@ -1610,7 +1614,13 @@ fn suspend_missing_sessions_always_suspends_acp_and_preserves_live_tmux(
     )?;
 
     let live_tmux = vec![tmux_sid.tmux_name()];
-    let moved = state.suspend_missing_sessions(&live_tmux, 9999);
+    let mut live_acp = std::collections::HashSet::new();
+    live_acp.insert(acp_sid);
+    let kept = state.suspend_missing_sessions(&live_tmux, &live_acp, 9998);
+    assert_eq!(kept, 0);
+    assert_eq!(state.sessions().len(), 2);
+
+    let moved = state.suspend_missing_sessions(&live_tmux, &std::collections::HashSet::new(), 9999);
     assert_eq!(moved, 1);
     assert_eq!(state.sessions().len(), 1);
     assert_eq!(state.sessions().first().map(|s| s.id), Some(tmux_sid));
@@ -1839,7 +1849,7 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
     assert!(susp.session.agent.is_empty());
     assert!(!susp.session.supports_image_paste);
 
-    let moved = state.suspend_acp_sessions_on_startup(200);
+    let moved = state.suspend_acp_sessions_on_startup(&std::collections::HashSet::new(), 200);
     assert_eq!(moved, 1);
     assert!(state.sessions().is_empty());
     Ok(())

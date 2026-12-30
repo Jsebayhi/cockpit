@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cockpit_ingress::IngressMode;
-use cockpit_session::{AtomicStateStore, SessionRuntime, TmuxSessionRuntime};
+use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
 use cockpitd::cli::{
     format_doctor_human, help_text, is_tmux_supported, parse_args, parse_http_json_body,
@@ -61,6 +61,35 @@ fn main() -> ExitCode {
         CliCommand::ServiceUninstall => run_service_uninstall(),
         CliCommand::ServiceStatus { json } => run_service_status(json),
         CliCommand::Open { port } => run_open(port),
+        CliCommand::AcpShim {
+            socket,
+            cwd,
+            command,
+            args,
+        } => {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    eprint_line(&format!("error: failed to build Tokio runtime: {err}"));
+                    return ExitCode::from(EXIT_ERR);
+                }
+            };
+            match runtime.block_on(cockpit_acp::run_acp_shim(cockpit_acp::AcpShimConfig {
+                socket_path: socket,
+                cwd,
+                command,
+                args,
+            })) {
+                Ok(()) => EXIT_OK,
+                Err(err) => {
+                    eprint_line(&format!("error: acp-shim failed: {err}"));
+                    EXIT_ERR
+                }
+            }
+        }
         CliCommand::Serve { port } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -574,41 +603,6 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             seeded = true;
         }
     }
-    if !initial_state.sessions().is_empty() {
-        match runtime.list_live_sessions() {
-            Ok(live) => {
-                let live_names: Vec<String> = live.into_iter().map(|i| i.tmux_name).collect();
-                let now_secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let moved = initial_state.suspend_missing_sessions(&live_names, now_secs);
-                if moved > 0 {
-                    seeded = true;
-                    tracing::info!(
-                        count = moved,
-                        "auto-suspended persisted sessions missing from tmux on startup"
-                    );
-                }
-            }
-            Err(err) => {
-                let now_secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let moved = initial_state.suspend_acp_sessions_on_startup(now_secs);
-                if moved > 0 {
-                    seeded = true;
-                }
-                tracing::warn!(
-                    error = %err,
-                    acp_suspended = moved,
-                    "skipping tmux startup auto-suspend: failed to query live tmux sessions"
-                );
-            }
-        }
-    }
-    if seeded {
-        store.save(&initial_state)?;
-    }
 
     let remote_allowed_user = std::env::var("COCKPIT_REMOTE_ALLOWED_USER")
         .ok()
@@ -653,20 +647,113 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let lan_gateway_mac = lan_cfg.as_ref().map(|c| c.gateway_mac.to_string());
-    let app_state = Arc::new(
-        AppState::new(
-            initial_state,
-            Box::new(runtime),
-            store,
-            AuthConfig {
-                remote_allowed_user,
-                lan_auth,
-                lan_url,
-                gateway_mac: lan_gateway_mac,
-            },
-        )
-        .with_loopback_port(port),
-    );
+    let mut builder = AppState::new(
+        initial_state,
+        Box::new(runtime),
+        store,
+        AuthConfig {
+            remote_allowed_user,
+            lan_auth,
+            lan_url,
+            gateway_mac: lan_gateway_mac,
+        },
+    )
+    .with_loopback_port(port);
+    if let (Some(shim_dir), Ok(exe)) = (
+        cockpitd::paths::acp_shim_runtime_dir(),
+        std::env::current_exe(),
+    ) {
+        builder = builder.with_acp_shim(shim_dir, exe);
+    }
+    let app_state = Arc::new(builder);
+    app_state.attach_acp_bridge();
+
+    let mut live_acp_ids = std::collections::HashSet::new();
+    let acp_candidates: Vec<(cockpit_core::SessionId, String, PathBuf)> = app_state
+        .state
+        .lock()
+        .map(|guard| {
+            guard
+                .sessions()
+                .iter()
+                .filter(|s| s.kind == cockpit_core::SessionKind::Acp)
+                .map(|s| {
+                    let cwd = s
+                        .working_dir
+                        .as_deref()
+                        .filter(|d| !d.is_empty())
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            guard
+                                .workspaces()
+                                .iter()
+                                .find(|w| w.id() == s.workspace_id)
+                                .map(|w| PathBuf::from(w.root_path()))
+                        })
+                        .unwrap_or_else(|| PathBuf::from("."));
+                    (s.id, s.command.clone(), cwd)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (sid, command, cwd) in acp_candidates {
+        match app_state.acp.reattach_session(sid, command, cwd).await {
+            Ok(_) => {
+                live_acp_ids.insert(sid);
+                tracing::info!(session_id = ?sid, "reattached live acp-shim session on startup");
+            }
+            Err(err) => {
+                tracing::debug!(
+                    session_id = ?sid,
+                    error = %err,
+                    "acp-shim session not live on startup; will suspend"
+                );
+            }
+        }
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let live_tmux = app_state
+        .runtime
+        .lock()
+        .ok()
+        .map(|rt| rt.list_live_sessions());
+    if let Ok(mut guard) = app_state.state.lock() {
+        if !guard.sessions().is_empty() {
+            match live_tmux {
+                Some(Ok(live)) => {
+                    let live_names: Vec<String> = live.into_iter().map(|i| i.tmux_name).collect();
+                    let moved =
+                        guard.suspend_missing_sessions(&live_names, &live_acp_ids, now_secs);
+                    if moved > 0 {
+                        seeded = true;
+                        tracing::info!(
+                            count = moved,
+                            "auto-suspended persisted sessions missing from tmux/acp-shim on startup"
+                        );
+                    }
+                }
+                Some(Err(err)) => {
+                    let moved = guard.suspend_acp_sessions_on_startup(&live_acp_ids, now_secs);
+                    if moved > 0 {
+                        seeded = true;
+                    }
+                    tracing::warn!(
+                        error = %err,
+                        acp_suspended = moved,
+                        "skipping tmux startup auto-suspend: failed to query live tmux sessions"
+                    );
+                }
+                None => {}
+            }
+        }
+        if seeded {
+            let _ = app_state.store.save(&guard);
+        }
+    }
+    app_state.acp.sweep_stale_shim_sockets(&live_acp_ids).await;
 
     {
         let _ = cockpitd::paths::ensure_whiteboard_cache_dir();
@@ -775,12 +862,16 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             let _ = remote_unix_handle.await;
         }
         let _ = monitor_handle.await;
-        app_state.acp.shutdown_all().await;
+        if app_state.acp.is_shim_enabled() {
+            app_state.acp.detach_all().await;
+        } else {
+            app_state.acp.shutdown_all().await;
+        }
         app_state.browser.stop_all().await;
     })
     .await;
 
-    tracing::info!("cockpitd shut down cleanly; tmux sessions remain alive");
+    tracing::info!("cockpitd shut down cleanly; tmux and acp-shim sessions remain alive");
     Ok(())
 }
 

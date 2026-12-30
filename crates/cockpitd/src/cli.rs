@@ -1,5 +1,7 @@
 //! Pure CLI argument parsing, diagnostics rendering, and systemd/desktop template helpers.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
 
 /// Default loopback HTTP port for `cockpitd`.
@@ -24,15 +26,35 @@ pub const COCKPIT_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" v
 /// Parsed CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
-    Serve { port: u16 },
+    Serve {
+        port: u16,
+    },
     Help,
     Version,
-    Doctor { port: u16, json: bool },
-    Status { port: u16, json: bool },
-    ServiceInstall { port: u16 },
+    Doctor {
+        port: u16,
+        json: bool,
+    },
+    Status {
+        port: u16,
+        json: bool,
+    },
+    ServiceInstall {
+        port: u16,
+    },
     ServiceUninstall,
-    ServiceStatus { json: bool },
-    Open { port: u16 },
+    ServiceStatus {
+        json: bool,
+    },
+    Open {
+        port: u16,
+    },
+    AcpShim {
+        socket: PathBuf,
+        cwd: PathBuf,
+        command: String,
+        args: Vec<String>,
+    },
 }
 
 /// Structured CLI parse error with exit code.
@@ -106,6 +128,7 @@ where
             Ok(CliCommand::Open { port })
         }
         "service" => parse_service_subcommand(items.get(1..).unwrap_or(&[]), default_port),
+        "acp-shim" => parse_acp_shim_subcommand(items.get(1..).unwrap_or(&[])),
         other if other.starts_with('-') => Err(CliError::usage(format!(
             "unknown option '{other}'. Run 'cockpitd --help' for usage."
         ))),
@@ -113,6 +136,82 @@ where
             "unknown subcommand '{other}'. Run 'cockpitd --help' for usage."
         ))),
     }
+}
+
+fn parse_acp_shim_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut socket: Option<PathBuf> = None;
+    let mut cwd: Option<PathBuf> = None;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        if arg == "--" {
+            idx = idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            break;
+        }
+        if arg == "--socket" {
+            let next_idx = idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            let val = args
+                .get(next_idx)
+                .ok_or_else(|| CliError::usage("missing value after --socket"))?;
+            socket = Some(PathBuf::from(val));
+            idx = next_idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--socket=") {
+            socket = Some(PathBuf::from(val));
+            idx = idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            continue;
+        }
+        if arg == "--cwd" {
+            let next_idx = idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            let val = args
+                .get(next_idx)
+                .ok_or_else(|| CliError::usage("missing value after --cwd"))?;
+            cwd = Some(PathBuf::from(val));
+            idx = next_idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--cwd=") {
+            cwd = Some(PathBuf::from(val));
+            idx = idx
+                .checked_add(1)
+                .ok_or_else(|| CliError::usage("argument index overflow"))?;
+            continue;
+        }
+        return Err(CliError::usage(format!(
+            "unexpected argument '{arg}' in acp-shim"
+        )));
+    }
+
+    let socket = socket
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| CliError::usage("missing required --socket for acp-shim"))?;
+    let cwd = cwd
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| CliError::usage("missing required --cwd for acp-shim"))?;
+    let tail = args.get(idx..).unwrap_or(&[]);
+    let Some(command) = tail.first().filter(|c| !c.trim().is_empty()) else {
+        return Err(CliError::usage("missing command after '--' for acp-shim"));
+    };
+    let cmd_args = tail.get(1..).unwrap_or(&[]).to_vec();
+    Ok(CliCommand::AcpShim {
+        socket,
+        cwd,
+        command: command.clone(),
+        args: cmd_args,
+    })
 }
 
 fn parse_port_only_flags(items: &[String], default_port: u16) -> Result<u16, CliError> {
@@ -502,6 +601,26 @@ mod tests {
             parse_args(s(&["service", "--help"]), None),
             Ok(CliCommand::Help)
         );
+        assert_eq!(
+            parse_args(
+                s(&[
+                    "acp-shim",
+                    "--socket",
+                    "/tmp/a.sock",
+                    "--cwd=/work",
+                    "--",
+                    "agy",
+                    "--acp"
+                ]),
+                None
+            ),
+            Ok(CliCommand::AcpShim {
+                socket: PathBuf::from("/tmp/a.sock"),
+                cwd: PathBuf::from("/work"),
+                command: "agy".to_owned(),
+                args: s(&["--acp"]),
+            })
+        );
     }
 
     #[test]
@@ -514,6 +633,18 @@ mod tests {
             s(&["serve", "--json"]),
             s(&["service"]),
             s(&["service", "bogus"]),
+            s(&["acp-shim", "--cwd", "/work", "--", "agy"]),
+            s(&["acp-shim", "--socket", "/tmp/a.sock", "--", "agy"]),
+            s(&["acp-shim", "--socket", "/tmp/a.sock", "--cwd", "/work"]),
+            s(&[
+                "acp-shim",
+                "--socket",
+                "/tmp/a.sock",
+                "--cwd",
+                "/work",
+                "--",
+            ]),
+            s(&["acp-shim", "--bogus", "x"]),
         ] {
             let err = parse_args(bad, None).err();
             assert_eq!(err.map(|e| e.exit_code), Some(EXIT_USAGE));

@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::UnixStream;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use uuid::Uuid;
 
-use crate::process::{build_acp_command, AcpChildProcess};
+use crate::process::{build_acp_command, build_acp_shim_command, AcpChildProcess};
 use crate::protocol::{
     initialize_params, parse_incoming_line, permission_cancelled_result,
     permission_selected_result, read_bounded_line, redact_json_value, redact_sensitive,
@@ -22,6 +24,9 @@ use crate::protocol::{
     session_set_model_params, AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcError,
     JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, MAX_INCOMING_LINE_BYTES,
     MAX_PROMPT_IMAGES,
+};
+use crate::shim::{
+    write_shim_msg, ShimClientMsg, ShimServerMsg, MAX_SHIM_STDERR_LINES, SHIM_PROTOCOL_VERSION,
 };
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
@@ -174,7 +179,57 @@ enum DispatcherMsg {
         discard_ring: bool,
         ack: oneshot::Sender<()>,
     },
+    ShimExited {
+        exit_code: Option<i32>,
+    },
     StdoutEof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DispatcherStopMode {
+    Terminate,
+    Detach,
+}
+
+enum AcpTransportWriter {
+    Direct(ChildStdin),
+    Shim(OwnedWriteHalf),
+}
+
+enum DispatcherProcess {
+    Direct(AcpChildProcess),
+    Shim,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedPendingPermission {
+    rpc_id: Value,
+    view: PendingPermissionView,
+    allowed_option_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ShimSessionMeta {
+    acp_session_id: String,
+    supports_image_prompt: bool,
+    supports_load_session: bool,
+    supports_list_sessions: bool,
+    current_model: Option<String>,
+    available_models: Vec<Value>,
+    current_mode: Option<String>,
+    available_modes: Vec<Value>,
+    current_thought_level: Option<String>,
+    config_options: Vec<Value>,
+    available_commands: Vec<Value>,
+    token_usage: TokenUsage,
+    latest_plan: Option<Value>,
+    status: String,
+    prompt_in_flight: bool,
+    in_flight_prompt_rpc_id: Option<u64>,
+    pending_permissions: Vec<PersistedPendingPermission>,
+    next_rpc_id: u64,
+    last_shim_seq: u64,
+    warnings: Vec<String>,
 }
 
 struct PendingPermission {
@@ -211,6 +266,8 @@ struct SharedState {
     load_epoch: u64,
     load_in_flight: bool,
     prompt_in_flight: bool,
+    in_flight_prompt_rpc_id: Option<u64>,
+    last_shim_seq: u64,
     closed: bool,
 }
 
@@ -249,7 +306,76 @@ impl SharedState {
             load_epoch: 0,
             load_in_flight: false,
             prompt_in_flight: false,
+            in_flight_prompt_rpc_id: None,
+            last_shim_seq: 0,
             closed: false,
+        }
+    }
+
+    fn to_shim_meta(&self, next_rpc_id: u64) -> ShimSessionMeta {
+        let pending_permissions = self
+            .pending_permissions
+            .values()
+            .map(|p| PersistedPendingPermission {
+                rpc_id: p.rpc_id.clone(),
+                view: p.view.clone(),
+                allowed_option_ids: p.allowed_option_ids.clone(),
+            })
+            .collect();
+        ShimSessionMeta {
+            acp_session_id: self.acp_session_id.clone(),
+            supports_image_prompt: self.supports_image_prompt,
+            supports_load_session: self.supports_load_session,
+            supports_list_sessions: self.supports_list_sessions,
+            current_model: self.current_model.clone(),
+            available_models: self.available_models.clone(),
+            current_mode: self.current_mode.clone(),
+            available_modes: self.available_modes.clone(),
+            current_thought_level: self.current_thought_level.clone(),
+            config_options: self.config_options.clone(),
+            available_commands: self.available_commands.clone(),
+            token_usage: self.token_usage.clone(),
+            latest_plan: self.latest_plan.clone(),
+            status: self.status.clone(),
+            prompt_in_flight: self.prompt_in_flight,
+            in_flight_prompt_rpc_id: self.in_flight_prompt_rpc_id,
+            pending_permissions,
+            next_rpc_id,
+            last_shim_seq: self.last_shim_seq,
+            warnings: self.warnings.clone(),
+        }
+    }
+
+    fn apply_shim_meta(&mut self, meta: ShimSessionMeta) {
+        self.acp_session_id = meta.acp_session_id;
+        self.supports_image_prompt = meta.supports_image_prompt;
+        self.supports_load_session = meta.supports_load_session;
+        self.supports_list_sessions = meta.supports_list_sessions;
+        self.current_model = meta.current_model;
+        self.available_models = meta.available_models;
+        self.current_mode = meta.current_mode;
+        self.available_modes = meta.available_modes;
+        self.current_thought_level = meta.current_thought_level;
+        self.config_options = meta.config_options;
+        self.available_commands = meta.available_commands;
+        self.token_usage = meta.token_usage;
+        self.latest_plan = meta.latest_plan;
+        self.status = meta.status;
+        self.prompt_in_flight = meta.prompt_in_flight;
+        self.in_flight_prompt_rpc_id = meta.in_flight_prompt_rpc_id;
+        self.last_shim_seq = meta.last_shim_seq;
+        self.warnings = meta.warnings;
+        self.pending_permissions.clear();
+        for item in meta.pending_permissions {
+            self.pending_permissions.insert(
+                item.view.id,
+                PendingPermission {
+                    rpc_id: item.rpc_id,
+                    view: item.view,
+                    allowed_option_ids: item.allowed_option_ids,
+                    created_at: tokio::time::Instant::now(),
+                },
+            );
         }
     }
 
@@ -371,13 +497,24 @@ pub struct AcpSpawnArgs {
     pub default_thought_level: Option<String>,
 }
 
+pub struct AcpReattachArgs {
+    pub session_id: SessionId,
+    pub command: String,
+    pub cwd: PathBuf,
+    pub socket_path: PathBuf,
+    pub transcripts_dir: PathBuf,
+    pub notify_cb: Option<AcpNotifyCallback>,
+    pub on_exit: Option<AcpExitCallback>,
+}
+
 type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, JsonRpcError>>>>>;
 
 #[derive(Clone)]
 pub struct AcpHandle {
     session_id: SessionId,
     instance_id: u64,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    writer: Arc<Mutex<Option<AcpTransportWriter>>>,
+    is_shim: bool,
     next_id: Arc<Mutex<u64>>,
     pending_rpcs: PendingRpcMap,
     shared: Arc<Mutex<SharedState>>,
@@ -387,7 +524,7 @@ pub struct AcpHandle {
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     notify_cb: Option<AcpNotifyCallback>,
     on_exit: Option<AcpExitCallback>,
-    shutdown_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    shutdown_tx: Arc<Mutex<Option<oneshot::Sender<DispatcherStopMode>>>>,
     done_rx: watch::Receiver<bool>,
 }
 
@@ -422,13 +559,13 @@ impl AcpHandle {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let shared = Arc::new(Mutex::new(SharedState::new(
             args.session_id,
-            args.command,
+            args.command.clone(),
             cwd_str.clone(),
             start_seq,
             Vec::new(),
         )));
         let transcript = Arc::new(Mutex::new(Some(store)));
-        let stdin_arc = Arc::new(Mutex::new(Some(stdin)));
+        let writer_arc = Arc::new(Mutex::new(Some(AcpTransportWriter::Direct(stdin))));
         let next_id = Arc::new(Mutex::new(1_u64));
         let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let (reader_tx, reader_rx) = mpsc::channel::<DispatcherMsg>(READER_CHANNEL_CAPACITY);
@@ -439,7 +576,8 @@ impl AcpHandle {
         let handle = Self {
             session_id: args.session_id,
             instance_id,
-            stdin: stdin_arc,
+            writer: writer_arc,
+            is_shim: false,
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -457,178 +595,294 @@ impl AcpHandle {
         dispatch_handle.shutdown_tx = Arc::new(Mutex::new(None));
 
         spawn_stdout_reader(stdout, pending_rpcs, reader_tx.clone());
-        spawn_dispatcher(dispatch_handle, reader_rx, shutdown_rx, done_tx, proc);
+        spawn_dispatcher(
+            dispatch_handle,
+            reader_rx,
+            shutdown_rx,
+            done_tx,
+            DispatcherProcess::Direct(proc),
+        );
 
-        let init_val = match handle
-            .control_rpc("initialize", Some(initialize_params()))
-            .await
-        {
-            Ok(val) => val,
-            Err(err) => {
-                handle.shutdown().await;
-                return Err(err);
-            }
-        };
-        let caps = init_val.get("agentCapabilities");
-        let supports_image_prompt = caps
-            .and_then(|c| c.get("promptCapabilities"))
-            .and_then(|p| p.get("image"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let session_caps = caps.and_then(|c| {
-            c.get("sessionCapabilities")
-                .or_else(|| c.get("session_capabilities"))
-        });
-        let supports_load_session = caps
-            .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || session_caps
-                .and_then(|sc| sc.get("load"))
-                .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
-        let supports_list_sessions = session_caps
-            .and_then(|sc| sc.get("list"))
-            .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
-        {
-            let mut guard = handle.shared.lock().await;
-            guard.supports_image_prompt = supports_image_prompt;
-            guard.supports_load_session = supports_load_session;
-            guard.supports_list_sessions = supports_list_sessions;
-        }
-
-        let mut warnings = Vec::new();
-        let acp_session_id = if let Some(prev_id) = args
-            .resume_acp_session_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let epoch = {
-                let mut guard = handle.shared.lock().await;
-                guard.load_epoch = guard.load_epoch.saturating_add(1);
-                guard.replaying_load = true;
-                guard.load_epoch
-            };
-            let load_res = handle
-                .control_rpc("session/load", Some(session_load_params(prev_id, &cwd_str)))
-                .await;
-            let (ack_tx, ack_rx) = oneshot::channel();
-            let discard_ring = load_res.is_err();
-            let sent = reader_tx
-                .send(DispatcherMsg::EndLoadReplay {
-                    epoch,
-                    discard_ring,
-                    ack: ack_tx,
-                })
-                .await
-                .is_ok();
-            let acked = if sent {
-                tokio::time::timeout(Duration::from_secs(2), ack_rx)
-                    .await
-                    .is_ok()
-            } else {
-                false
-            };
-            if !acked {
-                let mut guard = handle.shared.lock().await;
-                if guard.load_epoch == epoch {
-                    guard.load_epoch = guard.load_epoch.saturating_add(1);
-                    guard.replaying_load = false;
-                    if discard_ring {
-                        guard.ring.clear();
-                        guard.ring_bytes = 0;
-                    }
-                }
-            }
-            match load_res {
-                Ok(val) => {
-                    handle.ingest_session_metadata(&val).await;
-                    prev_id.to_owned()
-                }
-                Err(load_err) => {
-                    warnings.push(format!(
-                        "session/load failed ({}), started a new ACP session",
-                        redact_sensitive(&load_err.to_string())
-                    ));
-                    let new_val = match handle
-                        .control_rpc("session/new", Some(session_new_params(&cwd_str)))
-                        .await
-                    {
-                        Ok(val) => val,
-                        Err(err) => {
-                            handle.shutdown().await;
-                            return Err(err);
-                        }
-                    };
-                    handle.ingest_session_metadata(&new_val).await;
-                    match new_val.get("sessionId").and_then(Value::as_str) {
-                        Some(sid) => sid.to_owned(),
-                        None => {
-                            handle.shutdown().await;
-                            return Err(AcpError::Protocol("missing sessionId".to_owned()));
-                        }
-                    }
-                }
-            }
-        } else {
-            let new_val = match handle
-                .control_rpc("session/new", Some(session_new_params(&cwd_str)))
-                .await
-            {
-                Ok(val) => val,
-                Err(err) => {
-                    handle.shutdown().await;
-                    return Err(err);
-                }
-            };
-            handle.ingest_session_metadata(&new_val).await;
-            match new_val.get("sessionId").and_then(Value::as_str) {
-                Some(sid) => sid.to_owned(),
-                None => {
-                    handle.shutdown().await;
-                    return Err(AcpError::Protocol("missing sessionId".to_owned()));
-                }
-            }
-        };
-
-        {
-            let mut guard = handle.shared.lock().await;
-            guard.acp_session_id = acp_session_id.clone();
-            guard.warnings = warnings.clone();
-            if let Some(cb) = &handle.notify_cb {
-                cb(AcpNotifyEvent::ResumeIdUpdated {
-                    session_id: handle.session_id,
-                    acp_session_id,
-                });
-            }
-        }
-
-        if let Some(model_id) = args.default_model.filter(|s| !s.trim().is_empty()) {
-            let _ = handle
-                .apply_config(AcpConfigUpdate {
-                    model_id: Some(model_id),
-                    ..AcpConfigUpdate::default()
-                })
-                .await;
-        }
-        if let Some(mode_id) = args.default_mode.filter(|s| !s.trim().is_empty()) {
-            let _ = handle
-                .apply_config(AcpConfigUpdate {
-                    mode_id: Some(mode_id),
-                    ..AcpConfigUpdate::default()
-                })
-                .await;
-        }
-        if let Some(level) = args.default_thought_level.filter(|s| !s.trim().is_empty()) {
-            let _ = handle
-                .apply_config(AcpConfigUpdate {
-                    config_id: Some("thought_level".to_owned()),
-                    value: Some(level),
-                    ..AcpConfigUpdate::default()
-                })
-                .await;
-        }
-
+        let warnings = init_acp_session(&handle, &args, &cwd_str, &reader_tx).await?;
         Ok((handle, warnings))
+    }
+
+    pub async fn spawn_via_shim(
+        args: AcpSpawnArgs,
+        shim_exe: PathBuf,
+        socket_path: PathBuf,
+    ) -> Result<(Self, Vec<String>), AcpError> {
+        if args.command.trim().is_empty()
+            || args.command.chars().any(char::is_control)
+            || args.args.iter().any(|a| a.contains('\0'))
+        {
+            return Err(AcpError::Protocol("invalid ACP command or args".to_owned()));
+        }
+        let mut cmd = build_acp_shim_command(
+            &shim_exe,
+            &socket_path,
+            &args.cwd,
+            &args.command,
+            &args.args,
+            &args.env,
+        );
+        cmd.spawn()
+            .map_err(|e| AcpError::Io(format!("failed to spawn acp-shim: {e}")))?;
+
+        let stream = connect_shim_with_retry(&socket_path, Duration::from_secs(5)).await?;
+        let (read_half, mut write_half) = stream.into_split();
+        write_shim_msg(
+            &mut write_half,
+            &ShimClientMsg::Attach { after_seq: Some(0) },
+        )
+        .await
+        .map_err(AcpError::Io)?;
+        let mut reader = BufReader::new(read_half);
+        let mut buf = Vec::with_capacity(4096);
+        let attached = read_next_shim_msg(&mut reader, &mut buf, Duration::from_secs(3)).await?;
+        let ShimServerMsg::Attached {
+            protocol_version,
+            stderr_tail,
+            exited,
+            ..
+        } = attached
+        else {
+            return Err(AcpError::Protocol(
+                "expected attached response from acp-shim".to_owned(),
+            ));
+        };
+        if protocol_version != SHIM_PROTOCOL_VERSION {
+            let _ = write_shim_msg(&mut write_half, &ShimClientMsg::Terminate).await;
+            return Err(AcpError::Protocol(format!(
+                "acp-shim protocol mismatch: got {protocol_version}, expected {SHIM_PROTOCOL_VERSION}"
+            )));
+        }
+        if exited {
+            return Err(AcpError::AlreadyClosed);
+        }
+
+        let store = TranscriptStore::open(&args.transcripts_dir, args.session_id)
+            .map_err(|e| AcpError::Io(e.to_string()))?;
+        let start_seq = store.last_seq();
+        let cwd_str = args.cwd.to_string_lossy().into_owned();
+        let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let shared = Arc::new(Mutex::new(SharedState::new(
+            args.session_id,
+            args.command.clone(),
+            cwd_str.clone(),
+            start_seq,
+            Vec::new(),
+        )));
+        let transcript = Arc::new(Mutex::new(Some(store)));
+        let stderr_ring = Arc::new(Mutex::new(VecDeque::from(stderr_tail)));
+        let writer_arc = Arc::new(Mutex::new(Some(AcpTransportWriter::Shim(write_half))));
+        let next_id = Arc::new(Mutex::new(1_u64));
+        let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+        let (reader_tx, reader_rx) = mpsc::channel::<DispatcherMsg>(READER_CHANNEL_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (done_tx, done_rx) = watch::channel(false);
+        let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+
+        let handle = Self {
+            session_id: args.session_id,
+            instance_id,
+            writer: writer_arc,
+            is_shim: true,
+            next_id,
+            pending_rpcs: Arc::clone(&pending_rpcs),
+            shared: Arc::clone(&shared),
+            transcript: Arc::clone(&transcript),
+            broadcast_tx: broadcast_tx.clone(),
+            reader_tx: reader_tx.clone(),
+            stderr_ring: Arc::clone(&stderr_ring),
+            notify_cb: args.notify_cb.clone(),
+            on_exit: args.on_exit.clone(),
+            shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
+            done_rx,
+        };
+
+        let mut dispatch_handle = handle.clone();
+        dispatch_handle.shutdown_tx = Arc::new(Mutex::new(None));
+
+        spawn_shim_reader(
+            reader,
+            pending_rpcs,
+            reader_tx.clone(),
+            Arc::clone(&shared),
+            stderr_ring,
+        );
+        spawn_dispatcher(
+            dispatch_handle,
+            reader_rx,
+            shutdown_rx,
+            done_tx,
+            DispatcherProcess::Shim,
+        );
+
+        let warnings = init_acp_session(&handle, &args, &cwd_str, &reader_tx).await?;
+        handle.sync_shim_meta().await;
+        Ok((handle, warnings))
+    }
+
+    pub async fn reattach_via_shim(args: AcpReattachArgs) -> Result<Self, AcpError> {
+        let stream = tokio::time::timeout(
+            Duration::from_secs(2),
+            UnixStream::connect(&args.socket_path),
+        )
+        .await
+        .map_err(|_| AcpError::Timeout("acp-shim connect".to_owned()))?
+        .map_err(|e| AcpError::Io(e.to_string()))?;
+
+        let (read_half, mut write_half) = stream.into_split();
+        write_shim_msg(&mut write_half, &ShimClientMsg::Attach { after_seq: None })
+            .await
+            .map_err(AcpError::Io)?;
+
+        let mut reader = BufReader::new(read_half);
+        let mut buf = Vec::with_capacity(4096);
+        let attached = read_next_shim_msg(&mut reader, &mut buf, Duration::from_secs(2)).await?;
+        let ShimServerMsg::Attached {
+            protocol_version,
+            meta,
+            stderr_tail,
+            exited,
+            ..
+        } = attached
+        else {
+            return Err(AcpError::Protocol(
+                "expected attached response from acp-shim".to_owned(),
+            ));
+        };
+        if protocol_version != SHIM_PROTOCOL_VERSION {
+            return Err(AcpError::Protocol(format!(
+                "acp-shim protocol mismatch: got {protocol_version}, expected {SHIM_PROTOCOL_VERSION}"
+            )));
+        }
+        if exited {
+            return Err(AcpError::AlreadyClosed);
+        }
+
+        let store = TranscriptStore::open(&args.transcripts_dir, args.session_id)
+            .map_err(|e| AcpError::Io(e.to_string()))?;
+        let start_seq = store.last_seq();
+        let cwd_str = args.cwd.to_string_lossy().into_owned();
+        let mut state = SharedState::new(
+            args.session_id,
+            args.command,
+            cwd_str,
+            start_seq,
+            Vec::new(),
+        );
+        let mut initial_next_id = 1_u64;
+        if let Some(meta_val) = meta {
+            if let Ok(parsed) = serde_json::from_value::<ShimSessionMeta>(meta_val) {
+                initial_next_id = parsed.next_rpc_id.max(1);
+                state.apply_shim_meta(parsed);
+            }
+        }
+        let in_flight_rpc_id = state.in_flight_prompt_rpc_id;
+
+        let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let shared = Arc::new(Mutex::new(state));
+        let transcript = Arc::new(Mutex::new(Some(store)));
+        let stderr_ring = Arc::new(Mutex::new(VecDeque::from(stderr_tail)));
+        let writer_arc = Arc::new(Mutex::new(Some(AcpTransportWriter::Shim(write_half))));
+        let next_id = Arc::new(Mutex::new(initial_next_id));
+        let pending_rpcs: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
+        let (reader_tx, reader_rx) = mpsc::channel::<DispatcherMsg>(READER_CHANNEL_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (done_tx, done_rx) = watch::channel(false);
+        let instance_id = NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed);
+
+        let prompt_rx = if let Some(rpc_id) = in_flight_rpc_id {
+            let (tx, rx) = oneshot::channel();
+            pending_rpcs.lock().await.insert(rpc_id, tx);
+            Some(rx)
+        } else {
+            None
+        };
+
+        let handle = Self {
+            session_id: args.session_id,
+            instance_id,
+            writer: writer_arc,
+            is_shim: true,
+            next_id,
+            pending_rpcs: Arc::clone(&pending_rpcs),
+            shared: Arc::clone(&shared),
+            transcript: Arc::clone(&transcript),
+            broadcast_tx,
+            reader_tx: reader_tx.clone(),
+            stderr_ring: Arc::clone(&stderr_ring),
+            notify_cb: args.notify_cb,
+            on_exit: args.on_exit,
+            shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
+            done_rx,
+        };
+
+        let mut dispatch_handle = handle.clone();
+        dispatch_handle.shutdown_tx = Arc::new(Mutex::new(None));
+
+        spawn_shim_reader(reader, pending_rpcs, reader_tx, shared, stderr_ring);
+        spawn_dispatcher(
+            dispatch_handle,
+            reader_rx,
+            shutdown_rx,
+            done_tx,
+            DispatcherProcess::Shim,
+        );
+
+        if let Some(rx) = prompt_rx {
+            spawn_prompt_waiter(handle.clone(), rx);
+        }
+
+        Ok(handle)
+    }
+
+    pub async fn detach(&self) {
+        {
+            let mut t_guard = self.transcript.lock().await;
+            if let Some(store) = t_guard.as_mut() {
+                let _ = store.flush();
+            }
+        }
+        self.sync_shim_meta().await;
+        if let Some(tx) = self.shutdown_tx.lock().await.take() {
+            let _ = tx.send(DispatcherStopMode::Detach);
+        }
+        let mut done_rx = self.done_rx.clone();
+        let _ = tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, done_rx.wait_for(|&d| d)).await;
+    }
+
+    async fn sync_shim_meta(&self) {
+        if !self.is_shim {
+            return;
+        }
+        let next_rpc_id = *self.next_id.lock().await;
+        let meta = {
+            let guard = self.shared.lock().await;
+            if guard.closed {
+                return;
+            }
+            guard.to_shim_meta(next_rpc_id)
+        };
+        if let Ok(meta_val) = serde_json::to_value(&meta) {
+            let _ = self
+                .write_shim_control(&ShimClientMsg::SetMeta { meta: meta_val })
+                .await;
+        }
+    }
+
+    async fn write_shim_control(&self, msg: &ShimClientMsg) -> Result<(), AcpError> {
+        tokio::time::timeout(WRITE_TIMEOUT, async {
+            let mut guard = self.writer.lock().await;
+            let Some(AcpTransportWriter::Shim(writer)) = guard.as_mut() else {
+                return Err(AcpError::AlreadyClosed);
+            };
+            write_shim_msg(writer, msg).await.map_err(AcpError::Io)
+        })
+        .await
+        .map_err(|_| AcpError::Timeout("shim control write".to_owned()))?
     }
 
     #[must_use]
@@ -695,7 +949,7 @@ impl AcpHandle {
             ));
         }
 
-        let params = {
+        let (rpc_id, params) = {
             let mut guard = self.shared.lock().await;
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
@@ -711,7 +965,14 @@ impl AcpHandle {
             )
             .map_err(AcpError::InvalidConfig)?;
 
+            let rpc_id = {
+                let mut id_guard = self.next_id.lock().await;
+                let current = *id_guard;
+                *id_guard = current.saturating_add(1);
+                current
+            };
             guard.prompt_in_flight = true;
+            guard.in_flight_prompt_rpc_id = Some(rpc_id);
             guard.status = "working".to_owned();
             let mut user_payload = json!({
                 "content": { "type": "text", "text": text }
@@ -748,102 +1009,25 @@ impl AcpHandle {
                     signal: AcpLifecycleSignal::PromptStarted,
                 });
             }
-            params
+            (rpc_id, params)
         };
-        let handle = self.clone();
-        tokio::spawn(async move {
-            let result = handle
-                .send_rpc_no_timeout("session/prompt", Some(params))
-                .await;
-            match result {
-                Ok(val) => {
-                    let stop_reason = val
-                        .get("stopReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("end_turn")
-                        .to_owned();
-                    let signal = if stop_reason == "cancelled" {
-                        AcpLifecycleSignal::TurnCancelled
-                    } else {
-                        AcpLifecycleSignal::TurnCompleted
-                    };
-                    {
-                        let mut guard = handle.shared.lock().await;
-                        guard.prompt_in_flight = false;
-                        if !guard.closed {
-                            guard.status = "idle".to_owned();
-                        }
-                        let closed = guard.closed;
-                        {
-                            let mut t_guard = handle.transcript.lock().await;
-                            if let Some(store) = t_guard.as_mut() {
-                                let _ = store.flush();
-                            }
-                            if !closed {
-                                if let Some(usage_val) = val.get("usage").filter(|v| v.is_object())
-                                {
-                                    apply_usage_fields(&mut guard.token_usage, usage_val);
-                                    guard.push_event(
-                                        "usage_update",
-                                        usage_val.clone(),
-                                        &handle.broadcast_tx,
-                                        &mut t_guard,
-                                    );
-                                }
-                                guard.push_event(
-                                    "turn_end",
-                                    json!({ "stopReason": stop_reason }),
-                                    &handle.broadcast_tx,
-                                    &mut t_guard,
-                                );
-                            }
-                        }
-                        if !closed {
-                            if let Some(cb) = &handle.notify_cb {
-                                cb(AcpNotifyEvent::Lifecycle {
-                                    session_id: handle.session_id,
-                                    signal,
-                                });
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    handle.cancel_all_pending_permissions().await;
-                    let msg = redact_sensitive(&err.to_string());
-                    {
-                        let mut guard = handle.shared.lock().await;
-                        guard.prompt_in_flight = false;
-                        let closed = guard.closed;
-                        if !closed {
-                            guard.status = "errored".to_owned();
-                        }
-                        {
-                            let mut t_guard = handle.transcript.lock().await;
-                            if let Some(store) = t_guard.as_mut() {
-                                let _ = store.flush();
-                            }
-                            if !closed {
-                                guard.push_event(
-                                    "error",
-                                    json!({ "message": msg }),
-                                    &handle.broadcast_tx,
-                                    &mut t_guard,
-                                );
-                            }
-                        }
-                        if !closed {
-                            if let Some(cb) = &handle.notify_cb {
-                                cb(AcpNotifyEvent::Lifecycle {
-                                    session_id: handle.session_id,
-                                    signal: AcpLifecycleSignal::ProtocolError,
-                                });
-                            }
-                        }
-                    }
-                }
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(rpc_id, tx);
+        self.sync_shim_meta().await;
+        let req = JsonRpcRequest::new(rpc_id, "session/prompt", Some(params));
+        if let Err(err) = self.write_json(&req).await {
+            self.pending_rpcs.lock().await.remove(&rpc_id);
+            let mut guard = self.shared.lock().await;
+            guard.prompt_in_flight = false;
+            guard.in_flight_prompt_rpc_id = None;
+            if !guard.closed {
+                guard.status = "idle".to_owned();
             }
-        });
+            drop(guard);
+            self.sync_shim_meta().await;
+            return Err(err);
+        }
+        spawn_prompt_waiter(self.clone(), rx);
         Ok(())
     }
 
@@ -920,6 +1104,7 @@ impl AcpHandle {
             (removed.rpc_id, result_val)
         };
 
+        self.sync_shim_meta().await;
         self.write_json(&JsonRpcResponse::ok(rpc_id, response_payload))
             .await?;
         Ok(())
@@ -1012,6 +1197,7 @@ impl AcpHandle {
                 Err(err) => return Err(err),
             }
         }
+        self.sync_shim_meta().await;
         Ok(())
     }
 
@@ -1128,6 +1314,7 @@ impl AcpHandle {
                 });
             }
         }
+        self.sync_shim_meta().await;
         Ok(target_acp_session_id)
     }
 
@@ -1160,6 +1347,7 @@ impl AcpHandle {
             guard.closed = true;
             guard.status = "closed".to_owned();
             guard.prompt_in_flight = false;
+            guard.in_flight_prompt_rpc_id = None;
             guard.pending_permissions.clear();
         }
         {
@@ -1168,11 +1356,14 @@ impl AcpHandle {
                 let _ = store.flush();
             }
         }
-        if let Ok(mut guard) = tokio::time::timeout(STDIN_LOCK_TIMEOUT, self.stdin.lock()).await {
+        if self.is_shim {
+            let _ = self.write_shim_control(&ShimClientMsg::Terminate).await;
+        }
+        if let Ok(mut guard) = tokio::time::timeout(STDIN_LOCK_TIMEOUT, self.writer.lock()).await {
             drop(guard.take());
         }
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
-            let _ = tx.send(());
+            let _ = tx.send(DispatcherStopMode::Terminate);
         }
         let mut done_rx = self.done_rx.clone();
         let _ = tokio::time::timeout(SHUTDOWN_WAIT_TIMEOUT, done_rx.wait_for(|&d| d)).await;
@@ -1212,6 +1403,7 @@ impl AcpHandle {
             }
             drained
         };
+        let had_pending = !pending.is_empty();
         for item in pending {
             let _ = self
                 .write_json(&JsonRpcResponse::ok(
@@ -1219,6 +1411,9 @@ impl AcpHandle {
                     permission_cancelled_result(),
                 ))
                 .await;
+        }
+        if had_pending {
+            self.sync_shim_meta().await;
         }
     }
 
@@ -1267,22 +1462,29 @@ impl AcpHandle {
     }
 
     async fn write_json<T: Serialize>(&self, msg: &T) -> Result<(), AcpError> {
-        let mut line = serde_json::to_string(msg).map_err(|e| AcpError::Protocol(e.to_string()))?;
-        line.push('\n');
+        let line = serde_json::to_string(msg).map_err(|e| AcpError::Protocol(e.to_string()))?;
         tokio::time::timeout(WRITE_TIMEOUT, async {
-            let mut guard = self.stdin.lock().await;
+            let mut guard = self.writer.lock().await;
             let writer = guard.as_mut().ok_or(AcpError::AlreadyClosed)?;
-            writer
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|e| AcpError::Io(e.to_string()))?;
-            writer
-                .flush()
-                .await
-                .map_err(|e| AcpError::Io(e.to_string()))
+            match writer {
+                AcpTransportWriter::Direct(stdin) => {
+                    let mut bytes = line.into_bytes();
+                    bytes.push(b'\n');
+                    stdin
+                        .write_all(&bytes)
+                        .await
+                        .map_err(|e| AcpError::Io(e.to_string()))?;
+                    stdin.flush().await.map_err(|e| AcpError::Io(e.to_string()))
+                }
+                AcpTransportWriter::Shim(sock) => {
+                    write_shim_msg(sock, &ShimClientMsg::Stdin { line })
+                        .await
+                        .map_err(AcpError::Io)
+                }
+            }
         })
         .await
-        .map_err(|_| AcpError::Timeout("stdin write".to_owned()))?
+        .map_err(|_| AcpError::Timeout("transport write".to_owned()))?
     }
 
     async fn ingest_session_metadata(&self, val: &Value) {
@@ -1319,50 +1521,61 @@ impl AcpHandle {
             .unwrap_or("update")
             .to_owned();
 
-        let mut guard = self.shared.lock().await;
-        match kind.as_str() {
-            "available_commands_update" => {
-                if let Some(cmds) = update.get("availableCommands").and_then(Value::as_array) {
-                    guard.available_commands = cap_and_redact_array(cmds);
+        let mut meta_changed = false;
+        {
+            let mut guard = self.shared.lock().await;
+            match kind.as_str() {
+                "available_commands_update" => {
+                    if let Some(cmds) = update.get("availableCommands").and_then(Value::as_array) {
+                        guard.available_commands = cap_and_redact_array(cmds);
+                        meta_changed = true;
+                    }
                 }
-            }
-            "current_mode_update" => {
-                if let Some(mode_id) = update.get("currentModeId").and_then(Value::as_str) {
-                    guard.current_mode = Some(cap_metadata_string(mode_id));
+                "current_mode_update" => {
+                    if let Some(mode_id) = update.get("currentModeId").and_then(Value::as_str) {
+                        guard.current_mode = Some(cap_metadata_string(mode_id));
+                        meta_changed = true;
+                    }
                 }
-            }
-            "config_option_update" => {
-                if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
-                    apply_config_options(&mut guard, opts);
+                "config_option_update" => {
+                    if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
+                        apply_config_options(&mut guard, opts);
+                        meta_changed = true;
+                    }
                 }
-            }
-            "usage_update" => {
-                apply_usage_fields(&mut guard.token_usage, &update);
-            }
-            "plan" => {
-                let entries = update
-                    .get("entries")
-                    .and_then(Value::as_array)
-                    .map(|arr| cap_and_redact_array(arr));
-                match entries {
-                    Some(list) if !list.is_empty() => {
-                        let mut plan_obj = update.clone();
-                        redact_json_value(&mut plan_obj);
-                        if let Some(map) = plan_obj.as_object_mut() {
-                            map.insert("entries".to_owned(), Value::Array(list));
+                "usage_update" => {
+                    apply_usage_fields(&mut guard.token_usage, &update);
+                    meta_changed = true;
+                }
+                "plan" => {
+                    let entries = update
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .map(|arr| cap_and_redact_array(arr));
+                    match entries {
+                        Some(list) if !list.is_empty() => {
+                            let mut plan_obj = update.clone();
+                            redact_json_value(&mut plan_obj);
+                            if let Some(map) = plan_obj.as_object_mut() {
+                                map.insert("entries".to_owned(), Value::Array(list));
+                            }
+                            guard.latest_plan = Some(plan_obj);
                         }
-                        guard.latest_plan = Some(plan_obj);
+                        _ => {
+                            guard.latest_plan = None;
+                        }
                     }
-                    _ => {
-                        guard.latest_plan = None;
-                    }
+                    meta_changed = true;
                 }
+                _ => {}
             }
-            _ => {}
-        }
 
-        let mut t_guard = self.transcript.lock().await;
-        guard.push_event(kind, update, &self.broadcast_tx, &mut t_guard);
+            let mut t_guard = self.transcript.lock().await;
+            guard.push_event(kind, update, &self.broadcast_tx, &mut t_guard);
+        }
+        if meta_changed {
+            self.sync_shim_meta().await;
+        }
     }
 
     async fn handle_server_request(&self, id: Value, method: &str, params: Value) {
@@ -1464,6 +1677,8 @@ impl AcpHandle {
             let _ = self
                 .write_json(&JsonRpcResponse::ok(id, permission_cancelled_result()))
                 .await;
+        } else {
+            self.sync_shim_meta().await;
         }
     }
 
@@ -1504,6 +1719,7 @@ impl AcpHandle {
             }
             removed
         };
+        let had_expired = !expired.is_empty();
         for (perm_id, rpc_id) in expired {
             let _ = self
                 .write_json(&JsonRpcResponse::ok(rpc_id, permission_cancelled_result()))
@@ -1516,6 +1732,9 @@ impl AcpHandle {
                 &self.broadcast_tx,
                 &mut t_guard,
             );
+        }
+        if had_expired {
+            self.sync_shim_meta().await;
         }
     }
 }
@@ -1641,26 +1860,459 @@ fn spawn_stdout_reader(
     });
 }
 
+async fn init_acp_session(
+    handle: &AcpHandle,
+    args: &AcpSpawnArgs,
+    cwd_str: &str,
+    reader_tx: &mpsc::Sender<DispatcherMsg>,
+) -> Result<Vec<String>, AcpError> {
+    let init_val = match handle
+        .control_rpc("initialize", Some(initialize_params()))
+        .await
+    {
+        Ok(val) => val,
+        Err(err) => {
+            handle.shutdown().await;
+            return Err(err);
+        }
+    };
+    let caps = init_val.get("agentCapabilities");
+    let supports_image_prompt = caps
+        .and_then(|c| c.get("promptCapabilities"))
+        .and_then(|p| p.get("image"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let session_caps = caps.and_then(|c| {
+        c.get("sessionCapabilities")
+            .or_else(|| c.get("session_capabilities"))
+    });
+    let supports_load_session = caps
+        .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || session_caps
+            .and_then(|sc| sc.get("load"))
+            .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    let supports_list_sessions = session_caps
+        .and_then(|sc| sc.get("list"))
+        .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    {
+        let mut guard = handle.shared.lock().await;
+        guard.supports_image_prompt = supports_image_prompt;
+        guard.supports_load_session = supports_load_session;
+        guard.supports_list_sessions = supports_list_sessions;
+    }
+
+    let mut warnings = Vec::new();
+    let acp_session_id = if let Some(prev_id) = args
+        .resume_acp_session_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let epoch = {
+            let mut guard = handle.shared.lock().await;
+            guard.load_epoch = guard.load_epoch.saturating_add(1);
+            guard.replaying_load = true;
+            guard.load_epoch
+        };
+        let load_res = handle
+            .control_rpc("session/load", Some(session_load_params(prev_id, cwd_str)))
+            .await;
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let discard_ring = load_res.is_err();
+        let sent = reader_tx
+            .send(DispatcherMsg::EndLoadReplay {
+                epoch,
+                discard_ring,
+                ack: ack_tx,
+            })
+            .await
+            .is_ok();
+        let acked = if sent {
+            tokio::time::timeout(Duration::from_secs(2), ack_rx)
+                .await
+                .is_ok()
+        } else {
+            false
+        };
+        if !acked {
+            let mut guard = handle.shared.lock().await;
+            if guard.load_epoch == epoch {
+                guard.load_epoch = guard.load_epoch.saturating_add(1);
+                guard.replaying_load = false;
+                if discard_ring {
+                    guard.ring.clear();
+                    guard.ring_bytes = 0;
+                }
+            }
+        }
+        match load_res {
+            Ok(val) => {
+                handle.ingest_session_metadata(&val).await;
+                prev_id.to_owned()
+            }
+            Err(load_err) => {
+                warnings.push(format!(
+                    "session/load failed ({}), started a new ACP session",
+                    redact_sensitive(&load_err.to_string())
+                ));
+                let new_val = match handle
+                    .control_rpc("session/new", Some(session_new_params(cwd_str)))
+                    .await
+                {
+                    Ok(val) => val,
+                    Err(err) => {
+                        handle.shutdown().await;
+                        return Err(err);
+                    }
+                };
+                handle.ingest_session_metadata(&new_val).await;
+                match new_val.get("sessionId").and_then(Value::as_str) {
+                    Some(sid) => sid.to_owned(),
+                    None => {
+                        handle.shutdown().await;
+                        return Err(AcpError::Protocol("missing sessionId".to_owned()));
+                    }
+                }
+            }
+        }
+    } else {
+        let new_val = match handle
+            .control_rpc("session/new", Some(session_new_params(cwd_str)))
+            .await
+        {
+            Ok(val) => val,
+            Err(err) => {
+                handle.shutdown().await;
+                return Err(err);
+            }
+        };
+        handle.ingest_session_metadata(&new_val).await;
+        match new_val.get("sessionId").and_then(Value::as_str) {
+            Some(sid) => sid.to_owned(),
+            None => {
+                handle.shutdown().await;
+                return Err(AcpError::Protocol("missing sessionId".to_owned()));
+            }
+        }
+    };
+
+    {
+        let mut guard = handle.shared.lock().await;
+        guard.acp_session_id = acp_session_id.clone();
+        guard.warnings = warnings.clone();
+        if let Some(cb) = &handle.notify_cb {
+            cb(AcpNotifyEvent::ResumeIdUpdated {
+                session_id: handle.session_id,
+                acp_session_id,
+            });
+        }
+    }
+
+    if let Some(model_id) = args
+        .default_model
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = handle
+            .apply_config(AcpConfigUpdate {
+                model_id: Some(model_id.to_owned()),
+                ..AcpConfigUpdate::default()
+            })
+            .await;
+    }
+    if let Some(mode_id) = args
+        .default_mode
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = handle
+            .apply_config(AcpConfigUpdate {
+                mode_id: Some(mode_id.to_owned()),
+                ..AcpConfigUpdate::default()
+            })
+            .await;
+    }
+    if let Some(level) = args
+        .default_thought_level
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = handle
+            .apply_config(AcpConfigUpdate {
+                config_id: Some("thought_level".to_owned()),
+                value: Some(level.to_owned()),
+                ..AcpConfigUpdate::default()
+            })
+            .await;
+    }
+
+    Ok(warnings)
+}
+
+fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, JsonRpcError>>) {
+    tokio::spawn(async move {
+        let result = match rx.await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(err)) => Err(AcpError::Protocol(format!(
+                "session/prompt ({}): {}",
+                err.code,
+                redact_sensitive(&err.message)
+            ))),
+            Err(_) => Err(AcpError::AlreadyClosed),
+        };
+        match result {
+            Ok(val) => {
+                let stop_reason = val
+                    .get("stopReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("end_turn")
+                    .to_owned();
+                let signal = if stop_reason == "cancelled" {
+                    AcpLifecycleSignal::TurnCancelled
+                } else {
+                    AcpLifecycleSignal::TurnCompleted
+                };
+                {
+                    let mut guard = handle.shared.lock().await;
+                    guard.prompt_in_flight = false;
+                    guard.in_flight_prompt_rpc_id = None;
+                    if !guard.closed {
+                        guard.status = "idle".to_owned();
+                    }
+                    let closed = guard.closed;
+                    {
+                        let mut t_guard = handle.transcript.lock().await;
+                        if let Some(store) = t_guard.as_mut() {
+                            let _ = store.flush();
+                        }
+                        if !closed {
+                            if let Some(usage_val) = val.get("usage").filter(|v| v.is_object()) {
+                                apply_usage_fields(&mut guard.token_usage, usage_val);
+                                guard.push_event(
+                                    "usage_update",
+                                    usage_val.clone(),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
+                            guard.push_event(
+                                "turn_end",
+                                json!({ "stopReason": stop_reason }),
+                                &handle.broadcast_tx,
+                                &mut t_guard,
+                            );
+                        }
+                    }
+                    if !closed {
+                        if let Some(cb) = &handle.notify_cb {
+                            cb(AcpNotifyEvent::Lifecycle {
+                                session_id: handle.session_id,
+                                signal,
+                            });
+                        }
+                    }
+                }
+                handle.sync_shim_meta().await;
+            }
+            Err(err) => {
+                handle.cancel_all_pending_permissions().await;
+                let msg = redact_sensitive(&err.to_string());
+                {
+                    let mut guard = handle.shared.lock().await;
+                    guard.prompt_in_flight = false;
+                    guard.in_flight_prompt_rpc_id = None;
+                    let closed = guard.closed;
+                    if !closed {
+                        guard.status = "errored".to_owned();
+                    }
+                    {
+                        let mut t_guard = handle.transcript.lock().await;
+                        if let Some(store) = t_guard.as_mut() {
+                            let _ = store.flush();
+                        }
+                        if !closed {
+                            guard.push_event(
+                                "error",
+                                json!({ "message": msg }),
+                                &handle.broadcast_tx,
+                                &mut t_guard,
+                            );
+                        }
+                    }
+                    if !closed {
+                        if let Some(cb) = &handle.notify_cb {
+                            cb(AcpNotifyEvent::Lifecycle {
+                                session_id: handle.session_id,
+                                signal: AcpLifecycleSignal::ProtocolError,
+                            });
+                        }
+                    }
+                }
+                handle.sync_shim_meta().await;
+            }
+        }
+    });
+}
+
+async fn connect_shim_with_retry(
+    socket_path: &std::path::Path,
+    timeout: Duration,
+) -> Result<UnixStream, AcpError> {
+    let deadline = tokio::time::Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(tokio::time::Instant::now);
+    loop {
+        match UnixStream::connect(socket_path).await {
+            Ok(stream) => return Ok(stream),
+            Err(err) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(AcpError::Timeout(format!(
+                        "acp-shim socket did not appear at {}: {err}",
+                        socket_path.display()
+                    )));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+}
+
+async fn read_next_shim_msg(
+    reader: &mut BufReader<OwnedReadHalf>,
+    buf: &mut Vec<u8>,
+    timeout: Duration,
+) -> Result<ShimServerMsg, AcpError> {
+    tokio::time::timeout(timeout, async {
+        loop {
+            let status = read_bounded_line(reader, buf, MAX_INCOMING_LINE_BYTES)
+                .await
+                .map_err(|e| AcpError::Io(e.to_string()))?;
+            match status {
+                BoundedLine::Eof => return Err(AcpError::AlreadyClosed),
+                BoundedLine::TooLong => continue,
+                BoundedLine::Line => {}
+            }
+            let line = String::from_utf8_lossy(buf);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            return serde_json::from_str::<ShimServerMsg>(trimmed)
+                .map_err(|e| AcpError::Protocol(format!("invalid acp-shim frame: {e}")));
+        }
+    })
+    .await
+    .map_err(|_| AcpError::Timeout("acp-shim attach response".to_owned()))?
+}
+
+fn spawn_shim_reader(
+    mut reader: BufReader<OwnedReadHalf>,
+    pending_rpcs: PendingRpcMap,
+    reader_tx: mpsc::Sender<DispatcherMsg>,
+    shared: Arc<Mutex<SharedState>>,
+    stderr_ring: Arc<Mutex<VecDeque<String>>>,
+) {
+    tokio::spawn(async move {
+        let mut buf = Vec::with_capacity(4096);
+        loop {
+            let Ok(status) =
+                read_bounded_line(&mut reader, &mut buf, MAX_INCOMING_LINE_BYTES).await
+            else {
+                break;
+            };
+            match status {
+                BoundedLine::Eof => break,
+                BoundedLine::TooLong => continue,
+                BoundedLine::Line => {}
+            }
+            let line = String::from_utf8_lossy(&buf);
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(frame) = serde_json::from_str::<ShimServerMsg>(trimmed) else {
+                continue;
+            };
+            match frame {
+                ShimServerMsg::Stdout { seq, line } => {
+                    {
+                        let mut guard = shared.lock().await;
+                        if seq > guard.last_shim_seq {
+                            guard.last_shim_seq = seq;
+                        }
+                    }
+                    let trimmed_line = line.trim();
+                    if trimmed_line.is_empty() {
+                        continue;
+                    }
+                    let Ok(msg) = parse_incoming_line(trimmed_line) else {
+                        continue;
+                    };
+                    match msg {
+                        IncomingMessage::Response { id, result, error } => {
+                            if let Some(tx) = pending_rpcs.lock().await.remove(&id) {
+                                let res = match error {
+                                    Some(err) => Err(err),
+                                    None => Ok(result.unwrap_or(Value::Null)),
+                                };
+                                let _ = tx.send(res);
+                            }
+                        }
+                        other => {
+                            if reader_tx
+                                .send(DispatcherMsg::Incoming(other))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                ShimServerMsg::Stderr { line } => {
+                    let mut ring = stderr_ring.lock().await;
+                    if ring.len() >= MAX_SHIM_STDERR_LINES {
+                        ring.pop_front();
+                    }
+                    ring.push_back(line);
+                }
+                ShimServerMsg::Exited { exit_code } => {
+                    pending_rpcs.lock().await.clear();
+                    let _ = reader_tx
+                        .send(DispatcherMsg::ShimExited { exit_code })
+                        .await;
+                    return;
+                }
+                ShimServerMsg::Attached { .. } => {}
+            }
+        }
+        pending_rpcs.lock().await.clear();
+        let _ = reader_tx.send(DispatcherMsg::StdoutEof).await;
+    });
+}
+
 fn spawn_dispatcher(
     handle: AcpHandle,
     mut reader_rx: mpsc::Receiver<DispatcherMsg>,
-    mut shutdown_rx: oneshot::Receiver<()>,
+    mut shutdown_rx: oneshot::Receiver<DispatcherStopMode>,
     done_tx: watch::Sender<bool>,
-    mut proc: AcpChildProcess,
+    proc: DispatcherProcess,
 ) {
     tokio::spawn(async move {
         let mut expiry_tick = tokio::time::interval(Duration::from_secs(15));
-        loop {
+        let mut shim_exit_code: Option<Option<i32>> = None;
+        let stop_mode = loop {
             tokio::select! {
-                _ = &mut shutdown_rx => {
-                    break;
+                mode = &mut shutdown_rx => {
+                    break mode.unwrap_or(DispatcherStopMode::Terminate);
                 }
                 _ = expiry_tick.tick() => {
                     handle.expire_stale_permissions().await;
                 }
                 maybe_msg = reader_rx.recv() => {
                     let Some(msg) = maybe_msg else {
-                        break;
+                        break DispatcherStopMode::Terminate;
                     };
                     match msg {
                         DispatcherMsg::Incoming(IncomingMessage::Notification { method, params }) => {
@@ -1685,30 +2337,54 @@ fn spawn_dispatcher(
                             }
                             let _ = ack.send(());
                         }
+                        DispatcherMsg::ShimExited { exit_code } => {
+                            shim_exit_code = Some(exit_code);
+                            break DispatcherStopMode::Terminate;
+                        }
                         DispatcherMsg::StdoutEof => {
-                            break;
+                            break DispatcherStopMode::Terminate;
                         }
                     }
                 }
             }
+        };
+        if stop_mode == DispatcherStopMode::Detach {
+            {
+                let mut guard = handle.writer.lock().await;
+                drop(guard.take());
+            }
+            {
+                let mut t_guard = handle.transcript.lock().await;
+                if let Some(store) = t_guard.as_mut() {
+                    let _ = store.flush();
+                }
+            }
+            let _ = done_tx.send(true);
+            return;
         }
         let was_closed_before = handle.shared.lock().await.closed;
         if !was_closed_before {
             handle.cancel_all_pending_permissions().await;
         }
-        proc.terminate_gracefully().await;
-        let clean = proc
-            .child
-            .try_wait()
-            .ok()
-            .flatten()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        let clean = match proc {
+            DispatcherProcess::Direct(mut child_proc) => {
+                child_proc.terminate_gracefully().await;
+                child_proc
+                    .child
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            }
+            DispatcherProcess::Shim => shim_exit_code.flatten().map(|c| c == 0).unwrap_or(false),
+        };
         {
             let mut guard = handle.shared.lock().await;
             let was_closed = guard.closed;
             guard.closed = true;
             guard.prompt_in_flight = false;
+            guard.in_flight_prompt_rpc_id = None;
             guard.pending_permissions.clear();
             if !was_closed {
                 guard.status = if clean {

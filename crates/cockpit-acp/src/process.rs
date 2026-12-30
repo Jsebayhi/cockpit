@@ -105,6 +105,18 @@ fn has_systemd_user_scope() -> bool {
     })
 }
 
+fn apply_sanitized_env(cmd: &mut Command, env: &HashMap<String, String>) {
+    for key in STRIPPED_INHERITED_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    for (k, v) in env {
+        let trimmed = k.trim();
+        if !trimmed.is_empty() && !is_denied_env_key(trimmed) {
+            cmd.env(trimmed, v);
+        }
+    }
+}
+
 #[must_use]
 pub fn build_acp_command(
     command: &str,
@@ -133,19 +145,52 @@ pub fn build_acp_command(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    for key in STRIPPED_INHERITED_ENV_KEYS {
-        cmd.env_remove(key);
-    }
-    for (k, v) in env {
-        let trimmed = k.trim();
-        if !trimmed.is_empty() && !is_denied_env_key(trimmed) {
-            cmd.env(trimmed, v);
-        }
-    }
+    apply_sanitized_env(&mut cmd, env);
     cmd.kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cmd
+}
+
+#[must_use]
+pub fn build_acp_shim_command(
+    shim_exe: &Path,
+    socket_path: &Path,
+    cwd: &Path,
+    command: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+) -> Command {
+    let program = resolve_program_path(command.trim());
+    let mut cmd = if has_systemd_user_scope() {
+        let mut c = Command::new("systemd-run");
+        c.args([
+            "--user",
+            "--scope",
+            "--quiet",
+            "--property=KillMode=control-group",
+            "--",
+        ]);
+        c.arg(shim_exe);
+        c
+    } else {
+        Command::new(shim_exe)
+    };
+    cmd.arg("acp-shim")
+        .arg("--socket")
+        .arg(socket_path)
+        .arg("--cwd")
+        .arg(cwd)
+        .arg("--")
+        .arg(&program)
+        .args(args);
+    cmd.current_dir(cwd);
+    apply_sanitized_env(&mut cmd, env);
+    cmd.kill_on_drop(false)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     cmd
 }
 

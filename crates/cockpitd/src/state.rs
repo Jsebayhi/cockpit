@@ -233,6 +233,12 @@ impl AppState {
         self
     }
 
+    #[must_use]
+    pub fn with_acp_shim(self, shim_dir: PathBuf, shim_exe: PathBuf) -> Self {
+        self.acp.set_shim(shim_dir, shim_exe);
+        self
+    }
+
     /// Overrides the Whiteboard cache root (used by hermetic integration tests).
     #[must_use]
     pub fn with_whiteboard_cache_dir(mut self, dir: PathBuf) -> Self {

@@ -1160,13 +1160,14 @@ impl CockpitState {
     pub fn suspend_missing_sessions(
         &mut self,
         live_tmux_names: &[String],
+        live_acp_ids: &HashSet<SessionId>,
         suspended_at: u64,
     ) -> usize {
         let missing: Vec<SessionId> = self
             .sessions
             .iter()
             .filter(|s| match s.kind {
-                SessionKind::Acp => true,
+                SessionKind::Acp => !live_acp_ids.contains(&s.id),
                 SessionKind::Tmux => !live_tmux_names.iter().any(|live| live == &s.tmux_target),
             })
             .map(|s| s.id)
@@ -1180,11 +1181,15 @@ impl CockpitState {
         moved
     }
 
-    pub fn suspend_acp_sessions_on_startup(&mut self, suspended_at: u64) -> usize {
+    pub fn suspend_acp_sessions_on_startup(
+        &mut self,
+        live_acp_ids: &HashSet<SessionId>,
+        suspended_at: u64,
+    ) -> usize {
         let acp_ids: Vec<SessionId> = self
             .sessions
             .iter()
-            .filter(|s| s.kind == SessionKind::Acp)
+            .filter(|s| s.kind == SessionKind::Acp && !live_acp_ids.contains(&s.id))
             .map(|s| s.id)
             .collect();
         let mut moved = 0_usize;

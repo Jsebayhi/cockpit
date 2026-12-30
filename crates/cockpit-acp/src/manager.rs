@@ -8,7 +8,9 @@ use cockpit_core::{AcpProfileConfig, SessionId};
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 
-use crate::actor::{AcpError, AcpExitCallback, AcpHandle, AcpNotifyCallback, AcpSpawnArgs};
+use crate::actor::{
+    AcpError, AcpExitCallback, AcpHandle, AcpNotifyCallback, AcpReattachArgs, AcpSpawnArgs,
+};
 
 pub const MAX_LIVE_ACP_SESSIONS: usize = 8;
 
@@ -32,6 +34,7 @@ pub struct AcpRuntime {
     in_flight_spawns: AtomicUsize,
     transcripts_dir: PathBuf,
     notify_cb: Mutex<Option<AcpNotifyCallback>>,
+    shim: Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
 struct SpawnSlotGuard<'a> {
@@ -52,7 +55,26 @@ impl AcpRuntime {
             in_flight_spawns: AtomicUsize::new(0),
             transcripts_dir,
             notify_cb: Mutex::new(notify_cb),
+            shim: Mutex::new(None),
         }
+    }
+
+    pub fn set_shim(&self, shim_dir: PathBuf, shim_exe: PathBuf) {
+        if let Ok(mut guard) = self.shim.lock() {
+            *guard = Some((shim_dir, shim_exe));
+        }
+    }
+
+    #[must_use]
+    pub fn is_shim_enabled(&self) -> bool {
+        self.shim.lock().ok().is_some_and(|g| g.is_some())
+    }
+
+    #[must_use]
+    pub fn shim_socket_path(&self, session_id: SessionId) -> Option<PathBuf> {
+        let guard = self.shim.lock().ok()?;
+        let (dir, _) = guard.as_ref()?;
+        Some(dir.join(format!("{}.sock", session_id.0)))
     }
 
     pub fn set_notify_callback(&self, cb: Option<AcpNotifyCallback>) {
@@ -143,7 +165,7 @@ impl AcpRuntime {
             });
         });
         let session_id = launch.session_id;
-        let (handle, warnings) = AcpHandle::spawn(AcpSpawnArgs {
+        let spawn_args = AcpSpawnArgs {
             session_id,
             command: launch.config.command,
             args: launch.config.args,
@@ -156,8 +178,14 @@ impl AcpRuntime {
             default_model: launch.config.default_model,
             default_mode: launch.config.default_mode,
             default_thought_level: launch.config.default_thought_level,
-        })
-        .await?;
+        };
+        let shim_cfg = self.shim.lock().ok().and_then(|g| g.clone());
+        let (handle, warnings) = if let Some((shim_dir, shim_exe)) = shim_cfg {
+            let socket_path = shim_dir.join(format!("{}.sock", session_id.0));
+            AcpHandle::spawn_via_shim(spawn_args, shim_exe, socket_path).await?
+        } else {
+            AcpHandle::spawn(spawn_args).await?
+        };
         let mut guard = self.sessions.write().await;
         if handle.is_closed().await {
             return Err(AcpError::AlreadyClosed);
@@ -165,6 +193,92 @@ impl AcpRuntime {
         guard.insert(session_id, handle.clone());
         drop(guard);
         Ok(AcpStartResult { handle, warnings })
+    }
+
+    pub async fn reattach_session(
+        &self,
+        session_id: SessionId,
+        command: String,
+        cwd: PathBuf,
+    ) -> Result<AcpHandle, AcpError> {
+        let Some((shim_dir, _)) = self.shim.lock().ok().and_then(|g| g.clone()) else {
+            return Err(AcpError::UnsupportedCapability("acp-shim".to_owned()));
+        };
+        let socket_path = shim_dir.join(format!("{}.sock", session_id.0));
+        if !socket_path.exists() {
+            return Err(AcpError::NotFound);
+        }
+        let notify_cb = self
+            .notify_cb
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone));
+        let sessions_ref = Arc::downgrade(&self.sessions);
+        let on_exit: AcpExitCallback = Arc::new(move |sid, exited_instance_id| {
+            let Some(sessions) = sessions_ref.upgrade() else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut guard = sessions.write().await;
+                if guard
+                    .get(&sid)
+                    .is_some_and(|h| h.instance_id() == exited_instance_id)
+                {
+                    guard.remove(&sid);
+                }
+            });
+        });
+        let handle = AcpHandle::reattach_via_shim(AcpReattachArgs {
+            session_id,
+            command,
+            cwd,
+            socket_path,
+            transcripts_dir: self.transcripts_dir.clone(),
+            notify_cb,
+            on_exit: Some(on_exit),
+        })
+        .await?;
+        let mut guard = self.sessions.write().await;
+        if handle.is_closed().await {
+            return Err(AcpError::AlreadyClosed);
+        }
+        guard.insert(session_id, handle.clone());
+        Ok(handle)
+    }
+
+    pub async fn detach_all(&self) {
+        let handles: Vec<AcpHandle> = {
+            let mut guard = self.sessions.write().await;
+            guard.drain().map(|(_, h)| h).collect()
+        };
+        let mut set = JoinSet::new();
+        for handle in handles {
+            set.spawn(async move {
+                handle.detach().await;
+            });
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            while set.join_next().await.is_some() {}
+        })
+        .await;
+    }
+
+    pub async fn sweep_stale_shim_sockets(&self, live_ids: &HashSet<SessionId>) {
+        let Some((shim_dir, _)) = self.shim.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(&shim_dir) else {
+            return;
+        };
+        let live_names: HashSet<String> =
+            live_ids.iter().map(|id| format!("{}.sock", id.0)).collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.ends_with(".sock") && !live_names.contains(name_str.as_ref()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     pub async fn get(&self, session_id: SessionId) -> Option<AcpHandle> {

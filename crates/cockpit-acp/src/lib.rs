@@ -2,6 +2,7 @@ pub mod actor;
 pub mod manager;
 pub mod process;
 pub mod protocol;
+pub mod shim;
 pub mod transcript;
 
 pub use actor::{
@@ -9,11 +10,12 @@ pub use actor::{
     PendingPermissionView, PermissionOptionView, PermissionReply, TokenUsage,
 };
 pub use manager::{AcpRuntime, AcpSessionLaunch, AcpStartResult, MAX_LIVE_ACP_SESSIONS};
-pub use process::{build_acp_command, is_denied_env_key, AcpChildProcess};
+pub use process::{build_acp_command, build_acp_shim_command, is_denied_env_key, AcpChildProcess};
 pub use protocol::{
     read_bounded_line, redact_sensitive, session_prompt_params, AcpPromptImage, BoundedLine,
     MAX_INCOMING_LINE_BYTES, MAX_PROMPT_IMAGES,
 };
+pub use shim::{run_acp_shim, AcpShimConfig, ShimClientMsg, ShimServerMsg, SHIM_PROTOCOL_VERSION};
 pub use transcript::{
     delete_transcript, read_transcript_page, sweep_orphan_transcripts, transcript_path,
     TranscriptEntry, TranscriptPage, TranscriptStore, MAX_TRANSCRIPT_BYTES,
