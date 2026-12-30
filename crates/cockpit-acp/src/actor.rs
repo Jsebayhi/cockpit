@@ -19,11 +19,11 @@ use crate::process::{build_acp_command, build_acp_shim_command, AcpChildProcess}
 use crate::protocol::{
     initialize_params, parse_incoming_line, permission_cancelled_result,
     permission_selected_result, read_bounded_line, redact_json_value, redact_sensitive,
-    session_cancel_params, session_list_params, session_load_params, session_new_params,
-    session_prompt_params, session_set_config_option_params, session_set_mode_params,
-    session_set_model_params, AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcError,
-    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, MAX_INCOMING_LINE_BYTES,
-    MAX_PROMPT_IMAGES,
+    session_cancel_params, session_fork_params, session_list_params, session_load_params,
+    session_new_params, session_prompt_params, session_set_config_option_params,
+    session_set_mode_params, session_set_model_params, AcpPromptImage, BoundedLine,
+    IncomingMessage, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    MAX_INCOMING_LINE_BYTES, MAX_PROMPT_IMAGES,
 };
 use crate::shim::{
     write_shim_msg, ShimClientMsg, ShimServerMsg, MAX_SHIM_SERVER_LINE_BYTES,
@@ -111,6 +111,8 @@ pub struct AcpCapabilities {
     pub supports_image_prompt: bool,
     pub supports_load_session: bool,
     pub supports_list_sessions: bool,
+    #[serde(default)]
+    pub supports_fork_session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +132,8 @@ pub struct AcpSnapshot {
     pub supports_image_prompt: bool,
     pub supports_load_session: bool,
     pub supports_list_sessions: bool,
+    #[serde(default)]
+    pub supports_fork_session: bool,
     pub latest_plan: Option<Value>,
     pub pending_permissions: Vec<PendingPermissionView>,
     pub recent_events: Vec<AcpEvent>,
@@ -218,6 +222,8 @@ struct ShimSessionMeta {
     supports_image_prompt: bool,
     supports_load_session: bool,
     supports_list_sessions: bool,
+    #[serde(default)]
+    supports_fork_session: bool,
     current_model: Option<String>,
     available_models: Vec<Value>,
     current_mode: Option<String>,
@@ -260,6 +266,7 @@ struct SharedState {
     supports_image_prompt: bool,
     supports_load_session: bool,
     supports_list_sessions: bool,
+    supports_fork_session: bool,
     latest_plan: Option<Value>,
     pending_permissions: HashMap<Uuid, PendingPermission>,
     ring: VecDeque<(AcpEvent, usize)>,
@@ -300,6 +307,7 @@ impl SharedState {
             supports_image_prompt: false,
             supports_load_session: false,
             supports_list_sessions: false,
+            supports_fork_session: false,
             latest_plan: None,
             pending_permissions: HashMap::new(),
             ring: VecDeque::new(),
@@ -331,6 +339,7 @@ impl SharedState {
             supports_image_prompt: self.supports_image_prompt,
             supports_load_session: self.supports_load_session,
             supports_list_sessions: self.supports_list_sessions,
+            supports_fork_session: self.supports_fork_session,
             current_model: self.current_model.clone(),
             available_models: self.available_models.clone(),
             current_mode: self.current_mode.clone(),
@@ -355,6 +364,7 @@ impl SharedState {
         self.supports_image_prompt = meta.supports_image_prompt;
         self.supports_load_session = meta.supports_load_session;
         self.supports_list_sessions = meta.supports_list_sessions;
+        self.supports_fork_session = meta.supports_fork_session;
         self.current_model = meta.current_model;
         self.available_models = meta.available_models;
         self.current_mode = meta.current_mode;
@@ -458,6 +468,7 @@ impl SharedState {
             supports_image_prompt: self.supports_image_prompt,
             supports_load_session: self.supports_load_session,
             supports_list_sessions: self.supports_list_sessions,
+            supports_fork_session: self.supports_fork_session,
             latest_plan: self.latest_plan.clone(),
             pending_permissions: self
                 .pending_permissions
@@ -493,6 +504,7 @@ pub struct AcpSpawnArgs {
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
     pub resume_acp_session_id: Option<String>,
+    pub fork_acp_session_id: Option<String>,
     pub transcripts_dir: PathBuf,
     pub notify_cb: Option<AcpNotifyCallback>,
     pub on_exit: Option<AcpExitCallback>,
@@ -1942,15 +1954,49 @@ async fn init_acp_session(
     let supports_list_sessions = session_caps
         .and_then(|sc| sc.get("list"))
         .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
+    let supports_fork_session = session_caps
+        .and_then(|sc| sc.get("fork"))
+        .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
     {
         let mut guard = handle.shared.lock().await;
         guard.supports_image_prompt = supports_image_prompt;
         guard.supports_load_session = supports_load_session;
         guard.supports_list_sessions = supports_list_sessions;
+        guard.supports_fork_session = supports_fork_session;
     }
 
     let mut warnings = Vec::new();
-    let acp_session_id = if let Some(prev_id) = args
+    let acp_session_id = if let Some(fork_src_id) = args
+        .fork_acp_session_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if !supports_fork_session {
+            handle.shutdown().await;
+            return Err(AcpError::UnsupportedCapability("session/fork".to_owned()));
+        }
+        let fork_val = match handle
+            .control_rpc(
+                "session/fork",
+                Some(session_fork_params(fork_src_id, cwd_str)),
+            )
+            .await
+        {
+            Ok(val) => val,
+            Err(err) => {
+                handle.shutdown().await;
+                return Err(err);
+            }
+        };
+        handle.ingest_session_metadata(&fork_val).await;
+        match fork_val.get("sessionId").and_then(Value::as_str) {
+            Some(sid) => sid.to_owned(),
+            None => {
+                handle.shutdown().await;
+                return Err(AcpError::Protocol("missing sessionId".to_owned()));
+            }
+        }
+    } else if let Some(prev_id) = args
         .resume_acp_session_id
         .as_deref()
         .filter(|s| !s.trim().is_empty())

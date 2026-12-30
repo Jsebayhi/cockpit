@@ -1298,6 +1298,65 @@ export function openSessionSettingsModal(focusResume = false) {
   }
 }
 
+export function openForkSessionModal() {
+  const sess = getActiveSession();
+  if (!sess || sess.kind !== "acp") return;
+  const modal = document.getElementById("modal-fork-session");
+  if (!modal) return;
+  const nameInput = document.getElementById("fork-session-name");
+  const cwdInput = document.getElementById("fork-session-cwd");
+  const errEl = document.getElementById("fork-session-error");
+  const checkpointRadio = modal.querySelector('input[name="fork-session-mode"][value="checkpoint"]');
+  if (checkpointRadio) checkpointRadio.checked = true;
+  if (nameInput) nameInput.value = `${sess.name} (fork)`;
+  if (cwdInput) cwdInput.value = "";
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.style.display = "none";
+  }
+  modal.classList.add("open");
+  setTimeout(() => nameInput?.focus(), 40);
+}
+
+export async function submitForkSession() {
+  const sess = getActiveSession();
+  if (!sess || sess.kind !== "acp") return;
+  const modal = document.getElementById("modal-fork-session");
+  const btn = document.getElementById("btn-submit-fork-session");
+  const errEl = document.getElementById("fork-session-error");
+  const modeRadio = modal ? modal.querySelector('input[name="fork-session-mode"]:checked') : null;
+  const mode = modeRadio ? modeRadio.value : "checkpoint";
+  const name = (document.getElementById("fork-session-name")?.value || "").trim();
+  const workingDir = (document.getElementById("fork-session-cwd")?.value || "").trim();
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.style.display = "none";
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const body = { mode };
+    if (name) body.name = name;
+    if (workingDir) body.working_dir = workingDir;
+    const res = await api(`/api/v1/sessions/${encodeURIComponent(sess.id)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    closeModals();
+    await refreshState();
+    if (res && res.session_id) {
+      setClientSession(res.session_id);
+      setMobilePane("terminal");
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err && err.message ? err.message : "Fork failed";
+      errEl.style.display = "block";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 export async function saveSessionSettings(applyAction = false) {
   const sessId = document.getElementById("live-sess-id").value;
   if (!sessId) return;

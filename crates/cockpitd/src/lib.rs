@@ -165,6 +165,7 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/sessions/{id}/suspend", post(api::suspend_session))
         .route("/api/v1/sessions/{id}/resume", post(api::resume_session))
         .route("/api/v1/sessions/{id}/restart", post(api::restart_session))
+        .route("/api/v1/sessions/{id}/fork", post(api::fork_session))
         .route(
             "/api/v1/sessions/{id}/env",
             get(api::get_session_env).put(api::put_session_env),

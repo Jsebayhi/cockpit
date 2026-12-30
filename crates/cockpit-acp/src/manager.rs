@@ -21,6 +21,7 @@ pub struct AcpSessionLaunch {
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
     pub resume_acp_session_id: Option<String>,
+    pub fork_acp_session_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -118,13 +119,32 @@ impl AcpRuntime {
         mut launch: AcpSessionLaunch,
     ) -> Result<AcpStartResult, AcpError> {
         launch.resume_acp_session_id = None;
+        launch.fork_acp_session_id = None;
         self.start_internal(launch).await
     }
 
     pub async fn resume_session(
         &self,
-        launch: AcpSessionLaunch,
+        mut launch: AcpSessionLaunch,
     ) -> Result<AcpStartResult, AcpError> {
+        launch.fork_acp_session_id = None;
+        self.start_internal(launch).await
+    }
+
+    pub async fn fork_session(
+        &self,
+        mut launch: AcpSessionLaunch,
+    ) -> Result<AcpStartResult, AcpError> {
+        launch.resume_acp_session_id = None;
+        if launch
+            .fork_acp_session_id
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(AcpError::InvalidConfig(
+                "fork_acp_session_id is required".to_owned(),
+            ));
+        }
         self.start_internal(launch).await
     }
 
@@ -172,6 +192,7 @@ impl AcpRuntime {
             cwd: launch.cwd,
             env: launch.env,
             resume_acp_session_id: launch.resume_acp_session_id,
+            fork_acp_session_id: launch.fork_acp_session_id,
             transcripts_dir: self.transcripts_dir.clone(),
             notify_cb,
             on_exit: Some(on_exit),

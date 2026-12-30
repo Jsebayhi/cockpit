@@ -351,6 +351,7 @@ done
         args: vec!["acp".to_owned()],
         transcripts_dir: tmp.path().join("transcripts"),
         resume_acp_session_id: None,
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -452,6 +453,7 @@ done
         args: vec!["acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: Some("prev-1".to_owned()),
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -599,6 +601,7 @@ done
         args: vec!["--acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: None,
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -647,6 +650,7 @@ done
         args: vec!["--acp".to_owned()],
         transcripts_dir: transcripts_dir.clone(),
         resume_acp_session_id: Some("gem-1".to_owned()),
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -709,6 +713,7 @@ done
         args: vec!["acp".to_owned()],
         transcripts_dir: tmp.path().join("transcripts"),
         resume_acp_session_id: None,
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -765,6 +770,7 @@ async fn acp_handle_spawn_rejects_empty_control_or_nul_command_and_args(
             args: extra_args,
             transcripts_dir: tmp.path().join("transcripts"),
             resume_acp_session_id: None,
+            fork_acp_session_id: None,
             default_model: None,
             default_mode: None,
             default_thought_level: None,
@@ -855,6 +861,7 @@ done
             args: Vec::new(),
             transcripts_dir: tmp.path().join("transcripts"),
             resume_acp_session_id: None,
+            fork_acp_session_id: None,
             default_model: None,
             default_mode: None,
             default_thought_level: None,
@@ -1015,6 +1022,7 @@ done
             args: Vec::new(),
             transcripts_dir: tmp.path().join("transcripts"),
             resume_acp_session_id: None,
+            fork_acp_session_id: None,
             default_model: None,
             default_mode: None,
             default_thought_level: None,
@@ -1113,5 +1121,168 @@ async fn unsupported_capabilities_return_error() -> Result<(), Box<dyn std::erro
         Err(AcpError::UnsupportedCapability(_))
     ));
     handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_capability_detection_and_rpc_and_transcript_copy(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("fork-supported")?;
+    let script_path = tmp.path().join("mock-fork-agent.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}}\n' "$id"
+  elif [ "$method" = "session/new" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"orig-1"}}\n' "$id"
+  elif [ "$method" = "session/fork" ]; then
+    sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"forked-from-%s"}}\n' "$id" "$sid"
+  fi
+done
+"#;
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let transcripts_dir = tmp.path().join("transcripts");
+    let orig_id = SessionId::new();
+    let fork_id = SessionId::new();
+
+    let mut cmd1 = Command::new(&script_path);
+    cmd1.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (orig_handle, _) = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: orig_id,
+            command: "mock-fork".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: transcripts_dir.clone(),
+            resume_acp_session_id: None,
+            fork_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd1,
+    )
+    .await?;
+    let orig_snap = orig_handle.snapshot().await;
+    assert!(orig_snap.supports_fork_session);
+    assert_eq!(orig_snap.acp_session_id, "orig-1");
+
+    let mut store = cockpit_acp::TranscriptStore::open(&transcripts_dir, orig_id)?;
+    store.append(cockpit_acp::TranscriptEntry {
+        seq: 1,
+        ts_ms: 1,
+        kind: "user_message".to_owned(),
+        payload: serde_json::json!({ "text": "hello before fork" }),
+    })?;
+    store.flush()?;
+    let marker_seq = cockpit_acp::copy_transcript_with_fork_marker(
+        &transcripts_dir,
+        orig_id,
+        fork_id,
+        "Origin",
+    )?;
+    assert_eq!(marker_seq, 2);
+    let page = cockpit_acp::read_transcript_page(&transcripts_dir, fork_id, None, 20)?;
+    assert_eq!(page.entries.len(), 2);
+    assert_eq!(
+        page.entries.first().map(|e| e.kind.as_str()),
+        Some("user_message")
+    );
+    let marker = page.entries.get(1).ok_or("missing marker entry")?;
+    assert_eq!(marker.kind, "system_note");
+    assert_eq!(
+        marker.payload.get("text").and_then(|v| v.as_str()),
+        Some("Forked from Origin")
+    );
+
+    let mut cmd2 = Command::new(&script_path);
+    cmd2.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (fork_handle, _) = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: fork_id,
+            command: "mock-fork".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir,
+            resume_acp_session_id: None,
+            fork_acp_session_id: Some("orig-1".to_owned()),
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd2,
+    )
+    .await?;
+    let fork_snap = fork_handle.snapshot().await;
+    assert!(fork_snap.supports_fork_session);
+    assert_eq!(fork_snap.acp_session_id, "forked-from-orig-1");
+
+    orig_handle.shutdown().await;
+    fork_handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_returns_unsupported_when_agent_omits_fork_capability(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("fork-unsupported")?;
+    let script_path = tmp.path().join("mock-no-fork.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+  fi
+done
+"#;
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let res = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-no-fork".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: Some("orig-1".to_owned()),
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await;
+    assert!(matches!(res, Err(AcpError::UnsupportedCapability(_))));
     Ok(())
 }

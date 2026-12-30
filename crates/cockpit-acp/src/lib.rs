@@ -20,6 +20,7 @@ pub use shim::{
     SHIM_PROTOCOL_VERSION,
 };
 pub use transcript::{
-    delete_transcript, read_transcript_page, sweep_orphan_transcripts, transcript_path,
-    TranscriptEntry, TranscriptPage, TranscriptStore, MAX_TRANSCRIPT_BYTES,
+    copy_transcript_with_fork_marker, delete_transcript, read_transcript_page,
+    sweep_orphan_transcripts, transcript_path, TranscriptEntry, TranscriptPage, TranscriptStore,
+    MAX_TRANSCRIPT_BYTES,
 };

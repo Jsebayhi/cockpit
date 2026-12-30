@@ -3,10 +3,11 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cockpit_core::SessionId;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::protocol::redact_json_value;
 
@@ -302,6 +303,85 @@ pub fn delete_transcript(dir: &Path, session_id: SessionId) -> io::Result<()> {
         Err(err) => return Err(err),
     }
     Ok(())
+}
+
+pub fn copy_transcript_with_fork_marker(
+    dir: &Path,
+    source_session_id: SessionId,
+    target_session_id: SessionId,
+    source_label: &str,
+) -> io::Result<u64> {
+    ensure_transcript_dir(dir)?;
+    let source_path = transcript_path(dir, source_session_id);
+    let target_path = transcript_path(dir, target_session_id);
+    if let Ok(meta) = fs::symlink_metadata(&target_path) {
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "target transcript file must not be a symlink",
+            ));
+        }
+    }
+    let mut entries = Vec::new();
+    let mut last_seq = 0_u64;
+    match fs::symlink_metadata(&source_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "source transcript file must not be a symlink",
+                ));
+            }
+            let file = File::open(&source_path)?;
+            let mut content = String::new();
+            file.take(MAX_TRANSCRIPT_BYTES.saturating_add(1))
+                .read_to_string(&mut content)?;
+            for line in content.lines() {
+                if let Ok(entry) = serde_json::from_str::<TranscriptEntry>(line) {
+                    if entry.seq > last_seq {
+                        last_seq = entry.seq;
+                    }
+                    entries.push(entry);
+                }
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&target_path)?;
+    let _ = fs::set_permissions(&target_path, Permissions::from_mode(0o600));
+    for entry in &entries {
+        if let Ok(line) = serde_json::to_string(entry) {
+            writeln!(file, "{line}")?;
+        }
+    }
+    let marker_seq = last_seq.saturating_add(1);
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let mut payload = json!({
+        "text": format!("Forked from {source_label}"),
+        "forked_from_session_id": source_session_id.0.to_string(),
+        "forked_from_name": source_label,
+    });
+    redact_json_value(&mut payload);
+    let marker = TranscriptEntry {
+        seq: marker_seq,
+        ts_ms,
+        kind: "system_note".to_owned(),
+        payload,
+    };
+    let line = serde_json::to_string(&marker)?;
+    writeln!(file, "{line}")?;
+    file.flush()?;
+    Ok(marker_seq)
 }
 
 pub fn sweep_orphan_transcripts(dir: &Path, keep_ids: &HashSet<SessionId>) -> io::Result<usize> {

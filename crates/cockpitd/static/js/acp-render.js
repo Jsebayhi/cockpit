@@ -488,8 +488,9 @@ export function renderEphemeralPlanStrip(payload) {
   return details;
 }
 
-export function renderSystemNote(text, isError) {
-  return el("div", isError ? "acp-sys-note error" : "acp-sys-note", text);
+export function renderSystemNote(text, isError, isDivider = false) {
+  const cls = isDivider ? "acp-sys-note divider" : isError ? "acp-sys-note error" : "acp-sys-note";
+  return el("div", cls, text);
 }
 
 export function transcriptEntriesToMarkdown(title, entries) {
@@ -548,6 +549,8 @@ export function transcriptEntriesToMarkdown(title, entries) {
       lines.push(`_Session ended (${reason})_`, "");
     } else if (kind === "error") {
       lines.push(`**Error:** ${p.message || "unknown error"}`, "");
+    } else if (kind === "system_note") {
+      lines.push("---", "", `_${p.text || ""}_`, "");
     }
   }
   return lines.join("\n");

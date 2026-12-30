@@ -184,6 +184,7 @@ async fn initialize_shim_session(socket_path: &Path) -> Result<String, Box<dyn s
         "supports_image_prompt": false,
         "supports_load_session": false,
         "supports_list_sessions": false,
+        "supports_fork_session": false,
         "current_model": null,
         "available_models": [],
         "current_mode": null,

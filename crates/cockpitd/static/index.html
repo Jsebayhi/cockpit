@@ -337,6 +337,7 @@
             <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings (Alerts &amp; Agent)">⚙️</button>
             <button class="icon-btn term-fit-btn" data-action="fit-and-resize" title="Fit terminal to this viewport and claim resize lease">Fit</button>
             <span class="term-hdr-divider"></span>
+            <button type="button" id="btn-fork-session" class="icon-btn" data-action="open-fork-session" title="Fork ACP session (parallel or checkpoint &amp; branch)" style="display:none">⑂ Fork</button>
             <button type="button" id="btn-restart-session" class="icon-btn" data-action="restart-active-session" title="Restart session (suspend &amp; resume)">🔁 Restart</button>
             <button type="button" id="btn-suspend-session" class="icon-btn" data-action="suspend-active-session" title="Suspend session (frees RAM)">⏸ Suspend</button>
             <div class="term-split-wrap">
@@ -1041,6 +1042,46 @@
         </div>
       </div>
       <div id="acp-transcript-body" class="acp-transcript-body"></div>
+    </div>
+  </div>
+
+  <div id="modal-fork-session" class="modal-bg" data-action="backdrop-close-modals">
+    <div class="modal" style="max-width:460px">
+      <div class="modal-hdr">
+        <span>⑂ Fork ACP Session</span>
+        <button type="button" class="icon-btn" data-action="close-modals">✕</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="fork-mode-grid">
+          <label class="fork-mode-card">
+            <input type="radio" name="fork-session-mode" value="checkpoint" checked />
+            <div class="fork-mode-copy">
+              <strong>Checkpoint &amp; Branch</strong>
+              <span>Suspend the original session at this point and continue in the fork.</span>
+            </div>
+          </label>
+          <label class="fork-mode-card">
+            <input type="radio" name="fork-session-mode" value="parallel" />
+            <div class="fork-mode-copy">
+              <strong>Fork in Parallel</strong>
+              <span>Keep both the original session and the fork running side by side.</span>
+            </div>
+          </label>
+        </div>
+        <div class="field">
+          <label for="fork-session-name">Fork name</label>
+          <input id="fork-session-name" type="text" placeholder="Session name (fork)" />
+        </div>
+        <div class="field">
+          <label for="fork-session-cwd">Working directory (optional)</label>
+          <input id="fork-session-cwd" type="text" placeholder="Defaults to current session directory" />
+        </div>
+        <div id="fork-session-error" class="acp-sys-note error" style="display:none"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button type="button" class="icon-btn" data-action="close-modals">Cancel</button>
+          <button type="button" id="btn-submit-fork-session" class="primary" data-action="submit-fork-session">⑂ Fork</button>
+        </div>
+      </div>
     </div>
   </div>
 

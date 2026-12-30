@@ -191,6 +191,7 @@ done
         args: vec!["acp".to_owned()],
         transcripts_dir: app.transcripts_dir.clone(),
         resume_acp_session_id: None,
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -656,6 +657,7 @@ done
         args: vec!["acp".to_owned()],
         transcripts_dir: h.app.transcripts_dir.clone(),
         resume_acp_session_id: None,
+        fork_acp_session_id: None,
         default_model: None,
         default_mode: None,
         default_thought_level: None,
@@ -979,5 +981,189 @@ async fn acp_prompt_supports_whiteboard_and_inline_images_and_rejects_invalid_in
     let ok_img_resp = h2.router.clone().oneshot(ok_img_req).await?;
     assert_eq!(ok_img_resp.status(), StatusCode::ACCEPTED);
     handle2.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_session_parallel_checkpoint_and_rejects_tmux(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = build_harness("fork-api", AuthConfig::default())?;
+    let script_path = h.workspace_root.join("mock-fork-acp.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}}\n' "$id"
+  elif [ "$method" = "session/new" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"src-acp-1"}}\n' "$id"
+  elif [ "$method" = "session/fork" ]; then
+    sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"fork-%s"}}\n' "$id" "$sid"
+  fi
+done
+"#;
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let ws_id = h
+        .app
+        .read_state_async(|g| g.workspaces().first().map(|w| w.id()))
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("expected workspace")?;
+
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sessions")
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "workspace_id": ws_id.0,
+            "name": "Parent ACP",
+            "kind": "acp",
+            "acp": {
+                "preset": "custom",
+                "command": script_path.to_string_lossy(),
+                "args": []
+            }
+        }))?))?;
+    let create_resp = h.router.clone().oneshot(create_req).await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(create_resp.into_body(), 16384).await?)?;
+    let parent_id = SessionId(uuid::Uuid::parse_str(
+        created
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .ok_or("session_id")?,
+    )?);
+
+    let mut store = cockpit_acp::TranscriptStore::open(&h.app.transcripts_dir, parent_id)?;
+    store.append(cockpit_acp::TranscriptEntry {
+        seq: 1,
+        ts_ms: 1,
+        kind: "user_message".to_owned(),
+        payload: json!({ "text": "parent message" }),
+    })?;
+    store.flush()?;
+
+    let parallel_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/fork", parent_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "name": "Sibling Fork",
+            "mode": "parallel"
+        }))?))?;
+    let parallel_resp = h.router.clone().oneshot(parallel_req).await?;
+    assert_eq!(parallel_resp.status(), StatusCode::CREATED);
+    let parallel_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(parallel_resp.into_body(), 16384).await?)?;
+    assert_eq!(
+        parallel_body.get("mode").and_then(|v| v.as_str()),
+        Some("parallel")
+    );
+    assert_eq!(
+        parallel_body
+            .get("parent_suspended")
+            .and_then(serde_json::Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        parallel_body.get("acp_session_id").and_then(|v| v.as_str()),
+        Some("fork-src-acp-1")
+    );
+    let sibling_id = SessionId(uuid::Uuid::parse_str(
+        parallel_body
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .ok_or("session_id")?,
+    )?);
+
+    let sibling_page =
+        cockpit_acp::read_transcript_page(&h.app.transcripts_dir, sibling_id, None, 20)?;
+    assert_eq!(sibling_page.entries.len(), 2);
+    assert_eq!(
+        sibling_page.entries.get(1).map(|e| e.kind.as_str()),
+        Some("system_note")
+    );
+
+    let live_count = h
+        .app
+        .read_state_async(|g| g.sessions().len())
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(live_count >= 2);
+
+    let checkpoint_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/fork", parent_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "mode": "checkpoint"
+        }))?))?;
+    let checkpoint_resp = h.router.clone().oneshot(checkpoint_req).await?;
+    assert_eq!(checkpoint_resp.status(), StatusCode::CREATED);
+    let checkpoint_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(checkpoint_resp.into_body(), 16384).await?)?;
+    assert_eq!(
+        checkpoint_body.get("mode").and_then(|v| v.as_str()),
+        Some("checkpoint")
+    );
+    assert_eq!(
+        checkpoint_body
+            .get("parent_suspended")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let branch_id = SessionId(uuid::Uuid::parse_str(
+        checkpoint_body
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .ok_or("session_id")?,
+    )?);
+
+    let (parent_live, parent_susp) = h
+        .app
+        .read_state_async(move |g| {
+            (
+                g.sessions().iter().any(|s| s.id == parent_id),
+                g.suspended_sessions()
+                    .iter()
+                    .any(|s| s.session.id == parent_id),
+            )
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!parent_live);
+    assert!(parent_susp);
+
+    let tmux_id = SessionId::new();
+    h.app
+        .mutate_and_save_async(move |g| {
+            g.register_session(tmux_id, ws_id, "Tmux Sess", "shell")?;
+            Ok::<_, cockpit_core::DomainError>(())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let bad_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/fork", tmux_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({}))?))?;
+    let bad_resp = h.router.clone().oneshot(bad_req).await?;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+
+    let _ = h.app.acp.terminate_session(sibling_id).await;
+    let _ = h.app.acp.terminate_session(branch_id).await;
     Ok(())
 }

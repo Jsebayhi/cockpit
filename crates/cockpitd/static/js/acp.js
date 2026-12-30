@@ -1,6 +1,6 @@
 import { store, isMobileViewport } from "./state.js";
 import { api, setClientSession } from "./api.js";
-import { openSessionWizard } from "./modals.js";
+import { openForkSessionModal, openSessionWizard } from "./modals.js";
 import {
   clearSessionQueue,
   consumeInterruptPending,
@@ -252,12 +252,22 @@ function syncMobileHud() {
   }
 }
 
+export function getAcpStateSnapshot() {
+  const snap = acpState.snapshot;
+  return {
+    sessionId: acpState.sessionId,
+    supportsForkSession: Boolean(snap && snap.supports_fork_session),
+    snapshot: snap,
+  };
+}
+
 export function syncAcpHeaderControls() {
   const snap = acpState.snapshot;
   const modelSel = getEl("acp-model-select");
   const modeSel = getEl("acp-mode-select");
   const thoughtSel = getEl("acp-thought-select");
   const tokenPill = getEl("acp-token-pill");
+  const forkBtn = getEl("btn-fork-session");
   const mobCfgBtn = getEl("acp-mob-config-btn");
   const mobTokPill = getEl("acp-mob-token-pill");
   const stopBtn = getEl("acp-stop-btn");
@@ -269,6 +279,7 @@ export function syncAcpHeaderControls() {
     if (modeSel) modeSel.style.display = "none";
     if (thoughtSel) thoughtSel.style.display = "none";
     if (tokenPill) tokenPill.style.display = "none";
+    if (forkBtn) forkBtn.style.display = "none";
     if (mobTokPill) mobTokPill.style.display = "none";
     if (mobCfgBtn) mobCfgBtn.textContent = "Model · Mode ▾";
     if (stopBtn) stopBtn.classList.remove("visible");
@@ -284,6 +295,9 @@ export function syncAcpHeaderControls() {
 
   populateSelect(modelSel, snap.available_models, snap.current_model, "Model");
   populateSelect(modeSel, snap.available_modes, snap.current_mode, "Mode");
+  if (forkBtn) {
+    forkBtn.style.display = snap.supports_fork_session ? "" : "none";
+  }
 
   const thoughtOpt = getThoughtConfigOption();
   if (thoughtOpt && Array.isArray(thoughtOpt.options) && thoughtOpt.options.length > 0) {
@@ -492,7 +506,7 @@ function renderTimelineItems() {
       } else if (item.kind === "plan") {
         continue;
       } else if (item.kind === "note") {
-        node = renderSystemNote(item.text, item.isError);
+        node = renderSystemNote(item.text, item.isError, item.isDivider);
       }
       if (node) body.appendChild(node);
     }
@@ -693,6 +707,10 @@ function ingestEvent(ev, renderImmediately) {
         pauseQueue(acpState.sessionId);
       }
       syncAcpHeaderControls();
+    }
+  } else if (kind === "system_note") {
+    acpState.items.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
+    if (renderImmediately) renderTimelineItems();
     }
   } else if (kind === "config_updated") {
     if (acpState.snapshot && payload.field && payload.value) {
@@ -967,6 +985,8 @@ function ingestTimelineEntry(targetItems, ev) {
     targetItems.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
   } else if (kind === "error") {
     targetItems.push({ kind: "note", text: payload.message || "ACP error", isError: true });
+  } else if (kind === "system_note") {
+    targetItems.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
   }
 }
 
@@ -1368,6 +1388,21 @@ export function openAcpMobileConfigSheet() {
       applyAcpConfig({ config_id: "thought_level", value: v })
     );
   }
+  if (snap.supports_fork_session) {
+    const h = document.createElement("div");
+    h.className = "mob-sheet-section";
+    h.textContent = "Session";
+    bodyEl.appendChild(h);
+    const forkBtn = document.createElement("button");
+    forkBtn.type = "button";
+    forkBtn.className = "mob-sheet-row";
+    forkBtn.textContent = "⑂ Fork Session";
+    forkBtn.addEventListener("click", () => {
+      backdrop.classList.remove("open");
+      openForkSessionModal();
+    });
+    bodyEl.appendChild(forkBtn);
+  }
   backdrop.classList.add("open");
 }
 
@@ -1434,6 +1469,8 @@ function executeSlashCommand(cmd) {
     });
   } else if (cmd.name === "new") {
     openSessionWizard();
+  } else if (cmd.name === "fork") {
+    openForkSessionModal();
   } else if (cmd.name === "diff") {
     const files = collectTouchedFiles();
     if (files.length > 0) {

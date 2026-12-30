@@ -312,6 +312,15 @@ pub fn session_cancel_params(session_id: &str) -> Value {
 }
 
 #[must_use]
+pub fn session_fork_params(session_id: &str, cwd: &str) -> Value {
+    json!({
+        "sessionId": session_id,
+        "cwd": cwd,
+        "mcpServers": []
+    })
+}
+
+#[must_use]
 pub fn session_set_model_params(session_id: &str, model_id: &str) -> Value {
     json!({
         "sessionId": session_id,

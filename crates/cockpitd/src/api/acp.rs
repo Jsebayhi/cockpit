@@ -66,7 +66,7 @@ fn sanitize_image_label(raw: Option<String>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-fn map_acp_error(err: AcpError) -> ApiError {
+pub(crate) fn map_acp_error(err: AcpError) -> ApiError {
     match err {
         AcpError::NotFound => ApiError::new(StatusCode::NOT_FOUND, err.to_string()),
         AcpError::Busy | AcpError::PermissionNotFound | AcpError::AlreadyClosed => {

@@ -257,6 +257,7 @@ pub async fn create_session(
                 cwd: workspace_dir,
                 env: req.env,
                 resume_acp_session_id: None,
+                fork_acp_session_id: None,
             })
             .await
             .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
@@ -880,6 +881,7 @@ pub(crate) async fn launch_and_register_recoverable(
                 cwd: resolved_dir,
                 env: rec.env.clone(),
                 resume_acp_session_id: rec.resume_id.clone(),
+                fork_acp_session_id: None,
             })
             .await
             .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
@@ -1248,6 +1250,303 @@ pub async fn resume_session(
         session_id: outcome.session_id,
         warning: outcome.warning,
     }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkMode {
+    Parallel,
+    #[default]
+    Checkpoint,
+}
+
+impl ForkMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Parallel => "parallel",
+            Self::Checkpoint => "checkpoint",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ForkSessionRequest {
+    pub name: Option<String>,
+    pub mode: Option<ForkMode>,
+    pub working_dir: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ForkSessionResponse {
+    pub session_id: SessionId,
+    pub acp_session_id: String,
+    pub mode: &'static str,
+    pub parent_suspended: bool,
+}
+
+struct ForkSourceSnapshot {
+    is_live: bool,
+    workspace_id: WorkspaceId,
+    workspace_root: String,
+    navigation_context_id: NavigationContextId,
+    name: String,
+    acp_cfg: AcpProfileConfig,
+    working_dir: Option<String>,
+    env: std::collections::HashMap<String, String>,
+    label: Option<String>,
+    mouse_mode: bool,
+    notify_on: Vec<AttentionState>,
+    resume_id: Option<String>,
+}
+
+pub async fn fork_session(
+    State(app): State<Arc<AppState>>,
+    AxumPath(raw_id): AxumPath<Uuid>,
+    Json(req): Json<ForkSessionRequest>,
+) -> Result<(StatusCode, Json<ForkSessionResponse>), ApiError> {
+    let source_id = SessionId(raw_id);
+    let mode = req.mode.unwrap_or_default();
+    let lock = app.session_lifecycle_lock(source_id);
+    let _guard = lock.lock().await;
+
+    let src = app
+        .read_state_async(move |guard| -> Result<ForkSourceSnapshot, ApiError> {
+            let (
+                is_live,
+                workspace_id,
+                navigation_context_id,
+                name,
+                kind,
+                acp,
+                working_dir,
+                env,
+                label,
+                mouse_mode,
+                notify_on,
+                resume_id,
+            ) = if let Some(live) = guard.sessions().iter().find(|s| s.id == source_id) {
+                (
+                    true,
+                    live.workspace_id,
+                    live.navigation_context_id,
+                    live.name.clone(),
+                    live.kind,
+                    live.acp.clone(),
+                    live.working_dir.clone(),
+                    live.env.clone(),
+                    live.label.clone(),
+                    live.mouse_mode,
+                    live.notify_on.clone(),
+                    live.resume_id.clone(),
+                )
+            } else if let Some(susp) = guard
+                .suspended_sessions()
+                .iter()
+                .find(|s| s.session.id == source_id)
+            {
+                let s = &susp.session;
+                (
+                    false,
+                    s.workspace_id,
+                    s.navigation_context_id,
+                    s.name.clone(),
+                    s.kind,
+                    s.acp.clone(),
+                    s.working_dir.clone(),
+                    s.env.clone(),
+                    s.label.clone(),
+                    s.mouse_mode,
+                    s.notify_on.clone(),
+                    s.resume_id.clone(),
+                )
+            } else {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
+            };
+            if kind != SessionKind::Acp {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "only ACP sessions support forking",
+                ));
+            }
+            let acp_cfg = acp.ok_or_else(|| {
+                ApiError::new(StatusCode::BAD_REQUEST, "acp configuration is missing")
+            })?;
+            let ws = guard
+                .find_workspace(workspace_id)
+                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+            let nav_id = if guard.navigation_context(navigation_context_id).is_some() {
+                navigation_context_id
+            } else {
+                guard
+                    .navigation_contexts()
+                    .iter()
+                    .find(|c| c.workspace_id() == ws.id())
+                    .map(NavigationContext::id)
+                    .ok_or_else(|| ApiError::internal("workspace has no navigation context"))?
+            };
+            Ok(ForkSourceSnapshot {
+                is_live,
+                workspace_id,
+                workspace_root: ws.root_path().to_owned(),
+                navigation_context_id: nav_id,
+                name,
+                acp_cfg,
+                working_dir,
+                env,
+                label,
+                mouse_mode,
+                notify_on,
+                resume_id,
+            })
+        })
+        .await??;
+
+    validate_acp_config(&src.acp_cfg)?;
+    validate_env(&src.env)?;
+    validate_acp_env(&src.env)?;
+
+    let live_acp_id = if src.is_live {
+        if let Some(handle) = app.acp.get(source_id).await {
+            let id = handle.snapshot().await.acp_session_id;
+            if id.trim().is_empty() {
+                None
+            } else {
+                Some(id)
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let source_acp_session_id = live_acp_id
+        .or_else(|| src.resume_id.clone().filter(|s| !s.trim().is_empty()))
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "acp_session_id_not_available"))?;
+
+    let target_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{} (fork)", src.name));
+
+    let workspace_root_path = std::path::PathBuf::from(&src.workspace_root);
+    let target_cwd = match req
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(src
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()))
+    {
+        Some(custom) => {
+            let raw_path = std::path::PathBuf::from(custom);
+            let p = if raw_path.is_absolute() {
+                raw_path
+            } else {
+                workspace_root_path.join(raw_path)
+            };
+            if !p.is_dir() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("working directory '{}' does not exist", p.display()),
+                ));
+            }
+            p
+        }
+        None => workspace_root_path,
+    };
+    let target_cwd_str = target_cwd.to_string_lossy().into_owned();
+
+    let new_session_id = SessionId::new();
+    let _ = cockpit_acp::copy_transcript_with_fork_marker(
+        &app.transcripts_dir,
+        source_id,
+        new_session_id,
+        &src.name,
+    )
+    .map_err(|e| ApiError::internal(format!("failed to copy transcript: {e}")))?;
+
+    let start = match app
+        .acp
+        .fork_session(cockpit_acp::AcpSessionLaunch {
+            session_id: new_session_id,
+            config: src.acp_cfg.clone(),
+            cwd: target_cwd,
+            env: src.env.clone(),
+            resume_acp_session_id: None,
+            fork_acp_session_id: Some(source_acp_session_id),
+        })
+        .await
+    {
+        Ok(start) => start,
+        Err(err) => {
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
+            return Err(super::acp::map_acp_error(err));
+        }
+    };
+
+    let new_acp_session_id = start.handle.snapshot().await.acp_session_id;
+    let acp_id_for_save = new_acp_session_id.clone();
+    let acp_cfg_for_save = src.acp_cfg;
+    let label_for_save = src.label;
+    let mouse_mode = src.mouse_mode;
+    let notify_on_for_save = src.notify_on;
+    let env_for_save = src.env;
+    let workspace_id = src.workspace_id;
+    let nav_id = src.navigation_context_id;
+    let register_result = app
+        .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
+            staged.register_acp_session_in_context(
+                new_session_id,
+                workspace_id,
+                nav_id,
+                target_name,
+                acp_cfg_for_save,
+            )?;
+            staged.set_session_options(new_session_id, label_for_save, mouse_mode)?;
+            staged.set_session_notify_on(new_session_id, notify_on_for_save)?;
+            staged.set_session_launch_metadata(
+                new_session_id,
+                Vec::new(),
+                Some(target_cwd_str),
+                env_for_save,
+                Some(acp_id_for_save),
+            )?;
+            Ok(())
+        })
+        .await;
+    if let Err(err) = register_result {
+        let _ = app.acp.terminate_session(new_session_id).await;
+        let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
+        return Err(err.into());
+    }
+
+    let mut parent_suspended = false;
+    if mode == ForkMode::Checkpoint && src.is_live {
+        let now = now_unix_secs();
+        app.mutate_and_save_async(move |guard| guard.suspend_session(source_id, now).map(|_| ()))
+            .await?;
+        let _ = app.acp.terminate_session(source_id).await;
+        app.cleanup_ephemeral_session_maps(&[source_id]);
+        parent_suspended = true;
+    }
+
+    app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+    Ok((
+        StatusCode::CREATED,
+        Json(ForkSessionResponse {
+            session_id: new_session_id,
+            acp_session_id: new_acp_session_id,
+            mode: mode.as_str(),
+            parent_suspended,
+        }),
+    ))
 }
 
 #[derive(Serialize, Deserialize)]

@@ -3,6 +3,7 @@ import { api } from "./api.js";
 
 const COCKPIT_COMMANDS = [
   { name: "resume", description: "Switch or load an ACP session", source: "cockpit" },
+  { name: "fork", description: "Fork this ACP session (parallel or checkpoint & branch)", source: "cockpit" },
   { name: "new", description: "Launch a new session", source: "cockpit" },
   { name: "diff", description: "Open latest edited file in editor", source: "cockpit" },
   { name: "export", description: "View & export session transcript", source: "cockpit" },
