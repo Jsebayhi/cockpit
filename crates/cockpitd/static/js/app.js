@@ -144,12 +144,14 @@ import {
   closeAcpTranscriptModal,
   exportAcpTranscriptMarkdown,
   initAcpComposerBindings,
+  interruptAndSendAcpPrompt,
   jumpAcpToLive,
   jumpAcpTurn,
   loadEarlierAcpTranscript,
   loadEarlierTimelineTurns,
   onAcpConfigSelectChange,
   openAcpMobileConfigSheet,
+  openAcpSlashSheet,
   sendAcpPrompt,
   triggerAcpImagePick,
 } from "./acp.js";
@@ -384,11 +386,13 @@ initOverlayDismissal();
 
 const CLICK_ACTIONS = {
   "acp-cancel": () => cancelAcpPrompt(),
+  "acp-interrupt-send": () => interruptAndSendAcpPrompt(),
   "acp-jump-live": () => jumpAcpToLive(),
   "acp-load-earlier": () => loadEarlierTimelineTurns(),
   "acp-mob-config": () => openAcpMobileConfigSheet(),
   "acp-pick-image": () => triggerAcpImagePick(),
   "acp-send": () => sendAcpPrompt(),
+  "acp-slash-open": () => openAcpSlashSheet(),
   "acp-turn-next": () => jumpAcpTurn(1),
   "acp-turn-prev": () => jumpAcpTurn(-1),
   "acp-transcript-close": () => closeAcpTranscriptModal(),

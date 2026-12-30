@@ -165,6 +165,14 @@ pub async fn static_asset(AxumPath(path): AxumPath<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_str!("../static/js/acp-render.js"),
         ),
+        "js/acp-queue.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/acp-queue.js"),
+        ),
+        "js/acp-commands.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/acp-commands.js"),
+        ),
         "js/acp.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/acp.js"),

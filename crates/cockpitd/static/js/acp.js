@@ -1,9 +1,28 @@
 import { store, isMobileViewport } from "./state.js";
-import { api } from "./api.js";
+import { api, setClientSession } from "./api.js";
+import { openSessionWizard } from "./modals.js";
+import {
+  clearSessionQueue,
+  consumeInterruptPending,
+  dequeueNextPrompt,
+  enqueuePrompt,
+  pauseQueue,
+  removeQueuedPrompt,
+  renderQueueTray,
+  setInterruptPending,
+} from "./acp-queue.js";
+import {
+  mergeSlashCommands,
+  openSlashSheet,
+  openUniversalResumeSheet,
+  renderSlashPopup,
+} from "./acp-commands.js";
 import {
   createToolBurstStrip,
   createTurnBlock,
+  el,
   extractChunkText,
+  extractToolPath,
   formatTokenMeter,
   mergeToolPayload,
   renderEphemeralPlanStrip,
@@ -115,6 +134,121 @@ export function isAcpSessionActive() {
   return Boolean(activeAcpSession());
 }
 
+function isAcpTurnActive() {
+  return Boolean(
+    acpState.promptInFlight ||
+    (acpState.snapshot && (acpState.snapshot.status === "working" || acpState.snapshot.status === "needs_input"))
+  );
+}
+
+function collectTouchedFiles() {
+  const seen = new Set();
+  const files = [];
+  for (const item of acpState.items) {
+    if (item.kind !== "tool") continue;
+    const p = extractToolPath(item.payload);
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      files.push(p);
+    }
+  }
+  return files;
+}
+
+function syncQueueTray() {
+  const tray = getEl("acp-queue-tray");
+  if (!tray) return;
+  renderQueueTray(tray, acpState.sessionId, {
+    onChange: () => syncQueueTray(),
+    onEdit: (item) => {
+      const input = getEl("acp-composer-input");
+      if (input) {
+        input.value = item.text || "";
+        autoSizeComposer(input);
+        input.focus();
+      }
+      if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+        acpState.attachments = item.attachments.slice();
+        renderAttachTray();
+      }
+      removeQueuedPrompt(acpState.sessionId, item.id);
+      syncQueueTray();
+    },
+  });
+}
+
+function openMobileInfoSheet(title, buildBody) {
+  const backdrop = getEl("mob-sheet-backdrop");
+  const titleEl = getEl("mob-sheet-title");
+  const bodyEl = getEl("mob-sheet-body");
+  const actionEl = getEl("mob-sheet-hdr-action");
+  if (!backdrop || !titleEl || !bodyEl) return;
+  titleEl.textContent = title;
+  if (actionEl) clearEl(actionEl);
+  clearEl(bodyEl);
+  buildBody(bodyEl, () => backdrop.classList.remove("open"));
+  backdrop.classList.add("open");
+}
+
+function syncMobileHud() {
+  const hud = getEl("acp-mob-hud");
+  if (!hud) return;
+  clearEl(hud);
+  const snap = acpState.snapshot;
+  if (!snap) return;
+
+  const statusText = snap.status || "idle";
+  const statusPill = el("button", `acp-hud-pill status-${statusText}`, statusText.replace(/_/g, " "));
+  statusPill.type = "button";
+  statusPill.addEventListener("click", () => openAcpMobileConfigSheet());
+  hud.appendChild(statusPill);
+
+  const files = collectTouchedFiles();
+  const filesPill = el("button", "acp-hud-pill", `${files.length} file${files.length === 1 ? "" : "s"}`);
+  filesPill.type = "button";
+  filesPill.addEventListener("click", () => {
+    openMobileInfoSheet("Touched Files", (body, close) => {
+      if (files.length === 0) {
+        body.appendChild(el("div", "mob-sheet-section", "No files touched yet."));
+        return;
+      }
+      for (const f of files) {
+        const row = el("button", "mob-sheet-row", f);
+        row.type = "button";
+        row.addEventListener("click", () => {
+          close();
+          handleOpenToolFile(f);
+        });
+        body.appendChild(row);
+      }
+    });
+  });
+  hud.appendChild(filesPill);
+
+  const meter = formatTokenMeter(snap.token_usage);
+  if (meter) {
+    const tokPill = el("button", `acp-hud-pill${meter.level ? ` ${meter.level}` : ""}`, meter.label);
+    tokPill.type = "button";
+    tokPill.addEventListener("click", () => openAcpMobileConfigSheet());
+    hud.appendChild(tokPill);
+  }
+
+  const planEntries = acpState.latestPlan && Array.isArray(acpState.latestPlan.entries)
+    ? acpState.latestPlan.entries
+    : [];
+  if (planEntries.length > 0) {
+    const doneCount = planEntries.filter((e) => e && e.status === "completed").length;
+    const planPill = el("button", "acp-hud-pill plan", `Plan ${doneCount}/${planEntries.length}`);
+    planPill.type = "button";
+    planPill.addEventListener("click", () => {
+      openMobileInfoSheet("Agent Plan", (body) => {
+        body.appendChild(renderPlanCard(acpState.latestPlan));
+      });
+    });
+    hud.appendChild(planPill);
+  }
+}
+
 export function syncAcpHeaderControls() {
   const snap = acpState.snapshot;
   const modelSel = getEl("acp-model-select");
@@ -124,6 +258,8 @@ export function syncAcpHeaderControls() {
   const mobCfgBtn = getEl("acp-mob-config-btn");
   const mobTokPill = getEl("acp-mob-token-pill");
   const stopBtn = getEl("acp-stop-btn");
+  const interruptBtn = getEl("acp-interrupt-btn");
+  const sendBtn = getEl("acp-send-btn");
 
   if (!snap) {
     if (modelSel) modelSel.style.display = "none";
@@ -133,6 +269,13 @@ export function syncAcpHeaderControls() {
     if (mobTokPill) mobTokPill.style.display = "none";
     if (mobCfgBtn) mobCfgBtn.textContent = "Model · Mode ▾";
     if (stopBtn) stopBtn.classList.remove("visible");
+    if (interruptBtn) interruptBtn.classList.remove("visible");
+    if (sendBtn) {
+      sendBtn.textContent = "Send";
+      sendBtn.title = "Send prompt";
+    }
+    syncQueueTray();
+    syncMobileHud();
     return;
   }
 
@@ -165,8 +308,15 @@ export function syncAcpHeaderControls() {
     mobCfgBtn.textContent = `${modelLabel} · ${modeLabel} ▾`;
   }
 
-  const working = acpState.promptInFlight || snap.status === "working" || snap.status === "needs_input";
+  const working = isAcpTurnActive();
   if (stopBtn) stopBtn.classList.toggle("visible", working);
+  if (interruptBtn) interruptBtn.classList.toggle("visible", working);
+  if (sendBtn) {
+    sendBtn.textContent = working ? "Queue" : "Send";
+    sendBtn.title = working ? "Queue prompt for after this turn" : "Send prompt";
+  }
+  syncQueueTray();
+  syncMobileHud();
 }
 
 function handleOpenToolFile(filePath) {
@@ -461,6 +611,7 @@ function ingestEvent(ev, renderImmediately) {
     if (payload.id && !acpState.pendingPermissions.some((p) => p.id === payload.id)) {
       acpState.pendingPermissions.push(payload);
     }
+    if (renderImmediately) pauseQueue(acpState.sessionId);
     renderPermissionDock();
     syncAcpHeaderControls();
   } else if (kind === "permission_resolved") {
@@ -472,6 +623,20 @@ function ingestEvent(ev, renderImmediately) {
     if (acpState.snapshot) acpState.snapshot.status = "idle";
     const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
     acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
+    if (renderImmediately && acpState.sessionId) {
+      const sid = acpState.sessionId;
+      const interruptNext = consumeInterruptPending(sid);
+      if (interruptNext && acpState.pendingPermissions.length === 0) {
+        Promise.resolve().then(() => dispatchPromptPayload(sid, interruptNext.text, interruptNext.attachments));
+      } else if (payload.stopReason === "cancelled" || acpState.pendingPermissions.length > 0) {
+        pauseQueue(sid);
+      } else {
+        const next = dequeueNextPrompt(sid);
+        if (next) {
+          Promise.resolve().then(() => dispatchPromptPayload(sid, next.text, next.attachments));
+        }
+      }
+    }
     syncAcpHeaderControls();
   } else if (kind === "session_exited" || kind === "closed") {
     acpState.promptInFlight = false;
@@ -479,12 +644,14 @@ function ingestEvent(ev, renderImmediately) {
     if (acpState.snapshot) acpState.snapshot.status = isClean ? "exited" : "errored";
     const reason = payload.reason || (payload.exitCode !== undefined ? `exit ${payload.exitCode}` : isClean ? "clean exit" : "exited");
     acpState.items.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
+    if (acpState.sessionId) pauseQueue(acpState.sessionId);
     closeEventStream();
     syncAcpHeaderControls();
   } else if (kind === "error") {
     acpState.promptInFlight = false;
     if (acpState.snapshot) acpState.snapshot.status = "errored";
     acpState.items.push({ kind: "note", text: payload.message || "ACP error", isError: true });
+    if (renderImmediately && acpState.sessionId) pauseQueue(acpState.sessionId);
     syncAcpHeaderControls();
   } else if (kind === "config_updated") {
     if (acpState.snapshot && payload.field && payload.value) {
@@ -515,10 +682,10 @@ export function renderPermissionDock() {
   }
   dock.classList.add("open");
   const current = perms[0];
-  const title = document.createElement("div");
-  title.className = "acp-perm-title";
-  title.textContent = `✋ Permission required: ${current.title || "Tool execution"}`;
-  dock.appendChild(title);
+  const hdr = el("div", "acp-perm-hdr");
+  hdr.appendChild(el("span", "acp-perm-title", `✋ Permission required: ${current.title || "Tool execution"}`));
+  hdr.appendChild(el("span", "acp-perm-count", `1 / ${perms.length}`));
+  dock.appendChild(hdr);
 
   const tc = current.tool_call;
   if (tc && typeof tc === "object") {
@@ -560,7 +727,39 @@ export function renderPermissionDock() {
   cancelBtn.textContent = "Cancel";
   cancelBtn.addEventListener("click", () => replyAcpPermission(current.id, { outcome: "cancelled" }));
   actions.appendChild(cancelBtn);
+  if (perms.length > 1) {
+    const denyAllBtn = el("button", "acp-perm-btn deny", `Deny All (${perms.length})`);
+    denyAllBtn.type = "button";
+    denyAllBtn.disabled = acpState.permSubmitting;
+    denyAllBtn.addEventListener("click", () => denyAllAcpPermissions());
+    actions.appendChild(denyAllBtn);
+  }
   dock.appendChild(actions);
+}
+
+async function denyAllAcpPermissions() {
+  const sid = acpState.sessionId;
+  if (!sid || acpState.permSubmitting) return;
+  const ids = acpState.pendingPermissions.map((p) => p.id).filter(Boolean);
+  if (ids.length === 0) return;
+  acpState.permSubmitting = true;
+  renderPermissionDock();
+  try {
+    for (const id of ids) {
+      await api(`/api/v1/sessions/${sid}/acp/permissions/${id}`, {
+        method: "POST",
+        body: JSON.stringify({ outcome: "cancelled" }),
+      });
+      acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
+    }
+  } catch (err) {
+    acpState.items.push({ kind: "note", text: `Deny all failed: ${err.message}`, isError: true });
+    renderTimelineItems();
+  } finally {
+    acpState.permSubmitting = false;
+    renderPermissionDock();
+    syncAcpHeaderControls();
+  }
 }
 
 async function replyAcpPermission(permissionId, reply) {
@@ -923,28 +1122,19 @@ async function addImageFilesToAcp(fileList) {
   }
 }
 
-export async function sendAcpPrompt() {
-  const sid = acpState.sessionId;
-  const input = getEl("acp-composer-input");
-  if (!sid || !input) return;
-  const text = input.value.trim();
-  const pendingAtts = acpState.attachments.slice();
-  if (!text && pendingAtts.length === 0) return;
-  const whiteboard_versions = pendingAtts
+async function dispatchPromptPayload(sid, text, pendingAtts) {
+  if (!sid) return false;
+  const list = Array.isArray(pendingAtts) ? pendingAtts : [];
+  const whiteboard_versions = list
     .filter((a) => a.kind === "whiteboard")
     .map((a) => a.version);
-  const images = pendingAtts
+  const images = list
     .filter((a) => a.kind === "inline")
     .map((a) => ({
       mime_type: a.mime_type,
       data_base64: a.data_base64,
       label: a.label,
     }));
-  hideSlashPopup();
-  input.value = "";
-  acpState.attachments = [];
-  renderAttachTray();
-  autoSizeComposer(input);
   acpState.promptInFlight = true;
   syncAcpHeaderControls();
   try {
@@ -952,16 +1142,62 @@ export async function sendAcpPrompt() {
       method: "POST",
       body: JSON.stringify({ text, whiteboard_versions, images }),
     });
+    return true;
   } catch (err) {
     acpState.promptInFlight = false;
+    pauseQueue(sid);
+    acpState.items.push({ kind: "note", text: `Prompt failed: ${err.message}`, isError: true });
+    renderTimelineItems();
+    syncAcpHeaderControls();
+    return false;
+  }
+}
+
+export async function sendAcpPrompt() {
+  const sid = acpState.sessionId;
+  const input = getEl("acp-composer-input");
+  if (!sid || !input) return;
+  const text = input.value.trim();
+  const pendingAtts = acpState.attachments.slice();
+  if (!text && pendingAtts.length === 0) return;
+  hideSlashPopup();
+  input.value = "";
+  acpState.attachments = [];
+  renderAttachTray();
+  autoSizeComposer(input);
+  if (isAcpTurnActive()) {
+    enqueuePrompt(sid, text, pendingAtts);
+    syncQueueTray();
+    return;
+  }
+  const ok = await dispatchPromptPayload(sid, text, pendingAtts);
+  if (!ok && acpState.sessionId === sid && !input.value) {
     input.value = text;
     acpState.attachments = pendingAtts;
     renderAttachTray();
     autoSizeComposer(input);
-    acpState.items.push({ kind: "note", text: `Prompt failed: ${err.message}`, isError: true });
-    renderTimelineItems();
-    syncAcpHeaderControls();
   }
+}
+
+export async function interruptAndSendAcpPrompt() {
+  const sid = acpState.sessionId;
+  const input = getEl("acp-composer-input");
+  if (!sid || !input) return;
+  if (!isAcpTurnActive()) {
+    await sendAcpPrompt();
+    return;
+  }
+  const text = input.value.trim();
+  const pendingAtts = acpState.attachments.slice();
+  if (!text && pendingAtts.length === 0) return;
+  hideSlashPopup();
+  setInterruptPending(sid, { text, attachments: pendingAtts });
+  input.value = "";
+  acpState.attachments = [];
+  renderAttachTray();
+  autoSizeComposer(input);
+  syncQueueTray();
+  await cancelAcpPrompt();
 }
 
 export async function cancelAcpPrompt() {
@@ -1048,17 +1284,90 @@ function autoSizeComposer(input) {
   input.style.height = `${Math.min(150, Math.max(38, input.scrollHeight))}px`;
 }
 
-function filteredSlashCommands(query) {
-  const q = query.toLowerCase();
-  return (acpState.slashCommands || []).filter((cmd) => {
-    const name = String((cmd && cmd.name) || "").toLowerCase();
-    return name && name.startsWith(q);
-  });
+async function loadAgentSessionById(targetId) {
+  const sid = acpState.sessionId;
+  if (!sid || !targetId) return;
+  try {
+    clearSessionQueue(sid);
+    await api(`/api/v1/sessions/${sid}/acp/load`, {
+      method: "POST",
+      body: JSON.stringify({ acp_session_id: targetId }),
+    });
+    await loadAcpSnapshot(sid);
+  } catch (err) {
+    acpState.items.push({ kind: "note", text: `Load session failed: ${err.message}`, isError: true });
+    renderTimelineItems();
+  }
 }
 
 function hideSlashPopup() {
   const popup = getEl("acp-slash-popup");
   if (popup) popup.classList.remove("open");
+}
+
+function executeSlashCommand(cmd) {
+  if (!cmd) return;
+  const input = getEl("acp-composer-input");
+  hideSlashPopup();
+  if (cmd.source === "agent") {
+    if (input) {
+      input.value = `/${cmd.name} `;
+      input.focus();
+      autoSizeComposer(input);
+    }
+    return;
+  }
+  if (input && input.value.startsWith("/")) {
+    input.value = "";
+    autoSizeComposer(input);
+  }
+  const snap = acpState.snapshot;
+  if (cmd.name === "resume") {
+    openUniversalResumeSheet({
+      sessionId: acpState.sessionId,
+      sessions: store.appState.sessions || [],
+      supportsLoadSession: Boolean(snap && snap.supports_load_session),
+      supportsListSessions: Boolean(snap && snap.supports_list_sessions),
+      onSwitchSession: (id) => setClientSession(id),
+      onLoadAgentSession: (aid) => loadAgentSessionById(aid),
+    });
+  } else if (cmd.name === "new") {
+    openSessionWizard();
+  } else if (cmd.name === "diff") {
+    const files = collectTouchedFiles();
+    if (files.length > 0) {
+      handleOpenToolFile(files[files.length - 1]);
+    } else {
+      acpState.items.push({ kind: "note", text: "No touched files in this session yet.", isError: false });
+      renderTimelineItems();
+    }
+  } else if (cmd.name === "export") {
+    const sess = activeAcpSession();
+    openAcpTranscriptModal(acpState.sessionId, sess ? sess.name : "ACP Transcript");
+  } else if (cmd.name === "cancel") {
+    cancelAcpPrompt();
+  } else if (cmd.name === "model") {
+    if (isMobileViewport()) openAcpMobileConfigSheet();
+    else {
+      const sel = getEl("acp-model-select");
+      if (sel) sel.focus();
+    }
+  } else if (cmd.name === "mode") {
+    if (isMobileViewport()) openAcpMobileConfigSheet();
+    else {
+      const sel = getEl("acp-mode-select");
+      if (sel) sel.focus();
+    }
+  } else if (cmd.name === "clear") {
+    acpState.items = [];
+    acpState.cardOpenState.clear();
+    renderTimelineItems();
+  }
+}
+
+export function openAcpSlashSheet() {
+  const matches = mergeSlashCommands(acpState.slashCommands, "");
+  openSlashSheet(matches, executeSlashCommand);
 }
 
 function updateSlashPopup() {
@@ -1070,34 +1379,13 @@ function updateSlashPopup() {
     hideSlashPopup();
     return;
   }
-  const matches = filteredSlashCommands(val.slice(1));
+  const matches = mergeSlashCommands(acpState.slashCommands, val.slice(1));
   if (matches.length === 0) {
     hideSlashPopup();
     return;
   }
   if (acpState.slashSelectedIdx >= matches.length) acpState.slashSelectedIdx = 0;
-  clearEl(popup);
-  matches.forEach((cmd, idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `acp-slash-item${idx === acpState.slashSelectedIdx ? " active" : ""}`;
-    const name = document.createElement("span");
-    name.className = "acp-slash-name";
-    name.textContent = `/${cmd.name}`;
-    const desc = document.createElement("span");
-    desc.className = "acp-slash-desc";
-    desc.textContent = cmd.description || "";
-    btn.appendChild(name);
-    btn.appendChild(desc);
-    btn.addEventListener("click", () => {
-      input.value = `/${cmd.name} `;
-      hideSlashPopup();
-      input.focus();
-      autoSizeComposer(input);
-    });
-    popup.appendChild(btn);
-  });
-  popup.classList.add("open");
+  renderSlashPopup(popup, matches, acpState.slashSelectedIdx, executeSlashCommand);
 }
 
 export function insertPathIntoAcpComposer(relPath) {
@@ -1125,7 +1413,7 @@ export function initAcpComposerBindings() {
     const popup = getEl("acp-slash-popup");
     const popupOpen = popup && popup.classList.contains("open");
     if (popupOpen) {
-      const matches = filteredSlashCommands(input.value.slice(1));
+      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1));
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
         acpState.slashSelectedIdx = (acpState.slashSelectedIdx + 1) % Math.max(1, matches.length);
@@ -1145,9 +1433,7 @@ export function initAcpComposerBindings() {
       }
       if ((ev.key === "Tab" || ev.key === "Enter") && matches[acpState.slashSelectedIdx]) {
         ev.preventDefault();
-        input.value = `/${matches[acpState.slashSelectedIdx].name} `;
-        hideSlashPopup();
-        autoSizeComposer(input);
+        executeSlashCommand(matches[acpState.slashSelectedIdx]);
         return;
       }
     }
@@ -1191,6 +1477,31 @@ export function initAcpComposerBindings() {
         return;
       }
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (acpState.pendingPermissions.length > 0 && !acpState.permSubmitting) {
+        const current = acpState.pendingPermissions[0];
+        const opts = Array.isArray(current.options) ? current.options : [];
+        if (ev.key === "a" || ev.key === "A") {
+          const allowOpt = opts.find((o) => o.kind === "allow_once" || o.kind === "allow_always");
+          if (allowOpt) {
+            ev.preventDefault();
+            replyAcpPermission(current.id, { outcome: "selected", option_id: allowOpt.option_id });
+            return;
+          }
+        } else if (ev.key === "d" || ev.key === "D") {
+          ev.preventDefault();
+          const denyOpt = opts.find((o) => o.kind === "reject_once" || o.kind === "reject_always");
+          if (denyOpt) {
+            replyAcpPermission(current.id, { outcome: "selected", option_id: denyOpt.option_id });
+          } else {
+            replyAcpPermission(current.id, { outcome: "cancelled" });
+          }
+          return;
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          replyAcpPermission(current.id, { outcome: "cancelled" });
+          return;
+        }
+      }
       if (ev.key === "[") {
         ev.preventDefault();
         jumpAcpTurn(-1);

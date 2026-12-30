@@ -386,13 +386,16 @@
           <div id="acp-perm-dock" class="acp-perm-dock"></div>
           <div class="acp-composer-wrap">
             <div id="acp-slash-popup" class="acp-slash-popup"></div>
+            <div id="acp-queue-tray" class="acp-queue-tray" hidden></div>
             <div id="acp-attach-tray" class="acp-attach-tray"></div>
             <div class="acp-composer-row">
               <button type="button" id="acp-btn-board" class="acp-composer-tool" data-action="toggle-whiteboard" title="Open Session Whiteboard">🎨</button>
+              <button type="button" id="acp-btn-slash" class="acp-composer-tool acp-btn-slash" data-action="acp-slash-open" title="Slash commands (/)">/</button>
               <button type="button" id="acp-btn-attach" class="acp-composer-tool" data-action="acp-pick-image" title="Attach image (PNG, JPEG, WebP)">📎</button>
               <input type="file" id="acp-image-input" accept="image/png,image/jpeg,image/webp" multiple style="display:none" />
               <textarea id="acp-composer-input" class="acp-composer-input" rows="1" placeholder="Message agent… (/ commands, @path)"></textarea>
               <button type="button" id="acp-stop-btn" class="acp-stop-btn" data-action="acp-cancel" title="Cancel active turn">⏹ Stop</button>
+              <button type="button" id="acp-interrupt-btn" class="acp-interrupt-btn" data-action="acp-interrupt-send" title="Cancel current turn and send this prompt next">⚡ Interrupt &amp; Send</button>
               <button type="button" id="acp-send-btn" class="primary acp-send-btn" data-action="acp-send" title="Send prompt (Enter)">Send</button>
             </div>
           </div>

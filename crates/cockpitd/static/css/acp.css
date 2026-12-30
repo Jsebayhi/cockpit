@@ -347,6 +347,224 @@
   flex-shrink: 0;
 }
 
+.acp-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.acp-hud-pill.working {
+  border-color: rgba(56, 139, 253, 0.55);
+  color: #79c0ff;
+}
+
+.acp-hud-pill.needs_input {
+  border-color: rgba(210, 153, 34, 0.65);
+  color: #e3b341;
+}
+
+.acp-hud-pill.plan {
+  border-color: rgba(63, 185, 80, 0.5);
+  color: #aff5b4;
+}
+
+.acp-perm-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.acp-perm-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(210, 153, 34, 0.65);
+  background: rgba(210, 153, 34, 0.16);
+  color: #e3b341;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.acp-queue-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.acp-queue-tray[hidden] {
+  display: none !important;
+}
+
+.acp-queue-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.acp-queue-hdr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.acp-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(110, 118, 129, 0.25);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.acp-queue-item.interrupting {
+  border-color: rgba(210, 153, 34, 0.55);
+  background: rgba(210, 153, 34, 0.08);
+}
+
+.acp-queue-idx,
+.acp-queue-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.acp-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.acp-queue-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.acp-interrupt-btn {
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(210, 153, 34, 0.55);
+  background: rgba(210, 153, 34, 0.14);
+  color: #e3b341;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: none;
+  white-space: nowrap;
+}
+
+.acp-interrupt-btn.visible {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.acp-slash-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.acp-slash-badge {
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.acp-slash-badge.agent {
+  border-color: rgba(56, 139, 253, 0.45);
+  color: #79c0ff;
+}
+
+.acp-slash-badge.cockpit {
+  border-color: rgba(63, 185, 80, 0.45);
+  color: #aff5b4;
+}
+
+.acp-slash-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.acp-resume-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.acp-resume-empty {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.acp-resume-form {
+  display: flex;
+  gap: 6px;
+  padding: 4px 2px;
+}
+
+.acp-resume-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.acp-resume-load-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.acp-btn-slash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+}
+
 .acp-timeline {
   flex: 1 1 auto;
   min-height: 0;
@@ -938,14 +1156,20 @@
     display: none;
   }
 
-  .pane-mode-acp .acp-mob-bar {
+  .pane-mode-acp .acp-mob-bar,
+  .pane-mode-acp .acp-mob-hud {
     display: flex;
   }
 
   .acp-perm-btn {
-    min-height: 46px;
+    min-height: 48px;
     flex: 1 1 45%;
     font-size: 13.5px;
+  }
+
+  .acp-interrupt-btn {
+    padding: 0 8px;
+    font-size: 11px;
   }
 
   .acp-composer-input {
