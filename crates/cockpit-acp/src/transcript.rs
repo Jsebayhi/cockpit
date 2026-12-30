@@ -394,10 +394,11 @@ pub fn copy_transcript_with_fork_marker(
                         if let Ok(encoded) = serde_json::to_string(&entry) {
                             let entry_bytes =
                                 u64::try_from(encoded.len().saturating_add(1)).unwrap_or(u64::MAX);
-                            if written_bytes.saturating_add(entry_bytes) <= copy_budget {
-                                writeln!(tmp_file, "{encoded}")?;
-                                written_bytes = written_bytes.saturating_add(entry_bytes);
+                            if written_bytes.saturating_add(entry_bytes) > copy_budget {
+                                break;
                             }
+                            writeln!(tmp_file, "{encoded}")?;
+                            written_bytes = written_bytes.saturating_add(entry_bytes);
                         }
                     }
                 }

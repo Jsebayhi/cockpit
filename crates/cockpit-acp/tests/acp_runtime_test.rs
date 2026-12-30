@@ -1395,3 +1395,122 @@ done
     assert!(matches!(res, Err(AcpError::Protocol(_))));
     Ok(())
 }
+
+#[tokio::test]
+async fn checkpoint_fork_guard_blocks_prompts_and_prompt_blocks_fork(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("checkpoint-guard")?;
+    let script_path = tmp.path().join("mock-guard.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id"
+  elif [ "$method" = "session/new" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"guard-1"}}\n' "$id"
+  elif [ "$method" = "session/prompt" ]; then
+    sleep 0.25
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+  fi
+done
+"#;
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (handle, _) = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-guard".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await?;
+
+    let guard = handle.try_begin_checkpoint_fork().await?;
+    assert!(matches!(
+        handle.send_prompt("blocked").await,
+        Err(AcpError::Busy)
+    ));
+    assert!(matches!(
+        handle.try_begin_checkpoint_fork().await,
+        Err(AcpError::Busy)
+    ));
+    drop(guard);
+
+    handle.send_prompt("allowed").await?;
+    assert!(matches!(
+        handle.try_begin_checkpoint_fork().await,
+        Err(AcpError::Busy)
+    ));
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn copy_transcript_oversized_source_keeps_contiguous_prefix_and_marker(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("fork-oversized-prefix")?;
+    let transcripts_dir = tmp.path().join("transcripts");
+    let src_id = SessionId::new();
+    let dst_id = SessionId::new();
+    let src_path = cockpit_acp::transcript_path(&transcripts_dir, src_id);
+    std::fs::create_dir_all(&transcripts_dir)?;
+
+    let big_text = "x".repeat(600 * 1024);
+    let mut written = 0_usize;
+    let mut seq = 0_u64;
+    let mut raw = String::new();
+    while written <= cockpit_acp::MAX_TRANSCRIPT_BYTES as usize {
+        seq = seq.saturating_add(1);
+        let text = if seq == 18 { "tiny" } else { big_text.as_str() };
+        let line = serde_json::to_string(&cockpit_acp::TranscriptEntry {
+            seq,
+            ts_ms: seq,
+            kind: "assistant_message".to_owned(),
+            payload: serde_json::json!({ "text": text }),
+        })?;
+        raw.push_str(&line);
+        raw.push('\n');
+        written = written.saturating_add(line.len().saturating_add(1));
+    }
+    std::fs::write(&src_path, raw)?;
+
+    let marker_seq =
+        cockpit_acp::copy_transcript_with_fork_marker(&transcripts_dir, src_id, dst_id, "Big")?;
+    let dst_path = cockpit_acp::transcript_path(&transcripts_dir, dst_id);
+    let dst_meta = std::fs::metadata(&dst_path)?;
+    assert!(dst_meta.len() <= cockpit_acp::MAX_TRANSCRIPT_BYTES);
+
+    let dst_text = std::fs::read_to_string(&dst_path)?;
+    let mut entries = Vec::new();
+    for line in dst_text.lines() {
+        entries.push(serde_json::from_str::<cockpit_acp::TranscriptEntry>(line)?);
+    }
+    assert!(entries.len() >= 2);
+    let last = entries.pop().ok_or("missing marker")?;
+    assert_eq!(last.kind, "system_note");
+    assert_eq!(last.seq, marker_seq);
+    for (idx, entry) in entries.iter().enumerate() {
+        assert_eq!(entry.seq, u64::try_from(idx.saturating_add(1))?);
+    }
+    Ok(())
+}

@@ -1468,7 +1468,11 @@ function executeSlashCommand(cmd) {
   } else if (cmd.name === "new") {
     openSessionWizard();
   } else if (cmd.name === "fork") {
-    if (!acpState.snapshot || !acpState.snapshot.supports_fork_session) return;
+    if (!acpState.snapshot || !acpState.snapshot.supports_fork_session) {
+      acpState.items.push({ kind: "note", text: "This ACP session does not support forking.", isError: false });
+      renderTimelineItems();
+      return;
+    }
     openForkSessionModal();
   } else if (cmd.name === "diff") {
     const files = collectTouchedFiles();

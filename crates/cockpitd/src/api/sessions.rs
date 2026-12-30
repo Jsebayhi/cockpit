@@ -1411,6 +1411,7 @@ pub async fn fork_session(
         ));
     }
 
+    let mut _checkpoint_fork_guard = None;
     let live_acp_id = if src.is_live {
         if let Some(handle) = app.acp.get(source_id).await {
             let snap = handle.snapshot().await;
@@ -1419,11 +1420,19 @@ pub async fn fork_session(
                     cockpit_acp::AcpError::UnsupportedCapability("session/fork".to_owned()),
                 ));
             }
-            if mode == ForkMode::Checkpoint && handle.is_prompt_in_flight().await {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "cannot checkpoint-fork while a prompt is in flight",
-                ));
+            if mode == ForkMode::Checkpoint {
+                let freeze_guard =
+                    handle
+                        .try_begin_checkpoint_fork()
+                        .await
+                        .map_err(|err| match err {
+                            cockpit_acp::AcpError::Busy => ApiError::new(
+                                StatusCode::CONFLICT,
+                                "cannot checkpoint-fork while a prompt is in flight",
+                            ),
+                            other => super::acp::map_acp_error(other),
+                        })?;
+                _checkpoint_fork_guard = Some(freeze_guard);
             }
             handle.flush_transcript().await;
             let id = snap.acp_session_id;
@@ -1590,6 +1599,7 @@ pub async fn fork_session(
         })
         .await;
     if let Err(err) = register_result {
+        start.handle.mark_transcript_deleted().await;
         let _ = app.acp.terminate_session(new_session_id).await;
         let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
         return Err(err.into());

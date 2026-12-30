@@ -525,6 +525,16 @@ pub struct AcpReattachArgs {
 
 type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, JsonRpcError>>>>>;
 
+pub struct CheckpointForkGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for CheckpointForkGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Clone)]
 pub struct AcpHandle {
     session_id: SessionId,
@@ -532,6 +542,7 @@ pub struct AcpHandle {
     writer: Arc<Mutex<Option<AcpTransportWriter>>>,
     is_shim: bool,
     detached: Arc<AtomicBool>,
+    fork_in_flight: Arc<AtomicBool>,
     next_id: Arc<Mutex<u64>>,
     pending_rpcs: PendingRpcMap,
     shared: Arc<Mutex<SharedState>>,
@@ -596,6 +607,7 @@ impl AcpHandle {
             writer: writer_arc,
             is_shim: false,
             detached: Arc::new(AtomicBool::new(false)),
+            fork_in_flight: Arc::new(AtomicBool::new(false)),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -708,6 +720,7 @@ impl AcpHandle {
             writer: writer_arc,
             is_shim: true,
             detached: Arc::clone(&detached),
+            fork_in_flight: Arc::new(AtomicBool::new(false)),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -855,6 +868,7 @@ impl AcpHandle {
             writer: writer_arc,
             is_shim: true,
             detached: Arc::clone(&detached),
+            fork_in_flight: Arc::new(AtomicBool::new(false)),
             next_id,
             pending_rpcs: Arc::clone(&pending_rpcs),
             shared: Arc::clone(&shared),
@@ -968,8 +982,24 @@ impl AcpHandle {
         }
     }
 
-    pub async fn is_prompt_in_flight(&self) -> bool {
-        self.shared.lock().await.prompt_in_flight
+    pub async fn try_begin_checkpoint_fork(&self) -> Result<CheckpointForkGuard, AcpError> {
+        let guard = self.shared.lock().await;
+        if guard.closed {
+            return Err(AcpError::AlreadyClosed);
+        }
+        if guard.prompt_in_flight || guard.load_in_flight {
+            return Err(AcpError::Busy);
+        }
+        if self
+            .fork_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(AcpError::Busy);
+        }
+        Ok(CheckpointForkGuard {
+            flag: Arc::clone(&self.fork_in_flight),
+        })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<AcpEvent> {
@@ -1020,7 +1050,10 @@ impl AcpHandle {
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
-            if guard.prompt_in_flight || guard.load_in_flight {
+            if guard.prompt_in_flight
+                || guard.load_in_flight
+                || self.fork_in_flight.load(Ordering::Acquire)
+            {
                 return Err(AcpError::Busy);
             }
             let params = session_prompt_params(
@@ -1279,7 +1312,10 @@ impl AcpHandle {
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
-            if guard.prompt_in_flight || guard.load_in_flight {
+            if guard.prompt_in_flight
+                || guard.load_in_flight
+                || self.fork_in_flight.load(Ordering::Acquire)
+            {
                 return Err(AcpError::Busy);
             }
             if !guard.supports_load_session {

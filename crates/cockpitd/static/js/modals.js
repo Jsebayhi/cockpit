@@ -1300,14 +1300,15 @@ export function openSessionSettingsModal(focusResume = false) {
 
 let forkTargetSessionId = null;
 let forkSubmitting = false;
+let forkAttemptSeq = 0;
 
 export function openForkSessionModal() {
   const sess = getActiveSession();
-  if (!sess || sess.kind !== "acp" || !getAcpStateSnapshot().supportsForkSession) return;
+  const acpSnap = getAcpStateSnapshot();
+  if (!sess || sess.kind !== "acp" || acpSnap.sessionId !== sess.id || !acpSnap.supportsForkSession || forkSubmitting) return;
   const modal = document.getElementById("modal-fork-session");
   if (!modal) return;
   forkTargetSessionId = sess.id;
-  forkSubmitting = false;
   const nameInput = document.getElementById("fork-session-name");
   const cwdInput = document.getElementById("fork-session-cwd");
   const errEl = document.getElementById("fork-session-error");
@@ -1331,6 +1332,7 @@ export function openForkSessionModal() {
 export async function submitForkSession() {
   if (forkSubmitting || !forkTargetSessionId) return;
   const targetId = forkTargetSessionId;
+  const attemptId = ++forkAttemptSeq;
   const modal = document.getElementById("modal-fork-session");
   const btn = document.getElementById("btn-submit-fork-session");
   const errEl = document.getElementById("fork-session-error");
@@ -1357,7 +1359,12 @@ export async function submitForkSession() {
     });
     const stillOpen = Boolean(modal && modal.classList.contains("open"));
     await refreshState();
-    if (stillOpen && modal.classList.contains("open")) {
+    if (
+      attemptId === forkAttemptSeq &&
+      forkTargetSessionId === targetId &&
+      stillOpen &&
+      modal.classList.contains("open")
+    ) {
       forkTargetSessionId = null;
       closeModals();
       if (res && res.session_id) {
@@ -1366,15 +1373,17 @@ export async function submitForkSession() {
       }
     }
   } catch (err) {
-    if (errEl) {
+    if (attemptId === forkAttemptSeq && forkTargetSessionId === targetId && errEl) {
       errEl.textContent = err && err.message ? err.message : "Fork failed";
       errEl.style.display = "block";
     }
   } finally {
-    forkSubmitting = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "⑂ Fork";
+    if (attemptId === forkAttemptSeq) {
+      forkSubmitting = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "⑂ Fork";
+      }
     }
   }
 }
