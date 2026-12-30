@@ -10,6 +10,7 @@ import {
   removeQueuedPrompt,
   renderQueueTray,
   setInterruptPending,
+  unshiftQueuedPrompt,
 } from "./acp-queue.js";
 import {
   mergeSlashCommands,
@@ -47,7 +48,6 @@ const acpState = {
   snapshot: null,
   items: [],
   attachments: [],
-  toolNodes: new Map(),
   cardOpenState: new Map(),
   renderRafId: null,
   permSubmitting: false,
@@ -162,16 +162,20 @@ function syncQueueTray() {
     onChange: () => syncQueueTray(),
     onEdit: (item) => {
       const input = getEl("acp-composer-input");
+      const sid = acpState.sessionId;
+      removeQueuedPrompt(sid, item.id);
       if (input) {
+        const draft = input.value.trim();
+        const draftAtts = acpState.attachments.slice();
+        if (draft || draftAtts.length > 0) {
+          enqueuePrompt(sid, draft, draftAtts);
+        }
         input.value = item.text || "";
         autoSizeComposer(input);
         input.focus();
       }
-      if (Array.isArray(item.attachments) && item.attachments.length > 0) {
-        acpState.attachments = item.attachments.slice();
-        renderAttachTray();
-      }
-      removeQueuedPrompt(acpState.sessionId, item.id);
+      acpState.attachments = Array.isArray(item.attachments) ? item.attachments.slice() : [];
+      renderAttachTray();
       syncQueueTray();
     },
   });
@@ -442,7 +446,6 @@ function renderTimelineItems() {
   const tl = getEl("acp-timeline");
   if (!tl) return;
   const wasNearBottom = tl.scrollHeight - tl.scrollTop - tl.clientHeight < 120;
-  acpState.toolNodes.clear();
   if (acpState.items.length === 0) {
     renderEmptyTimeline(activeAcpSession());
     updateJumpLiveVisibility();
@@ -608,51 +611,86 @@ function ingestEvent(ev, renderImmediately) {
       syncAcpHeaderControls();
     }
   } else if (kind === "permission_requested") {
-    if (payload.id && !acpState.pendingPermissions.some((p) => p.id === payload.id)) {
-      acpState.pendingPermissions.push(payload);
+    if (renderImmediately) {
+      if (payload.id && !acpState.pendingPermissions.some((p) => p.id === payload.id)) {
+        acpState.pendingPermissions.push(payload);
+      }
+      pauseQueue(acpState.sessionId);
+      renderPermissionDock();
+      syncAcpHeaderControls();
     }
-    if (renderImmediately) pauseQueue(acpState.sessionId);
-    renderPermissionDock();
-    syncAcpHeaderControls();
   } else if (kind === "permission_resolved") {
-    acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== payload.id);
-    renderPermissionDock();
-    syncAcpHeaderControls();
+    if (renderImmediately) {
+      acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== payload.id);
+      renderPermissionDock();
+      syncAcpHeaderControls();
+    }
   } else if (kind === "turn_end" || kind === "turn_completed") {
-    acpState.promptInFlight = false;
-    if (acpState.snapshot) acpState.snapshot.status = "idle";
     const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
     acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
-    if (renderImmediately && acpState.sessionId) {
-      const sid = acpState.sessionId;
-      const interruptNext = consumeInterruptPending(sid);
-      if (interruptNext && acpState.pendingPermissions.length === 0) {
-        Promise.resolve().then(() => dispatchPromptPayload(sid, interruptNext.text, interruptNext.attachments));
-      } else if (payload.stopReason === "cancelled" || acpState.pendingPermissions.length > 0) {
-        pauseQueue(sid);
-      } else {
-        const next = dequeueNextPrompt(sid);
-        if (next) {
-          Promise.resolve().then(() => dispatchPromptPayload(sid, next.text, next.attachments));
+    if (renderImmediately) {
+      acpState.promptInFlight = false;
+      if (acpState.snapshot) acpState.snapshot.status = "idle";
+      if (acpState.sessionId) {
+        const sid = acpState.sessionId;
+        if (acpState.pendingPermissions.length > 0 || payload.stopReason === "cancelled") {
+          const interruptNext = acpState.pendingPermissions.length === 0 ? consumeInterruptPending(sid) : null;
+          if (interruptNext) {
+            Promise.resolve().then(async () => {
+              if (acpState.sessionId !== sid) return;
+              const ok = await dispatchPromptPayload(sid, interruptNext.text, interruptNext.attachments);
+              if (!ok) {
+                unshiftQueuedPrompt(sid, interruptNext.text, interruptNext.attachments);
+                syncQueueTray();
+              }
+            });
+          } else {
+            pauseQueue(sid);
+          }
+        } else {
+          const interruptNext = consumeInterruptPending(sid);
+          const next = interruptNext || dequeueNextPrompt(sid);
+          if (next) {
+            Promise.resolve().then(async () => {
+              if (acpState.sessionId !== sid) return;
+              const ok = await dispatchPromptPayload(sid, next.text, next.attachments);
+              if (!ok) {
+                unshiftQueuedPrompt(sid, next.text, next.attachments);
+                syncQueueTray();
+              }
+            });
+          }
         }
       }
+      syncAcpHeaderControls();
     }
-    syncAcpHeaderControls();
   } else if (kind === "session_exited" || kind === "closed") {
-    acpState.promptInFlight = false;
     const isClean = payload.clean === true;
-    if (acpState.snapshot) acpState.snapshot.status = isClean ? "exited" : "errored";
     const reason = payload.reason || (payload.exitCode !== undefined ? `exit ${payload.exitCode}` : isClean ? "clean exit" : "exited");
     acpState.items.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
-    if (acpState.sessionId) pauseQueue(acpState.sessionId);
-    closeEventStream();
-    syncAcpHeaderControls();
+    if (renderImmediately) {
+      acpState.promptInFlight = false;
+      if (acpState.snapshot) acpState.snapshot.status = isClean ? "exited" : "errored";
+      if (acpState.sessionId) {
+        const stale = consumeInterruptPending(acpState.sessionId);
+        if (stale) unshiftQueuedPrompt(acpState.sessionId, stale.text, stale.attachments);
+        pauseQueue(acpState.sessionId);
+      }
+      closeEventStream();
+      syncAcpHeaderControls();
+    }
   } else if (kind === "error") {
-    acpState.promptInFlight = false;
-    if (acpState.snapshot) acpState.snapshot.status = "errored";
     acpState.items.push({ kind: "note", text: payload.message || "ACP error", isError: true });
-    if (renderImmediately && acpState.sessionId) pauseQueue(acpState.sessionId);
-    syncAcpHeaderControls();
+    if (renderImmediately) {
+      acpState.promptInFlight = false;
+      if (acpState.snapshot) acpState.snapshot.status = "errored";
+      if (acpState.sessionId) {
+        const stale = consumeInterruptPending(acpState.sessionId);
+        if (stale) unshiftQueuedPrompt(acpState.sessionId, stale.text, stale.attachments);
+        pauseQueue(acpState.sessionId);
+      }
+      syncAcpHeaderControls();
+    }
   } else if (kind === "config_updated") {
     if (acpState.snapshot && payload.field && payload.value) {
       if (payload.field === "model") acpState.snapshot.current_model = payload.value;
@@ -744,18 +782,26 @@ async function denyAllAcpPermissions() {
   if (ids.length === 0) return;
   acpState.permSubmitting = true;
   renderPermissionDock();
+  const failures = [];
   try {
     for (const id of ids) {
-      await api(`/api/v1/sessions/${sid}/acp/permissions/${id}`, {
-        method: "POST",
-        body: JSON.stringify({ outcome: "cancelled" }),
-      });
+      try {
+        await api(`/api/v1/sessions/${sid}/acp/permissions/${id}`, {
+          method: "POST",
+          body: JSON.stringify({ outcome: "cancelled" }),
+        });
+      } catch (err) {
+        failures.push(err.message);
+      }
+      if (acpState.sessionId !== sid) return;
       acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
     }
-  } catch (err) {
-    acpState.items.push({ kind: "note", text: `Deny all failed: ${err.message}`, isError: true });
-    renderTimelineItems();
+    if (failures.length > 0 && acpState.sessionId === sid) {
+      acpState.items.push({ kind: "note", text: `Some permissions could not be denied: ${failures[0]}`, isError: true });
+      renderTimelineItems();
+    }
   } finally {
+    if (acpState.sessionId !== sid) return;
     acpState.permSubmitting = false;
     renderPermissionDock();
     syncAcpHeaderControls();
@@ -772,11 +818,14 @@ async function replyAcpPermission(permissionId, reply) {
       method: "POST",
       body: JSON.stringify(reply),
     });
+    if (acpState.sessionId !== sid) return;
     acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== permissionId);
   } catch (err) {
+    if (acpState.sessionId !== sid) return;
     acpState.items.push({ kind: "note", text: `Permission reply failed: ${err.message}`, isError: true });
     renderTimelineItems();
   } finally {
+    if (acpState.sessionId !== sid) return;
     acpState.permSubmitting = false;
     renderPermissionDock();
     syncAcpHeaderControls();
@@ -862,6 +911,7 @@ export async function loadAcpSnapshot(sessionId) {
     renderPermissionDock();
     syncAcpHeaderControls();
   } catch (err) {
+    if (acpState.sessionId !== sessionId) return;
     acpState.items = [{ kind: "note", text: `Unable to load ACP session: ${err.message}`, isError: true }];
     renderTimelineItems();
   }
@@ -939,9 +989,11 @@ export async function loadEarlierTimelineTurns() {
       tl.scrollTop += Math.max(0, tl.scrollHeight - prevHeight);
     }
   } catch (err) {
+    if (acpState.sessionId !== sid) return;
     acpState.items.unshift({ kind: "note", text: `Failed to load earlier turns: ${err.message}`, isError: true });
     renderTimelineItems();
   } finally {
+    if (acpState.sessionId !== sid) return;
     acpState.earlierLoading = false;
     syncEarlierBanner();
   }
@@ -973,6 +1025,9 @@ export function onAcpSessionChanged(sess, force = false) {
   acpState.latestPlan = null;
   acpState.ringStartSeq = null;
   acpState.hasMoreEarlier = false;
+  acpState.promptInFlight = false;
+  acpState.permSubmitting = false;
+  acpState.earlierLoading = false;
   syncPlanStrip();
   syncEarlierBanner();
   renderAttachTray();
@@ -993,6 +1048,9 @@ export function deactivateAcpSession() {
   acpState.latestPlan = null;
   acpState.ringStartSeq = null;
   acpState.hasMoreEarlier = false;
+  acpState.promptInFlight = false;
+  acpState.permSubmitting = false;
+  acpState.earlierLoading = false;
   syncPlanStrip();
   syncEarlierBanner();
   renderAttachTray();
@@ -1144,8 +1202,9 @@ async function dispatchPromptPayload(sid, text, pendingAtts) {
     });
     return true;
   } catch (err) {
-    acpState.promptInFlight = false;
     pauseQueue(sid);
+    if (acpState.sessionId !== sid) return false;
+    acpState.promptInFlight = false;
     acpState.items.push({ kind: "note", text: `Prompt failed: ${err.message}`, isError: true });
     renderTimelineItems();
     syncAcpHeaderControls();
@@ -1191,21 +1250,42 @@ export async function interruptAndSendAcpPrompt() {
   const pendingAtts = acpState.attachments.slice();
   if (!text && pendingAtts.length === 0) return;
   hideSlashPopup();
+  const prevPending = consumeInterruptPending(sid);
+  if (prevPending) {
+    unshiftQueuedPrompt(sid, prevPending.text, prevPending.attachments);
+  }
   setInterruptPending(sid, { text, attachments: pendingAtts });
   input.value = "";
   acpState.attachments = [];
   renderAttachTray();
   autoSizeComposer(input);
   syncQueueTray();
-  await cancelAcpPrompt();
+  const cancelled = await cancelAcpPrompt();
+  if (!cancelled && acpState.sessionId === sid) {
+    const failed = consumeInterruptPending(sid);
+    if (failed && !input.value) {
+      input.value = failed.text || "";
+      acpState.attachments = Array.isArray(failed.attachments) ? failed.attachments.slice() : [];
+      renderAttachTray();
+      autoSizeComposer(input);
+    } else if (failed) {
+      unshiftQueuedPrompt(sid, failed.text, failed.attachments);
+    }
+    acpState.items.push({ kind: "note", text: "Interrupt cancel failed; prompt was not queued to interrupt.", isError: true });
+    renderTimelineItems();
+    syncQueueTray();
+  }
 }
 
 export async function cancelAcpPrompt() {
   const sid = acpState.sessionId;
-  if (!sid) return;
+  if (!sid) return false;
   try {
     await api(`/api/v1/sessions/${sid}/acp/cancel`, { method: "POST" });
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 export async function applyAcpConfig(patch) {
@@ -1288,13 +1368,17 @@ async function loadAgentSessionById(targetId) {
   const sid = acpState.sessionId;
   if (!sid || !targetId) return;
   try {
-    clearSessionQueue(sid);
     await api(`/api/v1/sessions/${sid}/acp/load`, {
       method: "POST",
       body: JSON.stringify({ acp_session_id: targetId }),
     });
+    if (acpState.sessionId !== sid) return;
+    clearSessionQueue(sid);
+    closeEventStream();
     await loadAcpSnapshot(sid);
+    if (acpState.sessionId === sid) connectEventStream(sid);
   } catch (err) {
+    if (acpState.sessionId !== sid) return;
     acpState.items.push({ kind: "note", text: `Load session failed: ${err.message}`, isError: true });
     renderTimelineItems();
   }
@@ -1407,6 +1491,7 @@ export function initAcpComposerBindings() {
   input.dataset.acpBound = "1";
   input.addEventListener("input", () => {
     autoSizeComposer(input);
+    acpState.slashSelectedIdx = 0;
     updateSlashPopup();
   });
   input.addEventListener("keydown", (ev) => {
@@ -1477,6 +1562,7 @@ export function initAcpComposerBindings() {
         return;
       }
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (document.querySelector(".modal-bg.open, #mob-sheet-backdrop.open")) return;
       if (acpState.pendingPermissions.length > 0 && !acpState.permSubmitting) {
         const current = acpState.pendingPermissions[0];
         const opts = Array.isArray(current.options) ? current.options : [];

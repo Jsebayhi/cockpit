@@ -46,13 +46,16 @@ export function moveQueuedPrompt(sessionId, itemId, delta) {
   q.items.splice(target, 0, item);
 }
 
-export function editQueuedPrompt(sessionId, itemId, nextText) {
-  if (!sessionId) return false;
+export function unshiftQueuedPrompt(sessionId, text, attachments = []) {
+  if (!sessionId) return null;
   const q = ensureQueue(sessionId);
-  const item = q.items.find((i) => i.id === itemId);
-  if (!item) return false;
-  item.text = String(nextText || "");
-  return true;
+  const item = {
+    id: `q-${nextItemId++}`,
+    text: String(text || ""),
+    attachments: Array.isArray(attachments) ? attachments.slice() : [],
+  };
+  q.items.unshift(item);
+  return item;
 }
 
 export function toggleQueuePause(sessionId) {
@@ -164,6 +167,7 @@ export function renderQueueTray(container, sessionId, handlers = {}) {
     const up = el("button", "xs-btn", "↑");
     up.type = "button";
     up.title = "Move up";
+    up.setAttribute("aria-label", "Move queued prompt up");
     up.disabled = idx === 0;
     up.addEventListener("click", () => {
       moveQueuedPrompt(sessionId, item.id, -1);
@@ -172,6 +176,7 @@ export function renderQueueTray(container, sessionId, handlers = {}) {
     const down = el("button", "xs-btn", "↓");
     down.type = "button";
     down.title = "Move down";
+    down.setAttribute("aria-label", "Move queued prompt down");
     down.disabled = idx === q.items.length - 1;
     down.addEventListener("click", () => {
       moveQueuedPrompt(sessionId, item.id, 1);
@@ -179,12 +184,14 @@ export function renderQueueTray(container, sessionId, handlers = {}) {
     });
     const edit = el("button", "xs-btn", "Edit");
     edit.type = "button";
+    edit.setAttribute("aria-label", "Edit queued prompt");
     edit.addEventListener("click", () => {
       if (handlers.onEdit) handlers.onEdit(item);
     });
     const del = el("button", "xs-btn", "✕");
     del.type = "button";
     del.title = "Remove from queue";
+    del.setAttribute("aria-label", "Remove queued prompt");
     del.addEventListener("click", () => {
       removeQueuedPrompt(sessionId, item.id);
       if (handlers.onChange) handlers.onChange();

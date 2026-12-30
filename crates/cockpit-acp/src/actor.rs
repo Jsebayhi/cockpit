@@ -206,6 +206,7 @@ struct SharedState {
     next_seq: u64,
     warnings: Vec<String>,
     replaying_load: bool,
+    load_in_flight: bool,
     prompt_in_flight: bool,
     closed: bool,
 }
@@ -242,6 +243,7 @@ impl SharedState {
             next_seq: start_seq.saturating_add(1),
             warnings,
             replaying_load: false,
+            load_in_flight: false,
             prompt_in_flight: false,
             closed: false,
         }
@@ -377,6 +379,7 @@ pub struct AcpHandle {
     shared: Arc<Mutex<SharedState>>,
     transcript: Arc<Mutex<Option<TranscriptStore>>>,
     broadcast_tx: broadcast::Sender<AcpEvent>,
+    reader_tx: mpsc::Sender<DispatcherMsg>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
     notify_cb: Option<AcpNotifyCallback>,
     on_exit: Option<AcpExitCallback>,
@@ -438,6 +441,7 @@ impl AcpHandle {
             shared: Arc::clone(&shared),
             transcript: Arc::clone(&transcript),
             broadcast_tx: broadcast_tx.clone(),
+            reader_tx: reader_tx.clone(),
             stderr_ring,
             notify_cb: args.notify_cb.clone(),
             on_exit: args.on_exit.clone(),
@@ -475,8 +479,12 @@ impl AcpHandle {
             .and_then(|c| c.get("loadSession").or_else(|| c.get("load_session")))
             .and_then(Value::as_bool)
             .unwrap_or(false)
-            || session_caps.and_then(|sc| sc.get("load")).is_some();
-        let supports_list_sessions = session_caps.and_then(|sc| sc.get("list")).is_some();
+            || session_caps
+                .and_then(|sc| sc.get("load"))
+                .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
+        let supports_list_sessions = session_caps
+            .and_then(|sc| sc.get("list"))
+            .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
         {
             let mut guard = handle.shared.lock().await;
             guard.supports_image_prompt = supports_image_prompt;
@@ -677,7 +685,7 @@ impl AcpHandle {
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
-            if guard.prompt_in_flight {
+            if guard.prompt_in_flight || guard.load_in_flight {
                 return Err(AcpError::Busy);
             }
             let params = session_prompt_params(
@@ -1000,33 +1008,65 @@ impl AcpHandle {
             return Err(AcpError::InvalidConfig("invalid acp session id".to_owned()));
         }
         let cwd = {
-            let guard = self.shared.lock().await;
+            let mut guard = self.shared.lock().await;
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
-            if guard.prompt_in_flight {
+            if guard.prompt_in_flight || guard.load_in_flight {
                 return Err(AcpError::Busy);
             }
             if !guard.supports_load_session {
                 return Err(AcpError::UnsupportedCapability("loadSession".to_owned()));
             }
+            guard.load_in_flight = true;
+            guard.replaying_load = true;
+            guard.ring.clear();
+            guard.ring_bytes = 0;
+            guard.latest_plan = None;
             guard.cwd.clone()
         };
-        let val = self
+        self.cancel_all_pending_permissions().await;
+        let load_res = self
             .control_rpc(
                 "session/load",
                 Some(session_load_params(&target_acp_session_id, &cwd)),
             )
-            .await?;
+            .await;
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let discard_ring = load_res.is_err();
+        if self
+            .reader_tx
+            .send(DispatcherMsg::EndLoadReplay {
+                discard_ring,
+                ack: ack_tx,
+            })
+            .await
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+        } else {
+            let mut guard = self.shared.lock().await;
+            guard.replaying_load = false;
+            if discard_ring {
+                guard.ring.clear();
+                guard.ring_bytes = 0;
+            }
+        }
+        let val = match load_res {
+            Ok(val) => val,
+            Err(err) => {
+                let mut guard = self.shared.lock().await;
+                guard.load_in_flight = false;
+                guard.replaying_load = false;
+                return Err(err);
+            }
+        };
         self.ingest_session_metadata(&val).await;
         {
             let mut guard = self.shared.lock().await;
+            guard.load_in_flight = false;
             guard.acp_session_id = target_acp_session_id.clone();
-            guard.latest_plan = None;
-            guard.pending_permissions.clear();
             guard.status = "idle".to_owned();
-            guard.ring.clear();
-            guard.ring_bytes = 0;
             let mut t_guard = self.transcript.lock().await;
             guard.push_event(
                 "session_loaded",

@@ -383,15 +383,15 @@
               <button type="button" id="acp-jump-live-btn" class="acp-turn-nav-btn acp-jump-live-btn" data-action="acp-jump-live" title="Jump to live bottom" hidden>↓ Live</button>
             </div>
           </div>
-          <div id="acp-perm-dock" class="acp-perm-dock"></div>
+          <div id="acp-perm-dock" class="acp-perm-dock" role="region" aria-live="polite" aria-label="Permission request"></div>
           <div class="acp-composer-wrap">
             <div id="acp-slash-popup" class="acp-slash-popup"></div>
             <div id="acp-queue-tray" class="acp-queue-tray" hidden></div>
             <div id="acp-attach-tray" class="acp-attach-tray"></div>
             <div class="acp-composer-row">
-              <button type="button" id="acp-btn-board" class="acp-composer-tool" data-action="toggle-whiteboard" title="Open Session Whiteboard">🎨</button>
-              <button type="button" id="acp-btn-slash" class="acp-composer-tool acp-btn-slash" data-action="acp-slash-open" title="Slash commands (/)">/</button>
-              <button type="button" id="acp-btn-attach" class="acp-composer-tool" data-action="acp-pick-image" title="Attach image (PNG, JPEG, WebP)">📎</button>
+              <button type="button" id="acp-btn-board" class="acp-composer-tool" data-action="toggle-whiteboard" title="Open Session Whiteboard" aria-label="Open Session Whiteboard">🎨</button>
+              <button type="button" id="acp-btn-slash" class="acp-composer-tool acp-btn-slash" data-action="acp-slash-open" title="Slash commands (/)" aria-label="Open slash commands">/</button>
+              <button type="button" id="acp-btn-attach" class="acp-composer-tool" data-action="acp-pick-image" title="Attach image (PNG, JPEG, WebP)" aria-label="Attach image">📎</button>
               <input type="file" id="acp-image-input" accept="image/png,image/jpeg,image/webp" multiple style="display:none" />
               <textarea id="acp-composer-input" class="acp-composer-input" rows="1" placeholder="Message agent… (/ commands, @path)"></textarea>
               <button type="button" id="acp-stop-btn" class="acp-stop-btn" data-action="acp-cancel" title="Cancel active turn">⏹ Stop</button>

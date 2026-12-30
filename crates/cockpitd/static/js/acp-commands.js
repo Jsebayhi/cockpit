@@ -57,6 +57,9 @@ export function renderSlashPopup(popup, matches, selectedIdx, onPick) {
     btn.appendChild(el("span", "acp-slash-desc", cmd.description || ""));
     btn.addEventListener("click", () => onPick(cmd));
     popup.appendChild(btn);
+    if (idx === selectedIdx && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest" });
+    }
   });
   popup.classList.add("open");
 }
@@ -132,9 +135,9 @@ export async function openUniversalResumeSheet(ctx) {
 
   const archivedWrap = el("div", "acp-resume-section");
   bodyEl.appendChild(archivedWrap);
-  api("/api/v1/sessions/archived")
+  api("/api/v1/archives")
     .then((data) => {
-      const list = Array.isArray(data && data.sessions) ? data.sessions : Array.isArray(data) ? data : [];
+      const list = Array.isArray(data && data.archives) ? data.archives : [];
       const archivedAcp = list.filter((s) => s && s.kind === "acp").slice(0, 12);
       if (archivedAcp.length === 0) return;
       archivedWrap.appendChild(el("div", "mob-sheet-section", "Archived / Saved ACP Sessions"));
@@ -155,7 +158,10 @@ export async function openUniversalResumeSheet(ctx) {
         archivedWrap.appendChild(btn);
       }
     })
-    .catch(() => {});
+    .catch((err) => {
+      archivedWrap.appendChild(el("div", "mob-sheet-section", "Archived / Saved ACP Sessions"));
+      archivedWrap.appendChild(el("div", "acp-resume-empty", `Unable to load archives: ${err.message}`));
+    });
 
   const agentWrap = el("div", "acp-resume-section");
   bodyEl.appendChild(agentWrap);
