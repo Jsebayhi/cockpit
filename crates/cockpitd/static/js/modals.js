@@ -3,7 +3,7 @@ import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, ref
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, restartSessionById, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
-import { closeAcpTranscriptModal, openAcpTranscriptModal } from "./acp.js";
+import { closeAcpTranscriptModal, getAcpStateSnapshot, openAcpTranscriptModal } from "./acp.js";
 
 // --- Modals: Workspace, Session Wizard, Folder Browser, Profiles CRUD ---
 export function folderBasename(rawPath) {
@@ -1298,18 +1298,28 @@ export function openSessionSettingsModal(focusResume = false) {
   }
 }
 
+let forkTargetSessionId = null;
+let forkSubmitting = false;
+
 export function openForkSessionModal() {
   const sess = getActiveSession();
-  if (!sess || sess.kind !== "acp") return;
+  if (!sess || sess.kind !== "acp" || !getAcpStateSnapshot().supportsForkSession) return;
   const modal = document.getElementById("modal-fork-session");
   if (!modal) return;
+  forkTargetSessionId = sess.id;
+  forkSubmitting = false;
   const nameInput = document.getElementById("fork-session-name");
   const cwdInput = document.getElementById("fork-session-cwd");
   const errEl = document.getElementById("fork-session-error");
+  const btn = document.getElementById("btn-submit-fork-session");
   const checkpointRadio = modal.querySelector('input[name="fork-session-mode"][value="checkpoint"]');
   if (checkpointRadio) checkpointRadio.checked = true;
   if (nameInput) nameInput.value = `${sess.name} (fork)`;
   if (cwdInput) cwdInput.value = "";
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = "⑂ Fork";
+  }
   if (errEl) {
     errEl.textContent = "";
     errEl.style.display = "none";
@@ -1319,8 +1329,8 @@ export function openForkSessionModal() {
 }
 
 export async function submitForkSession() {
-  const sess = getActiveSession();
-  if (!sess || sess.kind !== "acp") return;
+  if (forkSubmitting || !forkTargetSessionId) return;
+  const targetId = forkTargetSessionId;
   const modal = document.getElementById("modal-fork-session");
   const btn = document.getElementById("btn-submit-fork-session");
   const errEl = document.getElementById("fork-session-error");
@@ -1332,20 +1342,28 @@ export async function submitForkSession() {
     errEl.textContent = "";
     errEl.style.display = "none";
   }
-  if (btn) btn.disabled = true;
+  forkSubmitting = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Forking…";
+  }
   try {
     const body = { mode };
     if (name) body.name = name;
     if (workingDir) body.working_dir = workingDir;
-    const res = await api(`/api/v1/sessions/${encodeURIComponent(sess.id)}/fork`, {
+    const res = await api(`/api/v1/sessions/${encodeURIComponent(targetId)}/fork`, {
       method: "POST",
       body: JSON.stringify(body),
     });
-    closeModals();
+    const stillOpen = Boolean(modal && modal.classList.contains("open"));
     await refreshState();
-    if (res && res.session_id) {
-      setClientSession(res.session_id);
-      setMobilePane("terminal");
+    if (stillOpen && modal.classList.contains("open")) {
+      forkTargetSessionId = null;
+      closeModals();
+      if (res && res.session_id) {
+        setClientSession(res.session_id);
+        setMobilePane("terminal");
+      }
     }
   } catch (err) {
     if (errEl) {
@@ -1353,7 +1371,11 @@ export async function submitForkSession() {
       errEl.style.display = "block";
     }
   } finally {
-    if (btn) btn.disabled = false;
+    forkSubmitting = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⑂ Fork";
+    }
   }
 }
 

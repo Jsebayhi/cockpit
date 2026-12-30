@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -322,66 +322,117 @@ pub fn copy_transcript_with_fork_marker(
             ));
         }
     }
-    let mut entries = Vec::new();
-    let mut last_seq = 0_u64;
-    match fs::symlink_metadata(&source_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "source transcript file must not be a symlink",
-                ));
-            }
-            let file = File::open(&source_path)?;
-            let mut content = String::new();
-            file.take(MAX_TRANSCRIPT_BYTES.saturating_add(1))
-                .read_to_string(&mut content)?;
-            for line in content.lines() {
-                if let Ok(entry) = serde_json::from_str::<TranscriptEntry>(line) {
-                    if entry.seq > last_seq {
-                        last_seq = entry.seq;
-                    }
-                    entries.push(entry);
-                }
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(&target_path)?;
-    let _ = fs::set_permissions(&target_path, Permissions::from_mode(0o600));
-    for entry in &entries {
-        if let Ok(line) = serde_json::to_string(entry) {
-            writeln!(file, "{line}")?;
-        }
-    }
-    let marker_seq = last_seq.saturating_add(1);
+    let clean_label: String = source_label
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
-    let mut payload = json!({
-        "text": format!("Forked from {source_label}"),
+    let mut marker_payload = json!({
+        "text": format!("Forked from {clean_label}"),
         "forked_from_session_id": source_session_id.0.to_string(),
-        "forked_from_name": source_label,
+        "forked_from_name": clean_label,
     });
-    redact_json_value(&mut payload);
-    let marker = TranscriptEntry {
-        seq: marker_seq,
+    redact_json_value(&mut marker_payload);
+    let max_marker_line = serde_json::to_string(&TranscriptEntry {
+        seq: u64::MAX,
         ts_ms,
         kind: "system_note".to_owned(),
-        payload,
-    };
-    let line = serde_json::to_string(&marker)?;
-    writeln!(file, "{line}")?;
-    file.flush()?;
-    Ok(marker_seq)
+        payload: marker_payload.clone(),
+    })?;
+    let marker_max_bytes =
+        u64::try_from(max_marker_line.len().saturating_add(1)).unwrap_or(u64::MAX);
+    let copy_budget = MAX_TRANSCRIPT_BYTES.saturating_sub(marker_max_bytes);
+
+    let tmp_path = dir.join(format!(
+        ".fork-{}-{}.tmp",
+        target_session_id.0,
+        uuid::Uuid::new_v4()
+    ));
+    let mut tmp_file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+
+    let write_res = (|| -> io::Result<u64> {
+        tmp_file.set_permissions(Permissions::from_mode(0o600))?;
+        let mut last_seq = 0_u64;
+        let mut written_bytes = 0_u64;
+        match fs::symlink_metadata(&source_path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "source transcript file must not be a symlink",
+                    ));
+                }
+                let src_file = File::open(&source_path)?;
+                let mut reader =
+                    BufReader::new(src_file.take(MAX_TRANSCRIPT_BYTES.saturating_add(1)));
+                let mut raw_line = Vec::new();
+                loop {
+                    raw_line.clear();
+                    let bytes_read = reader.read_until(b'\n', &mut raw_line)?;
+                    if bytes_read == 0 {
+                        break;
+                    }
+                    let line_str = String::from_utf8_lossy(&raw_line);
+                    let trimmed = line_str.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut entry) = serde_json::from_str::<TranscriptEntry>(trimmed) {
+                        if entry.seq > last_seq {
+                            last_seq = entry.seq;
+                        }
+                        redact_json_value(&mut entry.payload);
+                        if let Ok(encoded) = serde_json::to_string(&entry) {
+                            let entry_bytes =
+                                u64::try_from(encoded.len().saturating_add(1)).unwrap_or(u64::MAX);
+                            if written_bytes.saturating_add(entry_bytes) <= copy_budget {
+                                writeln!(tmp_file, "{encoded}")?;
+                                written_bytes = written_bytes.saturating_add(entry_bytes);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+
+        let marker_seq = last_seq.saturating_add(1);
+        let marker = TranscriptEntry {
+            seq: marker_seq,
+            ts_ms,
+            kind: "system_note".to_owned(),
+            payload: marker_payload,
+        };
+        let marker_line = serde_json::to_string(&marker)?;
+        writeln!(tmp_file, "{marker_line}")?;
+        tmp_file.flush()?;
+        Ok(marker_seq)
+    })();
+
+    drop(tmp_file);
+    match write_res {
+        Ok(marker_seq) => {
+            if let Err(err) = fs::rename(&tmp_path, &target_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
+            }
+            Ok(marker_seq)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(err)
+        }
+    }
 }
 
 pub fn sweep_orphan_transcripts(dir: &Path, keep_ids: &HashSet<SessionId>) -> io::Result<usize> {

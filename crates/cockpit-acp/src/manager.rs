@@ -131,20 +131,25 @@ impl AcpRuntime {
         self.start_internal(launch).await
     }
 
+    pub async fn can_spawn_live(&self) -> bool {
+        let live_count = self.sessions.read().await.len();
+        let in_flight = self.in_flight_spawns.load(Ordering::Acquire);
+        live_count.saturating_add(in_flight) < MAX_LIVE_ACP_SESSIONS
+    }
+
     pub async fn fork_session(
         &self,
         mut launch: AcpSessionLaunch,
     ) -> Result<AcpStartResult, AcpError> {
         launch.resume_acp_session_id = None;
-        if launch
+        let trimmed_fork_id = launch
             .fork_acp_session_id
             .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(AcpError::InvalidConfig(
-                "fork_acp_session_id is required".to_owned(),
-            ));
-        }
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+            .ok_or_else(|| AcpError::InvalidConfig("invalid fork_acp_session_id".to_owned()))?;
+        launch.fork_acp_session_id = Some(trimmed_fork_id);
         self.start_internal(launch).await
     }
 

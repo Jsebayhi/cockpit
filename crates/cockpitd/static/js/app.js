@@ -483,7 +483,6 @@ const CLICK_ACTIONS = {
   "set-mobile-pane": (el) => setMobilePane(el.dataset.arg),
   "set-sess-kind": (el) => setSessionWizardKind(el.dataset.arg || "tmux"),
   "set-sidebar-view": (el) => setSidebarView(el.dataset.arg),
-  "submit-fork-session": () => submitForkSession(),
   "submit-inline-create": () => submitInlineCreate(),
   "submit-lan-pair": () => submitLanPair(),
   "submit-recovery-sessions": () => submitRecoverySessions(),
@@ -665,6 +664,10 @@ if ("serviceWorker" in navigator) {
     window.history.replaceState({}, "", cleanUrl);
   }
   initAcpComposerBindings();
+  document.getElementById("form-fork-session")?.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    submitForkSession();
+  });
   window.addEventListener("cockpit:open-file", (ev) => {
     if (ev.detail && ev.detail.path) openTerminalFileLink(ev.detail.path);
   });

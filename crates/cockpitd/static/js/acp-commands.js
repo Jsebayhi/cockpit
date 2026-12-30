@@ -13,8 +13,9 @@ const COCKPIT_COMMANDS = [
   { name: "clear", description: "Clear local timeline view", source: "cockpit" },
 ];
 
-export function mergeSlashCommands(agentCommands, query) {
+export function mergeSlashCommands(agentCommands, query, options = {}) {
   const q = String(query || "").toLowerCase();
+  const supportsFork = Boolean(options && options.supportsFork);
   const seenAgent = new Set();
   const merged = [];
   for (const cmd of Array.isArray(agentCommands) ? agentCommands : []) {
@@ -32,6 +33,7 @@ export function mergeSlashCommands(agentCommands, query) {
   }
   for (const cmd of COCKPIT_COMMANDS) {
     const lower = cmd.name.toLowerCase();
+    if (lower === "fork" && !supportsFork) continue;
     if (seenAgent.has(lower)) continue;
     if (!q || lower.startsWith(q)) {
       merged.push(cmd);

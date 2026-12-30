@@ -710,8 +710,6 @@ function ingestEvent(ev, renderImmediately) {
     }
   } else if (kind === "system_note") {
     acpState.items.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
-    if (renderImmediately) renderTimelineItems();
-    }
   } else if (kind === "config_updated") {
     if (acpState.snapshot && payload.field && payload.value) {
       if (payload.field === "model") acpState.snapshot.current_model = payload.value;
@@ -1470,6 +1468,7 @@ function executeSlashCommand(cmd) {
   } else if (cmd.name === "new") {
     openSessionWizard();
   } else if (cmd.name === "fork") {
+    if (!acpState.snapshot || !acpState.snapshot.supports_fork_session) return;
     openForkSessionModal();
   } else if (cmd.name === "diff") {
     const files = collectTouchedFiles();
@@ -1504,7 +1503,9 @@ function executeSlashCommand(cmd) {
 }
 
 export function openAcpSlashSheet() {
-  const matches = mergeSlashCommands(acpState.slashCommands, "");
+  const matches = mergeSlashCommands(acpState.slashCommands, "", {
+    supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
+  });
   openSlashSheet(matches, executeSlashCommand);
 }
 
@@ -1517,7 +1518,9 @@ function updateSlashPopup() {
     hideSlashPopup();
     return;
   }
-  const matches = mergeSlashCommands(acpState.slashCommands, val.slice(1));
+  const matches = mergeSlashCommands(acpState.slashCommands, val.slice(1), {
+    supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
+  });
   if (matches.length === 0) {
     hideSlashPopup();
     return;
@@ -1552,7 +1555,9 @@ export function initAcpComposerBindings() {
     const popup = getEl("acp-slash-popup");
     const popupOpen = popup && popup.classList.contains("open");
     if (popupOpen) {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1));
+      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
+        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
+      });
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
         acpState.slashSelectedIdx = (acpState.slashSelectedIdx + 1) % Math.max(1, matches.length);

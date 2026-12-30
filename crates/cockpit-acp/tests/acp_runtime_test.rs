@@ -1286,3 +1286,112 @@ done
     assert!(matches!(res, Err(AcpError::UnsupportedCapability(_))));
     Ok(())
 }
+
+#[test]
+fn copy_transcript_missing_source_and_symlink_rejection_and_redaction(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("fork-copy-edge")?;
+    let transcripts_dir = tmp.path().join("transcripts");
+    let missing_src = SessionId::new();
+    let dst1 = SessionId::new();
+    let marker_seq = cockpit_acp::copy_transcript_with_fork_marker(
+        &transcripts_dir,
+        missing_src,
+        dst1,
+        "Fresh\nLabel",
+    )?;
+    assert_eq!(marker_seq, 1);
+    let page1 = cockpit_acp::read_transcript_page(&transcripts_dir, dst1, None, 10)?;
+    assert_eq!(page1.entries.len(), 1);
+    let marker = page1.entries.first().ok_or("missing marker")?;
+    assert_eq!(
+        marker
+            .payload
+            .get("forked_from_name")
+            .and_then(serde_json::Value::as_str),
+        Some("FreshLabel")
+    );
+
+    let sym_src = SessionId::new();
+    let real_file = tmp.path().join("real.jsonl");
+    fs::write(&real_file, "")?;
+    std::os::unix::fs::symlink(
+        &real_file,
+        cockpit_acp::transcript_path(&transcripts_dir, sym_src),
+    )?;
+    let sym_res = cockpit_acp::copy_transcript_with_fork_marker(
+        &transcripts_dir,
+        sym_src,
+        SessionId::new(),
+        "Sym",
+    );
+    assert!(sym_res.is_err());
+
+    let secret_src = SessionId::new();
+    let secret_path = cockpit_acp::transcript_path(&transcripts_dir, secret_src);
+    let raw_entry = serde_json::to_string(&cockpit_acp::TranscriptEntry {
+        seq: 1,
+        ts_ms: 1,
+        kind: "user_message".to_owned(),
+        payload: serde_json::json!({ "text": "Bearer topsecretvalue123" }),
+    })?;
+    fs::write(&secret_path, format!("{raw_entry}\n"))?;
+    let secret_dst = SessionId::new();
+    let _ = cockpit_acp::copy_transcript_with_fork_marker(
+        &transcripts_dir,
+        secret_src,
+        secret_dst,
+        "SecretSrc",
+    )?;
+    let copied = fs::read_to_string(cockpit_acp::transcript_path(&transcripts_dir, secret_dst))?;
+    assert!(!copied.contains("topsecretvalue123"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_rejects_empty_session_id_from_agent() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("fork-empty-sid")?;
+    let script_path = tmp.path().join("mock-empty-fork.sh");
+    let script = r#"#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"fork":{}}}}}\n' "$id"
+  elif [ "$method" = "session/fork" ]; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"   "}}\n' "$id"
+  fi
+done
+"#;
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let res = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-empty-fork".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: Some("orig-1".to_owned()),
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await;
+    assert!(matches!(res, Err(AcpError::Protocol(_))));
+    Ok(())
+}

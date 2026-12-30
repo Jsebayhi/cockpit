@@ -961,6 +961,17 @@ impl AcpHandle {
         }
     }
 
+    pub async fn flush_transcript(&self) {
+        let mut t_guard = self.transcript.lock().await;
+        if let Some(store) = t_guard.as_mut() {
+            let _ = store.flush();
+        }
+    }
+
+    pub async fn is_prompt_in_flight(&self) -> bool {
+        self.shared.lock().await.prompt_in_flight
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<AcpEvent> {
         self.broadcast_tx.subscribe()
     }
@@ -1918,6 +1929,14 @@ fn spawn_stdout_reader(
     });
 }
 
+fn validate_acp_session_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 async fn init_acp_session(
     handle: &AcpHandle,
     args: &AcpSpawnArgs,
@@ -1966,11 +1985,13 @@ async fn init_acp_session(
     }
 
     let mut warnings = Vec::new();
-    let acp_session_id = if let Some(fork_src_id) = args
-        .fork_acp_session_id
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
+    let acp_session_id = if let Some(raw_fork_src_id) = args.fork_acp_session_id.as_deref() {
+        let Some(fork_src_id) = validate_acp_session_id(raw_fork_src_id) else {
+            handle.shutdown().await;
+            return Err(AcpError::InvalidConfig(
+                "invalid fork_acp_session_id".to_owned(),
+            ));
+        };
         if !supports_fork_session {
             handle.shutdown().await;
             return Err(AcpError::UnsupportedCapability("session/fork".to_owned()));
@@ -1978,7 +1999,7 @@ async fn init_acp_session(
         let fork_val = match handle
             .control_rpc(
                 "session/fork",
-                Some(session_fork_params(fork_src_id, cwd_str)),
+                Some(session_fork_params(&fork_src_id, cwd_str)),
             )
             .await
         {
@@ -1989,11 +2010,17 @@ async fn init_acp_session(
             }
         };
         handle.ingest_session_metadata(&fork_val).await;
-        match fork_val.get("sessionId").and_then(Value::as_str) {
-            Some(sid) => sid.to_owned(),
+        match fork_val
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .and_then(validate_acp_session_id)
+        {
+            Some(sid) => sid,
             None => {
                 handle.shutdown().await;
-                return Err(AcpError::Protocol("missing sessionId".to_owned()));
+                return Err(AcpError::Protocol(
+                    "invalid or missing sessionId".to_owned(),
+                ));
             }
         }
     } else if let Some(prev_id) = args
@@ -2568,4 +2595,45 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShimSessionMeta;
+
+    #[test]
+    fn shim_session_meta_defaults_supports_fork_session_to_false(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let legacy_json = r#"{
+            "acp_session_id": "legacy-1",
+            "supports_image_prompt": false,
+            "supports_load_session": true,
+            "supports_list_sessions": false,
+            "current_model": null,
+            "available_models": [],
+            "current_mode": null,
+            "available_modes": [],
+            "current_thought_level": null,
+            "config_options": [],
+            "available_commands": [],
+            "token_usage": {
+                "input_tokens": null,
+                "output_tokens": null,
+                "total_tokens": null,
+                "context_limit": null
+            },
+            "latest_plan": null,
+            "status": "idle",
+            "prompt_in_flight": false,
+            "in_flight_prompt_rpc_id": null,
+            "pending_permissions": [],
+            "next_rpc_id": 1,
+            "last_shim_seq": 0,
+            "warnings": []
+        }"#;
+        let parsed: ShimSessionMeta = serde_json::from_str(legacy_json)?;
+        assert!(!parsed.supports_fork_session);
+        assert!(parsed.supports_load_session);
+        Ok(())
+    }
 }

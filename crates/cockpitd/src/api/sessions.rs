@@ -1405,9 +1405,28 @@ pub async fn fork_session(
     validate_env(&src.env)?;
     validate_acp_env(&src.env)?;
 
+    if !app.acp.can_spawn_live().await {
+        return Err(super::acp::map_acp_error(
+            cockpit_acp::AcpError::LimitReached(cockpit_acp::MAX_LIVE_ACP_SESSIONS),
+        ));
+    }
+
     let live_acp_id = if src.is_live {
         if let Some(handle) = app.acp.get(source_id).await {
-            let id = handle.snapshot().await.acp_session_id;
+            let snap = handle.snapshot().await;
+            if !snap.supports_fork_session {
+                return Err(super::acp::map_acp_error(
+                    cockpit_acp::AcpError::UnsupportedCapability("session/fork".to_owned()),
+                ));
+            }
+            if mode == ForkMode::Checkpoint && handle.is_prompt_in_flight().await {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "cannot checkpoint-fork while a prompt is in flight",
+                ));
+            }
+            handle.flush_transcript().await;
+            let id = snap.acp_session_id;
             if id.trim().is_empty() {
                 None
             } else {
@@ -1424,13 +1443,26 @@ pub async fn fork_session(
         .or_else(|| src.resume_id.clone().filter(|s| !s.trim().is_empty()))
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "acp_session_id_not_available"))?;
 
-    let target_name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{} (fork)", src.name));
+    let target_name = match req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            if custom.len() > 256 || custom.chars().any(char::is_control) {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "fork name must be at most 256 characters and contain no control characters",
+                ));
+            }
+            custom.to_owned()
+        }
+        None => {
+            let base: String = src
+                .name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(240)
+                .collect();
+            format!("{base} (fork)")
+        }
+    };
 
     let workspace_root_path = std::path::PathBuf::from(&src.workspace_root);
     let target_cwd = match req
@@ -1445,32 +1477,68 @@ pub async fn fork_session(
             .filter(|s| !s.is_empty()))
     {
         Some(custom) => {
+            if custom.len() > 4096 || custom.chars().any(char::is_control) {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "working directory path is invalid",
+                ));
+            }
             let raw_path = std::path::PathBuf::from(custom);
             let p = if raw_path.is_absolute() {
                 raw_path
             } else {
                 workspace_root_path.join(raw_path)
             };
-            if !p.is_dir() {
-                return Err(ApiError::new(
+            let canon = std::fs::canonicalize(&p).map_err(|_| {
+                ApiError::new(
                     StatusCode::BAD_REQUEST,
                     format!("working directory '{}' does not exist", p.display()),
+                )
+            })?;
+            if !canon.is_dir() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("working directory '{}' is not a directory", p.display()),
                 ));
             }
-            p
+            if let Ok(tdir) = std::fs::canonicalize(&app.transcripts_dir) {
+                if canon.starts_with(&tdir) {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "working directory cannot target cockpit internal state",
+                    ));
+                }
+            }
+            if let Some(state_dir) = app.store.path().parent() {
+                if let Ok(sdir) = std::fs::canonicalize(state_dir) {
+                    if canon.starts_with(&sdir) {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "working directory cannot target cockpit internal state",
+                        ));
+                    }
+                }
+            }
+            canon
         }
         None => workspace_root_path,
     };
     let target_cwd_str = target_cwd.to_string_lossy().into_owned();
 
     let new_session_id = SessionId::new();
-    let _ = cockpit_acp::copy_transcript_with_fork_marker(
-        &app.transcripts_dir,
-        source_id,
-        new_session_id,
-        &src.name,
-    )
-    .map_err(|e| ApiError::internal(format!("failed to copy transcript: {e}")))?;
+    let transcripts_dir = app.transcripts_dir.clone();
+    let src_name_for_marker = src.name.clone();
+    let copy_res = tokio::task::spawn_blocking(move || {
+        cockpit_acp::copy_transcript_with_fork_marker(
+            &transcripts_dir,
+            source_id,
+            new_session_id,
+            &src_name_for_marker,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("transcript copy task failed: {e}")))?;
+    let _ = copy_res.map_err(|e| ApiError::internal(format!("failed to copy transcript: {e}")))?;
 
     let start = match app
         .acp
@@ -1530,11 +1598,24 @@ pub async fn fork_session(
     let mut parent_suspended = false;
     if mode == ForkMode::Checkpoint && src.is_live {
         let now = now_unix_secs();
-        app.mutate_and_save_async(move |guard| guard.suspend_session(source_id, now).map(|_| ()))
-            .await?;
-        let _ = app.acp.terminate_session(source_id).await;
-        app.cleanup_ephemeral_session_maps(&[source_id]);
-        parent_suspended = true;
+        match app
+            .mutate_and_save_async(move |guard| guard.suspend_session(source_id, now).map(|_| ()))
+            .await
+        {
+            Ok(()) => {
+                let _ = app.acp.terminate_session(source_id).await;
+                app.cleanup_ephemeral_session_maps(&[source_id]);
+                parent_suspended = true;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    source_id = %source_id.0,
+                    new_session_id = %new_session_id.0,
+                    error = ?err,
+                    "checkpoint fork created child but failed to suspend parent"
+                );
+            }
+        }
     }
 
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());

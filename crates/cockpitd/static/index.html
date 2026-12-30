@@ -1051,7 +1051,7 @@
         <span>⑂ Fork ACP Session</span>
         <button type="button" class="icon-btn" data-action="close-modals">✕</button>
       </div>
-      <div style="display:flex;flex-direction:column;gap:12px">
+      <form id="form-fork-session" style="display:flex;flex-direction:column;gap:12px">
         <div class="fork-mode-grid">
           <label class="fork-mode-card">
             <input type="radio" name="fork-session-mode" value="checkpoint" checked />
@@ -1079,9 +1079,9 @@
         <div id="fork-session-error" class="acp-sys-note error" style="display:none"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button type="button" class="icon-btn" data-action="close-modals">Cancel</button>
-          <button type="button" id="btn-submit-fork-session" class="primary" data-action="submit-fork-session">⑂ Fork</button>
+          <button type="submit" id="btn-submit-fork-session" class="primary">⑂ Fork</button>
         </div>
-      </div>
+      </form>
     </div>
   </div>
 
