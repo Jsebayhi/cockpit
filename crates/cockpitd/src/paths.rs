@@ -103,6 +103,27 @@ pub fn acp_shim_runtime_dir() -> Option<PathBuf> {
     runtime_cockpit_dir().map(|base| base.join("acp"))
 }
 
+#[must_use]
+pub fn cap_runtime_dir() -> Option<PathBuf> {
+    runtime_cockpit_dir().map(|base| base.join("cap"))
+}
+
+pub fn ensure_cap_runtime_dir() -> Result<PathBuf, io::Error> {
+    let dir = cap_runtime_dir().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "XDG_RUNTIME_DIR is not set for capability sockets",
+        )
+    })?;
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
 /// Resolves and creates `$XDG_CONFIG_HOME/cockpit`.
 pub fn ensure_cockpit_config_dir() -> Result<PathBuf, io::Error> {
     let dir = cockpit_config_dir().ok_or_else(|| {

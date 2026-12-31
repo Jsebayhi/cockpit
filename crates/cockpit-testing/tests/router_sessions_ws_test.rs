@@ -252,6 +252,7 @@ async fn session_runtime_errors_dead_ws_and_lan_auth_edges(
         geometry: geom,
         env: std::collections::HashMap::new(),
         mouse_mode: true,
+        cap_socket: None,
     };
     assert!(matches!(
         tmux.launch_session(bad_cfg),
@@ -437,6 +438,7 @@ async fn monitor_poll_and_attention_updates_emit_sse() -> Result<(), Box<dyn std
         geometry: ViewportGeometry::new(80, 24)?,
         env: std::collections::HashMap::new(),
         mouse_mode: true,
+        cap_socket: None,
     })?;
     rt.set_telemetry(sid, None, Some(100), false)?;
 
@@ -787,6 +789,7 @@ async fn monitor_dead_pane_applies_exit_policy_close_and_suspend(
             geometry: geom,
             env: std::collections::HashMap::new(),
             mouse_mode: true,
+            cap_socket: None,
         })?;
     }
     if let Some(m) = runtime.get_mut(sid_crash) {
@@ -919,6 +922,7 @@ async fn poll_sessions_once_preserves_dead_pane_on_save_failure_and_recovers_on_
         geometry: geom,
         env: std::collections::HashMap::new(),
         mouse_mode: true,
+        cap_socket: None,
     })?;
     if let Some(m) = runtime.get_mut(sid) {
         m.telemetry.pane_dead = true;
@@ -999,6 +1003,7 @@ async fn reconcile_exited_session_suspends_crashed_pane_instead_of_deleting(
         geometry: geom,
         env: std::collections::HashMap::new(),
         mouse_mode: true,
+        cap_socket: None,
     })?;
     if let Some(m) = runtime.get_mut(sid) {
         m.telemetry.pane_dead = true;

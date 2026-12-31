@@ -165,6 +165,11 @@ impl SessionRuntime for TmuxSessionRuntime {
             .arg("-e")
             .arg("TERM=xterm-256color");
 
+        if let Some(ref cap_sock) = config.cap_socket {
+            cmd.arg("-e")
+                .arg(format!("COCKPIT_CAP_SOCKET={}", cap_sock.display()));
+        }
+
         for (k, v) in &config.env {
             let trimmed_k = k.trim();
             if is_valid_env_key(trimmed_k) && !trimmed_k.starts_with("COCKPIT_") {

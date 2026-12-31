@@ -23,6 +23,7 @@ pub struct SessionLaunchConfig {
     pub geometry: ViewportGeometry,
     pub env: HashMap<String, String>,
     pub mouse_mode: bool,
+    pub cap_socket: Option<PathBuf>,
 }
 
 /// Live session telemetry reported by the backing runtime.

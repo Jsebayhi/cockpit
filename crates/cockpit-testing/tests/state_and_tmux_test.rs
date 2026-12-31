@@ -140,6 +140,7 @@ fn private_tmux_session_and_open_files_survive_daemon_restart(
             geometry: ViewportGeometry::new(120, 40)?,
             env: std::collections::HashMap::new(),
             mouse_mode: true,
+            cap_socket: None,
         })?;
         store.save(&state)?;
 

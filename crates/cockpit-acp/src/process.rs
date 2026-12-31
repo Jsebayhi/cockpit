@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
@@ -105,9 +106,18 @@ fn has_systemd_user_scope() -> bool {
     })
 }
 
-fn apply_sanitized_env(cmd: &mut Command, env: &HashMap<String, String>) {
+fn apply_sanitized_env_with_inherited(
+    cmd: &mut Command,
+    env: &HashMap<String, String>,
+    inherited: impl IntoIterator<Item = OsString>,
+) {
     for key in STRIPPED_INHERITED_ENV_KEYS {
         cmd.env_remove(key);
+    }
+    for key in inherited {
+        if key.to_string_lossy().starts_with("COCKPIT_") {
+            cmd.env_remove(key);
+        }
     }
     for (k, v) in env {
         let trimmed = k.trim();
@@ -115,6 +125,10 @@ fn apply_sanitized_env(cmd: &mut Command, env: &HashMap<String, String>) {
             cmd.env(trimmed, v);
         }
     }
+}
+
+fn apply_sanitized_env(cmd: &mut Command, env: &HashMap<String, String>) {
+    apply_sanitized_env_with_inherited(cmd, env, std::env::vars_os().map(|(k, _)| k));
 }
 
 #[must_use]
@@ -261,5 +275,38 @@ impl AcpChildProcess {
             let _ = self.child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn apply_sanitized_env_strips_inherited_cockpit_vars_and_keeps_explicit() {
+        let mut cmd = Command::new("true");
+        let inherited = [
+            OsString::from("COCKPIT_CAP_SOCKET"),
+            OsString::from("COCKPIT_OTHER"),
+            OsString::from("NORMAL_VAR"),
+        ];
+        let mut env = HashMap::new();
+        env.insert(
+            "COCKPIT_CAP_SOCKET".to_owned(),
+            "/run/cockpit/cap/parent.sock".to_owned(),
+        );
+        env.insert("PATH".to_owned(), "/evil".to_owned());
+
+        apply_sanitized_env_with_inherited(&mut cmd, &env, inherited);
+
+        let envs: HashMap<&OsStr, Option<&OsStr>> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("COCKPIT_CAP_SOCKET")).copied().flatten(),
+            Some(OsStr::new("/run/cockpit/cap/parent.sock"))
+        );
+        assert_eq!(envs.get(OsStr::new("COCKPIT_OTHER")), Some(&None));
+        assert!(!envs.contains_key(OsStr::new("NORMAL_VAR")));
+        assert!(!envs.contains_key(OsStr::new("PATH")));
     }
 }

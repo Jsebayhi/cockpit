@@ -377,6 +377,7 @@ pub async fn create_session(
             geometry,
             env: env_for_launch,
             mouse_mode,
+            cap_socket: None,
         })
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))
     })
@@ -992,6 +993,7 @@ pub(crate) async fn launch_and_register_recoverable(
             geometry,
             env: env_for_launch,
             mouse_mode,
+            cap_socket: None,
         })
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:?}")))
     })

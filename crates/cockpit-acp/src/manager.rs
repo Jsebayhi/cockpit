@@ -12,7 +12,7 @@ use crate::actor::{
     AcpError, AcpExitCallback, AcpHandle, AcpNotifyCallback, AcpReattachArgs, AcpSpawnArgs,
 };
 
-pub const MAX_LIVE_ACP_SESSIONS: usize = 8;
+pub const MAX_LIVE_ACP_SESSIONS: usize = 16;
 
 #[derive(Debug, Clone)]
 pub struct AcpSessionLaunch {
