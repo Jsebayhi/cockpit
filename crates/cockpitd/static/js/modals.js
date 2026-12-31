@@ -987,6 +987,37 @@ export function setProfileFormKind(kind) {
   toggleDisplay(document.getElementById("prof-agent-details"), isAcp);
 }
 
+function renderSpawnProfilesChecklist(selectedIds) {
+  const list = document.getElementById("prof-spawn-profiles-list");
+  if (!list) return;
+  list.innerHTML = "";
+  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const acpProfiles = (store.appState?.profiles || []).filter((p) => p.kind === "acp");
+  if (acpProfiles.length === 0) {
+    list.innerHTML = '<div style="font-size:11.5px;color:var(--muted)">No ACP profiles available yet.</div>';
+    return;
+  }
+  for (const p of acpProfiles) {
+    const row = document.createElement("label");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = p.id;
+    cb.checked = selected.has(p.id);
+    const span = document.createElement("span");
+    span.textContent = `${p.icon || "✦"} ${p.name}`;
+    row.appendChild(cb);
+    row.appendChild(span);
+    list.appendChild(row);
+  }
+}
+
+function collectSpawnProfilesChecklist() {
+  const list = document.getElementById("prof-spawn-profiles-list");
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+}
+
 export function openProfileForm(profile) {
   const form = document.getElementById("profile-form-card");
   form.classList.add("open");
@@ -1019,6 +1050,7 @@ export function openProfileForm(profile) {
     writeAgentBehaviorFields("prof-agent", profile.agent);
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
+    renderSpawnProfilesChecklist(profile.allowed_spawn_profiles || []);
     setProfileFormKind(kind);
   } else {
     editIdEl.dataset.acp = "";
@@ -1040,6 +1072,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-image-paste-mode").value = "auto";
     writeAgentBehaviorFields("prof-agent", null);
     renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
+    renderSpawnProfilesChecklist([]);
     setProfileFormKind("tmux");
   }
 }
@@ -1082,6 +1115,7 @@ export async function saveProfileForm() {
     image_paste_mode: document.getElementById("prof-image-paste-mode").value || "auto",
     agent: readAgentBehaviorFields("prof-agent"),
     notify_on: readNotifyTriggerChips("prof-notify-chips"),
+    allowed_spawn_profiles: collectSpawnProfilesChecklist(),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -1163,6 +1197,13 @@ export async function submitSession() {
     : null;
   const topCommand = kind === "acp" ? "" : command;
   const topArgs = kind === "acp" ? [] : args;
+  const activeProfileId = document.querySelector("#preset-pills .preset-pill.active")?.dataset?.profileId || null;
+  const activeProfile = activeProfileId
+    ? (store.appState?.profiles || []).find((p) => p.id === activeProfileId) || null
+    : null;
+  const allowed_spawn_profiles = Array.isArray(activeProfile?.allowed_spawn_profiles)
+    ? activeProfile.allowed_spawn_profiles
+    : [];
 
   sessionSubmitInFlight = true;
   const btn = document.getElementById("btn-submit-session");
@@ -1182,7 +1223,7 @@ export async function submitSession() {
     const created = await api("/api/v1/sessions", {
       method: "POST",
       timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
-      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
+      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id, allowed_spawn_profiles }),
     });
     if (created && created.session_id) {
       setClientSession(created.session_id);
