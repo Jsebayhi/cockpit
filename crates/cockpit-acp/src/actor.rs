@@ -31,7 +31,7 @@ use crate::shim::{
 };
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
-const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(90);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const STDIN_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
