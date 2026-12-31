@@ -754,6 +754,16 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     app_state.acp.sweep_stale_shim_sockets(&live_acp_ids).await;
+    {
+        let _ = cockpitd::paths::ensure_cap_runtime_dir();
+        let live_session_ids: std::collections::HashSet<cockpit_core::SessionId> = app_state
+            .state
+            .lock()
+            .map(|guard| guard.sessions().iter().map(|s| s.id).collect())
+            .unwrap_or_default();
+        app_state.cap.sweep_stale_sockets(&live_session_ids);
+        app_state.cap.rebind_surviving_sessions(&app_state).await;
+    }
 
     {
         let _ = cockpitd::paths::ensure_whiteboard_cache_dir();
@@ -788,6 +798,10 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
         build_router(Arc::clone(&app_state)).layer(axum::Extension(IngressChannel::Loopback));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let monitor_handle = tokio::spawn(cockpitd::monitor::run_session_monitor(
+        Arc::clone(&app_state),
+        shutdown_rx.clone(),
+    ));
+    let cap_reaper_handle = tokio::spawn(cockpitd::cap::run_cap_reaper(
         Arc::clone(&app_state),
         shutdown_rx.clone(),
     ));
@@ -862,6 +876,7 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             let _ = remote_unix_handle.await;
         }
         let _ = monitor_handle.await;
+        let _ = cap_reaper_handle.await;
         if app_state.acp.is_shim_enabled() {
             app_state.acp.detach_all().await;
         } else {

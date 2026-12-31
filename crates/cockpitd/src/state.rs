@@ -119,6 +119,7 @@ pub struct AppState {
     /// Per-(session, attention_state) cooldown timestamps preventing rapid repeat notifications.
     pub last_notified: Mutex<HashMap<(SessionId, AttentionState), std::time::Instant>>,
     pub acp: Arc<cockpit_acp::AcpRuntime>,
+    pub cap: Arc<crate::cap::CapRegistry>,
     pub transcripts_dir: PathBuf,
     pub permission_notified: Mutex<HashSet<uuid::Uuid>>,
     pub static_dir: Option<PathBuf>,
@@ -156,6 +157,7 @@ impl AppState {
         )));
         let transcripts_dir = state_dir.join("acp-transcripts");
         let acp = Arc::new(cockpit_acp::AcpRuntime::new(transcripts_dir.clone(), None));
+        let cap = Arc::new(crate::cap::CapRegistry::new(crate::paths::cap_runtime_dir()));
         let push = Arc::new(Mutex::new(crate::push::PushStore::load(state_dir)));
         Self {
             state: Arc::new(Mutex::new(initial_state)),
@@ -181,6 +183,7 @@ impl AppState {
             lifecycle_locks: Mutex::new(HashMap::new()),
             last_notified: Mutex::new(HashMap::new()),
             acp,
+            cap,
             transcripts_dir,
             permission_notified: Mutex::new(HashSet::new()),
             static_dir: crate::paths::resolve_static_dir(),
@@ -225,6 +228,13 @@ impl AppState {
         if let Ok(mut locks) = self.lifecycle_locks.lock() {
             locks.retain(|sid, w| !ids.contains(sid) && w.strong_count() > 0);
         }
+        self.cap.unbind_sessions(ids);
+    }
+
+    #[must_use]
+    pub fn with_cap_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.cap = Arc::new(crate::cap::CapRegistry::new(dir));
+        self
     }
 
     #[must_use]
@@ -305,6 +315,37 @@ impl AppState {
                                 let _ = worker_app
                                     .update_session_attention_async(session_id, next)
                                     .await;
+                            }
+                        }
+                        if matches!(signal, cockpit_core::AcpLifecycleSignal::ProcessExited { .. })
+                        {
+                            let should_mark_exited = worker_app
+                                .read_state_async(move |guard| {
+                                    guard
+                                        .sessions()
+                                        .iter()
+                                        .find(|s| s.id == session_id)
+                                        .is_some_and(|s| {
+                                            s.parent_session_id.is_some()
+                                                && s.spawn_state
+                                                    != Some(cockpit_core::SpawnState::Exited)
+                                        })
+                                })
+                                .await
+                                .unwrap_or(false);
+                            if should_mark_exited {
+                                worker_app.cap.clear_idle_tracker(session_id);
+                                let _ = worker_app
+                                    .mutate_and_save_async(move |staged| {
+                                        staged.set_session_spawn_state(
+                                            session_id,
+                                            Some(cockpit_core::SpawnState::Exited),
+                                        )
+                                    })
+                                    .await;
+                                worker_app.emit_event(
+                                    serde_json::json!({ "type": "state_changed" }).to_string(),
+                                );
                             }
                         }
                     }

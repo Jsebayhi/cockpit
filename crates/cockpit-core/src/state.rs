@@ -1101,6 +1101,62 @@ impl CockpitState {
         Ok(())
     }
 
+    pub fn set_session_allowed_spawn_profiles(
+        &mut self,
+        session_id: SessionId,
+        allowed: Vec<ProfileId>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        let mut deduped = Vec::with_capacity(allowed.len());
+        for pid in allowed {
+            if !deduped.contains(&pid) {
+                deduped.push(pid);
+            }
+        }
+        meta.allowed_spawn_profiles = deduped;
+        Ok(())
+    }
+
+    pub fn set_session_spawn_lineage(
+        &mut self,
+        session_id: SessionId,
+        parent_session_id: Option<SessionId>,
+        spawn_depth: u8,
+        spawn_state: Option<crate::SpawnState>,
+        cap_handle: Option<String>,
+        spawn_ttl_secs: Option<u64>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.parent_session_id = parent_session_id;
+        meta.spawn_depth = spawn_depth;
+        meta.spawn_state = spawn_state;
+        meta.cap_handle = cap_handle;
+        meta.spawn_ttl_secs = spawn_ttl_secs;
+        Ok(())
+    }
+
+    pub fn set_session_spawn_state(
+        &mut self,
+        session_id: SessionId,
+        spawn_state: Option<crate::SpawnState>,
+    ) -> Result<(), DomainError> {
+        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
+            return Err(DomainError::SessionNotFound {
+                session: session_id,
+            });
+        };
+        meta.spawn_state = spawn_state;
+        Ok(())
+    }
+
     pub fn update_session_runtime_settings(
         &mut self,
         session_id: SessionId,

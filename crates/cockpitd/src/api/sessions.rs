@@ -155,6 +155,8 @@ pub struct CreateSessionRequest {
     pub working_dir: Option<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Vec<cockpit_core::ProfileId>,
     pub mouse_mode: Option<bool>,
     pub supports_image_paste: Option<bool>,
     pub image_paste_mode: Option<ImagePasteMode>,
@@ -174,7 +176,7 @@ pub struct CreateSessionResponse {
 
 pub async fn create_session(
     State(app): State<Arc<AppState>>,
-    Json(req): Json<CreateSessionRequest>,
+    Json(mut req): Json<CreateSessionRequest>,
 ) -> Result<(StatusCode, Json<CreateSessionResponse>), ApiError> {
     if req.name.trim().is_empty() {
         return Err(ApiError::new(
@@ -186,6 +188,13 @@ pub async fn create_session(
     validate_env(&req.env)?;
     if req.kind == SessionKind::Acp {
         validate_acp_env(&req.env)?;
+    }
+    crate::cap::strip_cockpit_env_keys(&mut req.env);
+    let mut allowed_spawn_profiles = Vec::with_capacity(req.allowed_spawn_profiles.len());
+    for pid in req.allowed_spawn_profiles {
+        if !allowed_spawn_profiles.contains(&pid) {
+            allowed_spawn_profiles.push(pid);
+        }
     }
 
     let workspace_id = WorkspaceId(req.workspace_id);
@@ -249,23 +258,50 @@ pub async fn create_session(
         let notify_on_for_save =
             normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
         let env_for_save = req.env.clone();
-        let start = app
+        let mut env_for_launch = req.env;
+        let bound_cap_sock = if crate::cap::should_bind_cap_socket(0, &allowed_spawn_profiles) {
+            match app.cap.bind_session(&app, session_id) {
+                Ok(sock_path) => {
+                    env_for_launch.insert(
+                        "COCKPIT_CAP_SOCKET".to_owned(),
+                        sock_path.to_string_lossy().into_owned(),
+                    );
+                    Some(sock_path)
+                }
+                Err(err) => {
+                    tracing::warn!(session_id = ?session_id, error = %err, "failed to bind cap socket");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let start = match app
             .acp
             .create_session(cockpit_acp::AcpSessionLaunch {
                 session_id,
                 config: acp_cfg.clone(),
                 cwd: workspace_dir,
-                env: req.env,
+                env: env_for_launch,
                 resume_acp_session_id: None,
                 fork_acp_session_id: None,
             })
             .await
-            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        {
+            Ok(start) => start,
+            Err(e) => {
+                if bound_cap_sock.is_some() {
+                    app.cap.unbind_sessions(&[session_id]);
+                }
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()));
+            }
+        };
         let acp_session_id = start.handle.snapshot().await.acp_session_id;
         let session_name_for_save = req.name;
         let nav_name_for_save = req.navigation_context_name;
         let label_for_save = req.label;
         let mouse_mode = req.mouse_mode.unwrap_or(true);
+        let allowed_for_save = allowed_spawn_profiles;
         let register_result = app
             .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
                 let ctx_id = match requested_ctx_id {
@@ -299,10 +335,14 @@ pub async fn create_session(
                     env_for_save,
                     Some(acp_session_id),
                 )?;
+                staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
                 Ok(())
             })
             .await;
         if let Err(err) = register_result {
+            if bound_cap_sock.is_some() {
+                app.cap.unbind_sessions(&[session_id]);
+            }
             let _ = app.acp.terminate_session(session_id).await;
             let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
             return Err(err.into());
@@ -369,24 +409,44 @@ pub async fn create_session(
     let working_dir_str = workspace_dir.to_string_lossy().into_owned();
     let env_for_save = req.env.clone();
     let env_for_launch = req.env;
-    app.with_runtime_async(move |rt| {
-        rt.launch_session(SessionLaunchConfig {
-            session_id,
-            workspace_dir,
-            command: launch_parts,
-            geometry,
-            env: env_for_launch,
-            mouse_mode,
-            cap_socket: None,
+    let bound_cap_sock = if crate::cap::should_bind_cap_socket(0, &allowed_spawn_profiles) {
+        match app.cap.bind_session(&app, session_id) {
+            Ok(sock_path) => Some(sock_path),
+            Err(err) => {
+                tracing::warn!(session_id = ?session_id, error = %err, "failed to bind cap socket");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let cap_socket_for_launch = bound_cap_sock.clone();
+    if let Err(err) = app
+        .with_runtime_async(move |rt| {
+            rt.launch_session(SessionLaunchConfig {
+                session_id,
+                workspace_dir,
+                command: launch_parts,
+                geometry,
+                env: env_for_launch,
+                mouse_mode,
+                cap_socket: cap_socket_for_launch,
+            })
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))
         })
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))
-    })
-    .await?;
+        .await
+    {
+        if bound_cap_sock.is_some() {
+            app.cap.unbind_sessions(&[session_id]);
+        }
+        return Err(err.into());
+    }
 
     let session_name_for_save = req.name;
     let nav_name_for_save = req.navigation_context_name;
     let label_for_save = req.label;
     let argv_for_save = command_parts;
+    let allowed_for_save = allowed_spawn_profiles;
     let register_result = app
         .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
             let ctx_id = match requested_ctx_id {
@@ -422,11 +482,15 @@ pub async fn create_session(
                 env_for_save,
                 initial_resume_id,
             )?;
+            staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
             Ok(())
         })
         .await;
 
     if let Err(err) = register_result {
+        if bound_cap_sock.is_some() {
+            app.cap.unbind_sessions(&[session_id]);
+        }
         let _ = app
             .with_runtime_async(move |rt| {
                 let _ = rt.terminate_session(session_id);
@@ -669,6 +733,7 @@ pub async fn delete_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
+    crate::cap::cascade_stop_children(&app, session_id, true).await;
     let removed = app
         .mutate_and_save_async(move |guard| -> Result<(WorkspaceId, bool), DomainError> {
             let meta = guard
@@ -834,13 +899,16 @@ pub(crate) enum RestoreNavTarget {
 
 pub(crate) async fn launch_and_register_recoverable(
     app: &Arc<AppState>,
-    rec: RecoverableSession,
+    mut rec: RecoverableSession,
     ws_root: &str,
     nav_target: RestoreNavTarget,
     command_override: Option<&str>,
     set_active: bool,
 ) -> Result<RestoreOutcome, ApiError> {
     let sid = rec.id;
+    crate::cap::strip_cockpit_env_keys(&mut rec.env);
+    let should_bind_cap = rec.parent_session_id.is_none()
+        && crate::cap::should_bind_cap_socket(0, &rec.allowed_spawn_profiles);
     let geometry = AppState::default_geometry().map_err(|e| ApiError::internal(e.to_string()))?;
     let resolved_dir = rec
         .working_dir
@@ -874,22 +942,49 @@ pub(crate) async fn launch_and_register_recoverable(
             }
         }
         let dir_for_save = resolved_dir.to_string_lossy().into_owned();
-        let start = app
+        let mut env_for_launch = rec.env.clone();
+        let bound_cap_sock = if should_bind_cap {
+            match app.cap.bind_session(app, sid) {
+                Ok(sock_path) => {
+                    env_for_launch.insert(
+                        "COCKPIT_CAP_SOCKET".to_owned(),
+                        sock_path.to_string_lossy().into_owned(),
+                    );
+                    Some(sock_path)
+                }
+                Err(err) => {
+                    tracing::warn!(session_id = ?sid, error = %err, "failed to bind cap socket on resume");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let start = match app
             .acp
             .resume_session(cockpit_acp::AcpSessionLaunch {
                 session_id: sid,
                 config: acp_cfg.clone(),
                 cwd: resolved_dir,
-                env: rec.env.clone(),
+                env: env_for_launch,
                 resume_acp_session_id: rec.resume_id.clone(),
                 fork_acp_session_id: None,
             })
             .await
-            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        {
+            Ok(start) => start,
+            Err(e) => {
+                if bound_cap_sock.is_some() {
+                    app.cap.unbind_sessions(&[sid]);
+                }
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()));
+            }
+        };
         if restore_warning.is_none() {
             restore_warning = start.warnings.into_iter().next();
         }
         let acp_session_id = start.handle.snapshot().await.acp_session_id;
+        let allowed_for_save = rec.allowed_spawn_profiles;
         let save_res = app
             .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
                 let resolved_nav_id = match nav_target {
@@ -926,6 +1021,7 @@ pub(crate) async fn launch_and_register_recoverable(
                     rec.env,
                     Some(acp_session_id),
                 )?;
+                staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
                 if set_active {
                     let _ = staged.switch_session(sid);
                 }
@@ -933,6 +1029,9 @@ pub(crate) async fn launch_and_register_recoverable(
             })
             .await;
         if let Err(err) = save_res {
+            if bound_cap_sock.is_some() {
+                app.cap.unbind_sessions(&[sid]);
+            }
             let _ = app.acp.terminate_session(sid).await;
             return Err(err.into());
         }
@@ -985,21 +1084,41 @@ pub(crate) async fn launch_and_register_recoverable(
     let env_for_launch = rec.env.clone();
     let mouse_mode = rec.mouse_mode;
     let dir_for_save = resolved_dir.to_string_lossy().into_owned();
-    app.with_runtime_async(move |rt| {
-        rt.launch_session(SessionLaunchConfig {
-            session_id: sid,
-            workspace_dir: resolved_dir,
-            command: launch_argv,
-            geometry,
-            env: env_for_launch,
-            mouse_mode,
-            cap_socket: None,
+    let bound_cap_sock = if should_bind_cap {
+        match app.cap.bind_session(app, sid) {
+            Ok(sock_path) => Some(sock_path),
+            Err(err) => {
+                tracing::warn!(session_id = ?sid, error = %err, "failed to bind cap socket on resume");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let cap_socket_for_launch = bound_cap_sock.clone();
+    if let Err(err) = app
+        .with_runtime_async(move |rt| {
+            rt.launch_session(SessionLaunchConfig {
+                session_id: sid,
+                workspace_dir: resolved_dir,
+                command: launch_argv,
+                geometry,
+                env: env_for_launch,
+                mouse_mode,
+                cap_socket: cap_socket_for_launch,
+            })
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:?}")))
         })
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:?}")))
-    })
-    .await?;
+        .await
+    {
+        if bound_cap_sock.is_some() {
+            app.cap.unbind_sessions(&[sid]);
+        }
+        return Err(err.into());
+    }
 
     let final_resume_id = new_resume_id.or_else(|| rec.resume_id.clone());
+    let allowed_for_save = rec.allowed_spawn_profiles;
     let save_res = app
         .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
             let resolved_nav_id = match nav_target {
@@ -1038,6 +1157,7 @@ pub(crate) async fn launch_and_register_recoverable(
                 rec.env,
                 final_resume_id,
             )?;
+            staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
             if set_active {
                 let _ = staged.switch_session(sid);
             }
@@ -1046,6 +1166,9 @@ pub(crate) async fn launch_and_register_recoverable(
         .await;
 
     if let Err(err) = save_res {
+        if bound_cap_sock.is_some() {
+            app.cap.unbind_sessions(&[sid]);
+        }
         let _ = app
             .with_runtime_async(move |rt| {
                 let _ = rt.terminate_session(sid);
@@ -1183,6 +1306,7 @@ pub async fn suspend_session(
     }
 
     let now = now_unix_secs();
+    crate::cap::cascade_stop_children(&app, session_id, false).await;
     app.mutate_and_save_async(move |guard| guard.suspend_session(session_id, now).map(|_| ()))
         .await?;
 
@@ -1299,6 +1423,7 @@ struct ForkSourceSnapshot {
     mouse_mode: bool,
     notify_on: Vec<AttentionState>,
     resume_id: Option<String>,
+    allowed_spawn_profiles: Vec<cockpit_core::ProfileId>,
 }
 
 pub async fn fork_session(
@@ -1326,6 +1451,7 @@ pub async fn fork_session(
                 mouse_mode,
                 notify_on,
                 resume_id,
+                allowed_spawn_profiles,
             ) = if let Some(live) = guard.sessions().iter().find(|s| s.id == source_id) {
                 (
                     true,
@@ -1340,6 +1466,7 @@ pub async fn fork_session(
                     live.mouse_mode,
                     live.notify_on.clone(),
                     live.resume_id.clone(),
+                    live.allowed_spawn_profiles.clone(),
                 )
             } else if let Some(susp) = guard
                 .suspended_sessions()
@@ -1360,6 +1487,7 @@ pub async fn fork_session(
                     s.mouse_mode,
                     s.notify_on.clone(),
                     s.resume_id.clone(),
+                    s.allowed_spawn_profiles.clone(),
                 )
             } else {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
@@ -1399,6 +1527,7 @@ pub async fn fork_session(
                 mouse_mode,
                 notify_on,
                 resume_id,
+                allowed_spawn_profiles,
             })
         })
         .await??;
@@ -1551,13 +1680,33 @@ pub async fn fork_session(
     .map_err(|e| ApiError::internal(format!("transcript copy task failed: {e}")))?;
     let _ = copy_res.map_err(|e| ApiError::internal(format!("failed to copy transcript: {e}")))?;
 
+    let mut env_for_launch = src.env.clone();
+    crate::cap::strip_cockpit_env_keys(&mut env_for_launch);
+    let bound_cap_sock = if crate::cap::should_bind_cap_socket(0, &src.allowed_spawn_profiles) {
+        match app.cap.bind_session(&app, new_session_id) {
+            Ok(sock_path) => {
+                env_for_launch.insert(
+                    "COCKPIT_CAP_SOCKET".to_owned(),
+                    sock_path.to_string_lossy().into_owned(),
+                );
+                Some(sock_path)
+            }
+            Err(err) => {
+                tracing::warn!(session_id = ?new_session_id, error = %err, "failed to bind cap socket on fork");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let start = match app
         .acp
         .fork_session(cockpit_acp::AcpSessionLaunch {
             session_id: new_session_id,
             config: src.acp_cfg.clone(),
             cwd: target_cwd,
-            env: src.env.clone(),
+            env: env_for_launch,
             resume_acp_session_id: None,
             fork_acp_session_id: Some(source_acp_session_id),
         })
@@ -1565,6 +1714,9 @@ pub async fn fork_session(
     {
         Ok(start) => start,
         Err(err) => {
+            if bound_cap_sock.is_some() {
+                app.cap.unbind_sessions(&[new_session_id]);
+            }
             let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
             return Err(super::acp::map_acp_error(err));
         }
@@ -1576,7 +1728,9 @@ pub async fn fork_session(
     let label_for_save = src.label;
     let mouse_mode = src.mouse_mode;
     let notify_on_for_save = src.notify_on;
-    let env_for_save = src.env;
+    let mut env_for_save = src.env;
+    crate::cap::strip_cockpit_env_keys(&mut env_for_save);
+    let allowed_for_save = src.allowed_spawn_profiles;
     let workspace_id = src.workspace_id;
     let nav_id = src.navigation_context_id;
     let register_result = app
@@ -1597,10 +1751,15 @@ pub async fn fork_session(
                 env_for_save,
                 Some(acp_id_for_save),
             )?;
+            staged.set_session_allowed_spawn_profiles(new_session_id, allowed_for_save)?;
+            staged.set_session_spawn_lineage(new_session_id, None, 0, None, None, None)?;
             Ok(())
         })
         .await;
     if let Err(err) = register_result {
+        if bound_cap_sock.is_some() {
+            app.cap.unbind_sessions(&[new_session_id]);
+        }
         start.handle.mark_transcript_deleted().await;
         let _ = app.acp.terminate_session(new_session_id).await;
         let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
@@ -1609,6 +1768,7 @@ pub async fn fork_session(
 
     let mut parent_suspended = false;
     if mode == ForkMode::Checkpoint && src.is_live {
+        crate::cap::cascade_stop_children(&app, source_id, false).await;
         let now = now_unix_secs();
         match app
             .mutate_and_save_async(move |guard| guard.suspend_session(source_id, now).map(|_| ()))
@@ -1718,9 +1878,10 @@ pub async fn get_session_env(
 pub async fn put_session_env(
     State(app): State<Arc<AppState>>,
     AxumPath(raw_id): AxumPath<Uuid>,
-    Json(body): Json<SessionEnvBody>,
+    Json(mut body): Json<SessionEnvBody>,
 ) -> Result<StatusCode, ApiError> {
     validate_env(&body.env)?;
+    crate::cap::strip_cockpit_env_keys(&mut body.env);
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _lifecycle = lock.lock().await;
@@ -1917,6 +2078,7 @@ pub async fn archive_session(
     }
 
     if was_live {
+        crate::cap::cascade_stop_children(&app, session_id, true).await;
         if live_kind == Some(SessionKind::Acp) {
             let _ = app.acp.terminate_session(session_id).await;
         } else {
