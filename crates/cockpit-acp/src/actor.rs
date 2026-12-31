@@ -202,6 +202,13 @@ enum DispatcherStopMode {
     Detach,
 }
 
+enum AutoContinueOutcome {
+    Dispatched,
+    AbortedCancelled,
+    AbortedBlocked,
+    Failed(AcpError),
+}
+
 enum AcpTransportWriter {
     Direct(ChildStdin),
     Shim(OwnedWriteHalf),
@@ -282,6 +289,7 @@ struct SharedState {
     prompt_in_flight: bool,
     in_flight_prompt_rpc_id: Option<u64>,
     auto_continue_count: u8,
+    cancel_requested: bool,
     last_shim_seq: u64,
     closed: bool,
 }
@@ -324,6 +332,7 @@ impl SharedState {
             prompt_in_flight: false,
             in_flight_prompt_rpc_id: None,
             auto_continue_count: 0,
+            cancel_requested: false,
             last_shim_seq: 0,
             closed: false,
         }
@@ -1100,6 +1109,7 @@ impl AcpHandle {
             guard.prompt_in_flight = true;
             guard.in_flight_prompt_rpc_id = Some(rpc_id);
             guard.auto_continue_count = 0;
+            guard.cancel_requested = false;
             guard.status = "working".to_owned();
             let mut user_payload = json!({
                 "content": { "type": "text", "text": text }
@@ -1158,23 +1168,31 @@ impl AcpHandle {
         Ok(())
     }
 
-    async fn dispatch_auto_continue(&self, attempt: u8) -> Result<(), AcpError> {
+    async fn dispatch_auto_continue(&self, attempt: u8) -> AutoContinueOutcome {
         let (rpc_id, params) = {
             let mut guard = self.shared.lock().await;
-            if guard.closed
+            if guard.closed || guard.cancel_requested {
+                return AutoContinueOutcome::AbortedCancelled;
+            }
+            if self.detached.load(Ordering::SeqCst)
+                || !guard.pending_permissions.is_empty()
                 || guard.load_in_flight
                 || self.fork_in_flight.load(Ordering::Acquire)
                 || guard.auto_continue_count == 0
             {
-                return Err(AcpError::AlreadyClosed);
+                return AutoContinueOutcome::AbortedBlocked;
             }
-            let params = session_prompt_params(
+            let params = match session_prompt_params(
                 &guard.acp_session_id,
                 AUTO_CONTINUE_PROMPT,
                 &[],
                 guard.supports_image_prompt,
             )
-            .map_err(AcpError::InvalidConfig)?;
+            .map_err(AcpError::InvalidConfig)
+            {
+                Ok(params) => params,
+                Err(err) => return AutoContinueOutcome::Failed(err),
+            };
 
             let rpc_id = {
                 let mut id_guard = self.next_id.lock().await;
@@ -1203,13 +1221,30 @@ impl AcpHandle {
         let (tx, rx) = oneshot::channel();
         self.pending_rpcs.lock().await.insert(rpc_id, tx);
         self.sync_shim_meta().await;
+        {
+            let guard = self.shared.lock().await;
+            if guard.closed || guard.cancel_requested {
+                drop(guard);
+                self.pending_rpcs.lock().await.remove(&rpc_id);
+                return AutoContinueOutcome::AbortedCancelled;
+            }
+            if self.detached.load(Ordering::SeqCst)
+                || !guard.pending_permissions.is_empty()
+                || guard.load_in_flight
+                || self.fork_in_flight.load(Ordering::Acquire)
+            {
+                drop(guard);
+                self.pending_rpcs.lock().await.remove(&rpc_id);
+                return AutoContinueOutcome::AbortedBlocked;
+            }
+        }
         let req = JsonRpcRequest::new(rpc_id, "session/prompt", Some(params));
         if let Err(err) = self.write_json(&req).await {
             self.pending_rpcs.lock().await.remove(&rpc_id);
-            return Err(err);
+            return AutoContinueOutcome::Failed(err);
         }
         spawn_prompt_waiter(self.clone(), rx);
-        Ok(())
+        AutoContinueOutcome::Dispatched
     }
 
     pub async fn cancel(&self) -> Result<(), AcpError> {
@@ -1218,7 +1253,7 @@ impl AcpHandle {
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
-            guard.auto_continue_count = 0;
+            guard.cancel_requested = true;
             guard.acp_session_id.clone()
         };
         self.cancel_all_pending_permissions().await;
@@ -2340,9 +2375,22 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                 } else {
                     AcpLifecycleSignal::TurnCompleted
                 };
-                let next_auto_continue = {
+                let (next_auto_continue, effective_signal) = {
                     let mut guard = handle.shared.lock().await;
+                    let cancelled_max_tokens =
+                        guard.cancel_requested && stop_reason == "max_tokens";
+                    let effective_stop_reason = if cancelled_max_tokens {
+                        "cancelled"
+                    } else {
+                        &stop_reason
+                    };
+                    let effective_signal = if cancelled_max_tokens {
+                        AcpLifecycleSignal::TurnCancelled
+                    } else {
+                        signal
+                    };
                     let can_auto_continue = !guard.closed
+                        && !guard.cancel_requested
                         && stop_reason == "max_tokens"
                         && guard.pending_permissions.is_empty()
                         && !guard.load_in_flight
@@ -2350,6 +2398,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                         && guard.auto_continue_count < MAX_AUTO_CONTINUES_ON_MAX_TOKENS;
                     let closed = guard.closed;
                     let hit_cap = !closed
+                        && !guard.cancel_requested
                         && stop_reason == "max_tokens"
                         && guard.auto_continue_count >= MAX_AUTO_CONTINUES_ON_MAX_TOKENS;
                     let attempt = if can_auto_continue {
@@ -2361,6 +2410,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                         Some(next_attempt)
                     } else {
                         guard.auto_continue_count = 0;
+                        guard.cancel_requested = false;
                         guard.prompt_in_flight = false;
                         guard.in_flight_prompt_rpc_id = None;
                         if !closed {
@@ -2384,9 +2434,9 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                 );
                             }
                             let turn_end_payload = if attempt.is_some() {
-                                json!({ "stopReason": stop_reason, "autoContinuing": true })
+                                json!({ "stopReason": effective_stop_reason, "autoContinuing": true })
                             } else {
-                                json!({ "stopReason": stop_reason })
+                                json!({ "stopReason": effective_stop_reason })
                             };
                             guard.push_event(
                                 "turn_end",
@@ -2412,40 +2462,70 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                         if let Some(cb) = &handle.notify_cb {
                             cb(AcpNotifyEvent::Lifecycle {
                                 session_id: handle.session_id,
-                                signal,
+                                signal: effective_signal,
                             });
                         }
                     }
-                    attempt
+                    (attempt, effective_signal)
                 };
+                let _ = effective_signal;
                 if let Some(attempt) = next_auto_continue {
-                    if let Err(err) = handle.dispatch_auto_continue(attempt).await {
-                        let msg = redact_sensitive(&err.to_string());
-                        let is_cancelled = matches!(err, AcpError::AlreadyClosed);
-                        {
+                    match handle.dispatch_auto_continue(attempt).await {
+                        AutoContinueOutcome::Dispatched => {}
+                        AutoContinueOutcome::AbortedCancelled => {
                             let mut guard = handle.shared.lock().await;
                             let closed = guard.closed;
                             guard.prompt_in_flight = false;
                             guard.in_flight_prompt_rpc_id = None;
                             guard.auto_continue_count = 0;
+                            guard.cancel_requested = false;
                             if !closed {
                                 guard.status = "idle".to_owned();
-                            }
-                            {
                                 let mut t_guard = handle.transcript.lock().await;
                                 if let Some(store) = t_guard.as_mut() {
                                     let _ = store.flush();
                                 }
-                                if !closed && !is_cancelled {
-                                    guard.push_event(
-                                        "error",
-                                        json!({ "message": msg }),
-                                        &handle.broadcast_tx,
-                                        &mut t_guard,
-                                    );
+                                guard.push_event(
+                                    "turn_end",
+                                    json!({ "stopReason": "cancelled" }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                                drop(t_guard);
+                                if let Some(cb) = &handle.notify_cb {
+                                    cb(AcpNotifyEvent::Lifecycle {
+                                        session_id: handle.session_id,
+                                        signal: AcpLifecycleSignal::TurnCancelled,
+                                    });
                                 }
                             }
+                            drop(guard);
+                            handle.sync_shim_meta().await;
+                        }
+                        AutoContinueOutcome::AbortedBlocked => {
+                            let mut guard = handle.shared.lock().await;
+                            let closed = guard.closed;
+                            guard.prompt_in_flight = false;
+                            guard.in_flight_prompt_rpc_id = None;
+                            guard.auto_continue_count = 0;
+                            guard.cancel_requested = false;
                             if !closed {
+                                guard.status = if guard.pending_permissions.is_empty() {
+                                    "idle".to_owned()
+                                } else {
+                                    "needs_input".to_owned()
+                                };
+                                let mut t_guard = handle.transcript.lock().await;
+                                if let Some(store) = t_guard.as_mut() {
+                                    let _ = store.flush();
+                                }
+                                guard.push_event(
+                                    "turn_end",
+                                    json!({ "stopReason": "max_tokens" }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                                drop(t_guard);
                                 if let Some(cb) = &handle.notify_cb {
                                     cb(AcpNotifyEvent::Lifecycle {
                                         session_id: handle.session_id,
@@ -2453,8 +2533,40 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                     });
                                 }
                             }
+                            drop(guard);
+                            handle.sync_shim_meta().await;
                         }
-                        handle.sync_shim_meta().await;
+                        AutoContinueOutcome::Failed(err) => {
+                            let msg = redact_sensitive(&err.to_string());
+                            let mut guard = handle.shared.lock().await;
+                            let closed = guard.closed;
+                            guard.prompt_in_flight = false;
+                            guard.in_flight_prompt_rpc_id = None;
+                            guard.auto_continue_count = 0;
+                            guard.cancel_requested = false;
+                            if !closed {
+                                guard.status = "errored".to_owned();
+                                let mut t_guard = handle.transcript.lock().await;
+                                if let Some(store) = t_guard.as_mut() {
+                                    let _ = store.flush();
+                                }
+                                guard.push_event(
+                                    "error",
+                                    json!({ "message": msg }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                                drop(t_guard);
+                                if let Some(cb) = &handle.notify_cb {
+                                    cb(AcpNotifyEvent::Lifecycle {
+                                        session_id: handle.session_id,
+                                        signal: AcpLifecycleSignal::TurnCompleted,
+                                    });
+                                }
+                            }
+                            drop(guard);
+                            handle.sync_shim_meta().await;
+                        }
                     }
                 } else {
                     handle.sync_shim_meta().await;
@@ -2468,6 +2580,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                     guard.prompt_in_flight = false;
                     guard.in_flight_prompt_rpc_id = None;
                     guard.auto_continue_count = 0;
+                    guard.cancel_requested = false;
                     let closed = guard.closed;
                     if !closed {
                         guard.status = "errored".to_owned();
@@ -2986,6 +3099,73 @@ mod tests {
                     .is_some_and(|t| t.contains(&expected_note))
         });
         assert!(hit_limit_note);
+
+        handle.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_continue_respects_cancel_and_emits_cancelled_turn_end(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new("cancel-ac")?;
+        let count_path = dir.0.join("prompt_count");
+        let script_path = dir.0.join("mock_cancel_max_tokens.sh");
+        let script = format!(
+            "#!/bin/sh\nCOUNT_FILE='{count_file}'\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*)\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":1}}}}\\n' \"$id\"\n      ;;\n    *'\"method\":\"session/new\"'*)\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"remote-ac\",\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[]}},\"modes\":{{\"currentModeId\":\"ask\",\"availableModes\":[]}}}}}}\\n' \"$id\"\n      ;;\n    *'\"method\":\"session/prompt\"'*)\n      c=0\n      if [ -f \"$COUNT_FILE\" ]; then c=$(cat \"$COUNT_FILE\"); fi\n      c=$((c + 1))\n      printf '%s' \"$c\" > \"$COUNT_FILE\"\n      sleep 0.15\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"stopReason\":\"max_tokens\"}}}}\\n' \"$id\"\n      ;;\n  esac\ndone\n",
+            count_file = count_path.display(),
+        );
+        fs::write(&script_path, script)?;
+        let mut perms = fs::metadata(&script_path)?.permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&script_path, perms)?;
+
+        let mut cmd = Command::new(&script_path);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let args = AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock".to_owned(),
+            cwd: dir.0.clone(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: dir.0.join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        };
+        let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+        handle.send_prompt("start").await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        handle.cancel().await?;
+        wait_until_idle(&handle).await?;
+
+        let count_str = fs::read_to_string(&count_path)?;
+        assert_eq!(count_str.trim(), "1");
+
+        let events = handle.events_after(0).await;
+        let turn_ends: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.kind == "turn_end")
+            .map(|e| &e.payload)
+            .collect();
+        assert_eq!(turn_ends.len(), 1);
+        assert_eq!(
+            turn_ends
+                .first()
+                .and_then(|v| v.get("stopReason"))
+                .and_then(Value::as_str),
+            Some("cancelled")
+        );
+        assert!(turn_ends
+            .first()
+            .and_then(|v| v.get("autoContinuing"))
+            .is_none());
 
         handle.shutdown().await;
         Ok(())
