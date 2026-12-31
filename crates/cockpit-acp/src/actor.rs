@@ -633,7 +633,13 @@ impl AcpHandle {
             DispatcherProcess::Direct(proc),
         );
 
-        let warnings = init_acp_session(&handle, &args, &cwd_str, &reader_tx).await?;
+        let warnings = match init_acp_session(&handle, &args, &cwd_str, &reader_tx).await {
+            Ok(warnings) => warnings,
+            Err(err) => {
+                handle.shutdown().await;
+                return Err(err);
+            }
+        };
         Ok((handle, warnings))
     }
 
@@ -753,7 +759,13 @@ impl AcpHandle {
             DispatcherProcess::Shim,
         );
 
-        let warnings = init_acp_session(&handle, &args, &cwd_str, &reader_tx).await?;
+        let warnings = match init_acp_session(&handle, &args, &cwd_str, &reader_tx).await {
+            Ok(warnings) => warnings,
+            Err(err) => {
+                handle.shutdown().await;
+                return Err(err);
+            }
+        };
         handle.sync_shim_meta().await;
         Ok((handle, warnings))
     }

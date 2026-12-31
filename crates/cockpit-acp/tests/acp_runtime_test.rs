@@ -1514,3 +1514,71 @@ fn copy_transcript_oversized_source_keeps_contiguous_prefix_and_marker(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn spawn_shuts_down_child_when_init_session_fails() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = TempDir::new("init-fail-shutdown")?;
+    let pid_file = tmp.path().join("child.pid");
+    let script_path = tmp.path().join("mock-init-fail.sh");
+    let script = format!(
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$$" > "{}"
+while IFS= read -r line; do
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  if [ "$method" = "initialize" ]; then
+    printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32000,"message":"init failed"}}}}\n' "$id"
+  fi
+done
+"#,
+        pid_file.display()
+    );
+    std::fs::write(&script_path, script)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let result = AcpHandle::spawn_with_command(
+        AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock-init-fail".to_owned(),
+            cwd: tmp.path().to_path_buf(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: tmp.path().join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        },
+        cmd,
+    )
+    .await;
+    assert!(result.is_err());
+
+    let pid_raw = std::fs::read_to_string(&pid_file)?;
+    let pid = pid_raw.trim();
+    assert!(!pid.is_empty());
+    let mut alive = true;
+    for _ in 0..20 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !alive,
+        "mock child process {pid} was leaked after init failure"
+    );
+    Ok(())
+}
