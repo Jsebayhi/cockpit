@@ -317,8 +317,10 @@ impl AppState {
                                     .await;
                             }
                         }
-                        if matches!(signal, cockpit_core::AcpLifecycleSignal::ProcessExited { .. })
-                        {
+                        if matches!(
+                            signal,
+                            cockpit_core::AcpLifecycleSignal::ProcessExited { .. }
+                        ) {
                             let should_mark_exited = worker_app
                                 .read_state_async(move |guard| {
                                     guard

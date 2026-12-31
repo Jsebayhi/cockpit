@@ -393,7 +393,9 @@ fn resolve_child_for_parent(
     guard
         .sessions()
         .iter()
-        .find(|s| s.parent_session_id == Some(parent_id) && s.cap_handle.as_deref() == Some(trimmed))
+        .find(|s| {
+            s.parent_session_id == Some(parent_id) && s.cap_handle.as_deref() == Some(trimmed)
+        })
         .map(|s| (s.id, s.name.clone(), s.spawn_state, s.attention))
 }
 
@@ -548,18 +550,18 @@ pub async fn handle_cap_request(
                         .filter(|d| !d.trim().is_empty())
                         .map(PathBuf::from)
                         .unwrap_or_else(|| canon_ws_root.clone());
-                    let requested_dir = match cwd.as_deref().map(str::trim).filter(|d| !d.is_empty())
-                    {
-                        Some(raw) => {
-                            let p = PathBuf::from(raw);
-                            if p.is_absolute() {
-                                p
-                            } else {
-                                base_dir.join(p)
+                    let requested_dir =
+                        match cwd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                            Some(raw) => {
+                                let p = PathBuf::from(raw);
+                                if p.is_absolute() {
+                                    p
+                                } else {
+                                    base_dir.join(p)
+                                }
                             }
-                        }
-                        None => base_dir,
-                    };
+                            None => base_dir,
+                        };
                     let canon_cwd = std::fs::canonicalize(&requested_dir).map_err(|_| {
                         CapResponse::err(
                             CapErrorCode::Invalid,
@@ -660,11 +662,7 @@ pub async fn handle_cap_request(
                     }
                     staged
                         .register_acp_session_in_context(
-                            child_id,
-                            ws_id,
-                            nav_id,
-                            child_name,
-                            acp_cfg,
+                            child_id, ws_id, nav_id, child_name, acp_cfg,
                         )
                         .map_err(|e| {
                             CapResponse::err(
@@ -1000,7 +998,8 @@ pub fn send_cap_request_blocking(
     socket_path: &Path,
     req: &CapRequest,
 ) -> Result<CapResponse, String> {
-    let deadline = Instant::now() + Duration::from_millis(CAP_CLIENT_RETRY_BUDGET_MS);
+    let start = Instant::now();
+    let retry_budget = Duration::from_millis(CAP_CLIENT_RETRY_BUDGET_MS);
     let mut stream = loop {
         match StdUnixStream::connect(socket_path) {
             Ok(s) => break s,
@@ -1008,7 +1007,7 @@ pub fn send_cap_request_blocking(
                 if matches!(
                     err.kind(),
                     std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                ) && Instant::now() < deadline =>
+                ) && start.elapsed() < retry_budget =>
             {
                 std::thread::sleep(Duration::from_millis(100));
             }

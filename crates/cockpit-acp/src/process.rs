@@ -302,7 +302,9 @@ mod tests {
 
         let envs: HashMap<&OsStr, Option<&OsStr>> = cmd.as_std().get_envs().collect();
         assert_eq!(
-            envs.get(OsStr::new("COCKPIT_CAP_SOCKET")).copied().flatten(),
+            envs.get(OsStr::new("COCKPIT_CAP_SOCKET"))
+                .copied()
+                .flatten(),
             Some(OsStr::new("/run/cockpit/cap/parent.sock"))
         );
         assert_eq!(envs.get(OsStr::new("COCKPIT_OTHER")), Some(&None));
