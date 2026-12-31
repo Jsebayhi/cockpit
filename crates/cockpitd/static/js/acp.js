@@ -651,36 +651,46 @@ function ingestEvent(ev, renderImmediately) {
     const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
     acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
     if (renderImmediately) {
-      acpState.promptInFlight = false;
-      if (acpState.snapshot) acpState.snapshot.status = "idle";
-      if (acpState.sessionId) {
-        const sid = acpState.sessionId;
-        if (acpState.pendingPermissions.length > 0 || payload.stopReason === "cancelled") {
-          const interruptNext = acpState.pendingPermissions.length === 0 ? consumeInterruptPending(sid) : null;
-          if (interruptNext) {
-            Promise.resolve().then(async () => {
-              if (acpState.sessionId !== sid) return;
-              const ok = await dispatchPromptPayload(sid, interruptNext.text, interruptNext.attachments);
-              if (!ok) {
-                unshiftQueuedPrompt(sid, interruptNext.text, interruptNext.attachments);
-                syncQueueTray();
-              }
-            });
+      if (payload.autoContinuing === true) {
+        acpState.promptInFlight = true;
+        if (acpState.snapshot) acpState.snapshot.status = "working";
+      } else {
+        acpState.promptInFlight = false;
+        if (acpState.snapshot) acpState.snapshot.status = "idle";
+        if (acpState.sessionId) {
+          const sid = acpState.sessionId;
+          const shouldPauseQueue =
+            acpState.pendingPermissions.length > 0 ||
+            payload.stopReason === "cancelled" ||
+            payload.stopReason === "max_turn_requests" ||
+            payload.stopReason === "max_tokens";
+          if (shouldPauseQueue) {
+            const interruptNext = acpState.pendingPermissions.length === 0 ? consumeInterruptPending(sid) : null;
+            if (interruptNext) {
+              Promise.resolve().then(async () => {
+                if (acpState.sessionId !== sid) return;
+                const ok = await dispatchPromptPayload(sid, interruptNext.text, interruptNext.attachments);
+                if (!ok) {
+                  unshiftQueuedPrompt(sid, interruptNext.text, interruptNext.attachments);
+                  syncQueueTray();
+                }
+              });
+            } else {
+              pauseQueue(sid);
+            }
           } else {
-            pauseQueue(sid);
-          }
-        } else {
-          const interruptNext = consumeInterruptPending(sid);
-          const next = interruptNext || dequeueNextPrompt(sid);
-          if (next) {
-            Promise.resolve().then(async () => {
-              if (acpState.sessionId !== sid) return;
-              const ok = await dispatchPromptPayload(sid, next.text, next.attachments);
-              if (!ok) {
-                unshiftQueuedPrompt(sid, next.text, next.attachments);
-                syncQueueTray();
-              }
-            });
+            const interruptNext = consumeInterruptPending(sid);
+            const next = interruptNext || dequeueNextPrompt(sid);
+            if (next) {
+              Promise.resolve().then(async () => {
+                if (acpState.sessionId !== sid) return;
+                const ok = await dispatchPromptPayload(sid, next.text, next.attachments);
+                if (!ok) {
+                  unshiftQueuedPrompt(sid, next.text, next.attachments);
+                  syncQueueTray();
+                }
+              });
+            }
           }
         }
       }

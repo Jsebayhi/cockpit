@@ -43,6 +43,9 @@ const MAX_METADATA_ITEMS: usize = 128;
 const MAX_RING_EVENTS: usize = 512;
 const MAX_RING_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_AUTO_CONTINUES_ON_MAX_TOKENS: u8 = 3;
+const AUTO_CONTINUE_PROMPT: &str =
+    "Continue from where you left off without repeating earlier content.";
 
 static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -278,6 +281,7 @@ struct SharedState {
     load_in_flight: bool,
     prompt_in_flight: bool,
     in_flight_prompt_rpc_id: Option<u64>,
+    auto_continue_count: u8,
     last_shim_seq: u64,
     closed: bool,
 }
@@ -319,6 +323,7 @@ impl SharedState {
             load_in_flight: false,
             prompt_in_flight: false,
             in_flight_prompt_rpc_id: None,
+            auto_continue_count: 0,
             last_shim_seq: 0,
             closed: false,
         }
@@ -1094,6 +1099,7 @@ impl AcpHandle {
             };
             guard.prompt_in_flight = true;
             guard.in_flight_prompt_rpc_id = Some(rpc_id);
+            guard.auto_continue_count = 0;
             guard.status = "working".to_owned();
             let mut user_payload = json!({
                 "content": { "type": "text", "text": text }
@@ -1152,12 +1158,67 @@ impl AcpHandle {
         Ok(())
     }
 
+    async fn dispatch_auto_continue(&self, attempt: u8) -> Result<(), AcpError> {
+        let (rpc_id, params) = {
+            let mut guard = self.shared.lock().await;
+            if guard.closed
+                || guard.load_in_flight
+                || self.fork_in_flight.load(Ordering::Acquire)
+                || guard.auto_continue_count == 0
+            {
+                return Err(AcpError::AlreadyClosed);
+            }
+            let params = session_prompt_params(
+                &guard.acp_session_id,
+                AUTO_CONTINUE_PROMPT,
+                &[],
+                guard.supports_image_prompt,
+            )
+            .map_err(AcpError::InvalidConfig)?;
+
+            let rpc_id = {
+                let mut id_guard = self.next_id.lock().await;
+                let current = *id_guard;
+                *id_guard = current.saturating_add(1);
+                current
+            };
+            guard.prompt_in_flight = true;
+            guard.in_flight_prompt_rpc_id = Some(rpc_id);
+            guard.status = "working".to_owned();
+            {
+                let mut t_guard = self.transcript.lock().await;
+                guard.push_event(
+                    "system_note",
+                    json!({
+                        "text": format!(
+                            "Auto-continuing after max_tokens ({attempt}/{MAX_AUTO_CONTINUES_ON_MAX_TOKENS})..."
+                        )
+                    }),
+                    &self.broadcast_tx,
+                    &mut t_guard,
+                );
+            }
+            (rpc_id, params)
+        };
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpcs.lock().await.insert(rpc_id, tx);
+        self.sync_shim_meta().await;
+        let req = JsonRpcRequest::new(rpc_id, "session/prompt", Some(params));
+        if let Err(err) = self.write_json(&req).await {
+            self.pending_rpcs.lock().await.remove(&rpc_id);
+            return Err(err);
+        }
+        spawn_prompt_waiter(self.clone(), rx);
+        Ok(())
+    }
+
     pub async fn cancel(&self) -> Result<(), AcpError> {
         let acp_session_id = {
-            let guard = self.shared.lock().await;
+            let mut guard = self.shared.lock().await;
             if guard.closed {
                 return Err(AcpError::AlreadyClosed);
             }
+            guard.auto_continue_count = 0;
             guard.acp_session_id.clone()
         };
         self.cancel_all_pending_permissions().await;
@@ -2279,14 +2340,34 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                 } else {
                     AcpLifecycleSignal::TurnCompleted
                 };
-                {
+                let next_auto_continue = {
                     let mut guard = handle.shared.lock().await;
-                    guard.prompt_in_flight = false;
-                    guard.in_flight_prompt_rpc_id = None;
-                    if !guard.closed {
-                        guard.status = "idle".to_owned();
-                    }
+                    let can_auto_continue = !guard.closed
+                        && stop_reason == "max_tokens"
+                        && guard.pending_permissions.is_empty()
+                        && !guard.load_in_flight
+                        && !handle.fork_in_flight.load(Ordering::Acquire)
+                        && guard.auto_continue_count < MAX_AUTO_CONTINUES_ON_MAX_TOKENS;
                     let closed = guard.closed;
+                    let hit_cap = !closed
+                        && stop_reason == "max_tokens"
+                        && guard.auto_continue_count >= MAX_AUTO_CONTINUES_ON_MAX_TOKENS;
+                    let attempt = if can_auto_continue {
+                        let next_attempt = guard.auto_continue_count.saturating_add(1);
+                        guard.auto_continue_count = next_attempt;
+                        guard.prompt_in_flight = true;
+                        guard.in_flight_prompt_rpc_id = None;
+                        guard.status = "working".to_owned();
+                        Some(next_attempt)
+                    } else {
+                        guard.auto_continue_count = 0;
+                        guard.prompt_in_flight = false;
+                        guard.in_flight_prompt_rpc_id = None;
+                        if !closed {
+                            guard.status = "idle".to_owned();
+                        }
+                        None
+                    };
                     {
                         let mut t_guard = handle.transcript.lock().await;
                         if let Some(store) = t_guard.as_mut() {
@@ -2302,15 +2383,32 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                     &mut t_guard,
                                 );
                             }
+                            let turn_end_payload = if attempt.is_some() {
+                                json!({ "stopReason": stop_reason, "autoContinuing": true })
+                            } else {
+                                json!({ "stopReason": stop_reason })
+                            };
                             guard.push_event(
                                 "turn_end",
-                                json!({ "stopReason": stop_reason }),
+                                turn_end_payload,
                                 &handle.broadcast_tx,
                                 &mut t_guard,
                             );
+                            if hit_cap {
+                                guard.push_event(
+                                    "system_note",
+                                    json!({
+                                        "text": format!(
+                                            "Auto-continue limit reached ({MAX_AUTO_CONTINUES_ON_MAX_TOKENS}/{MAX_AUTO_CONTINUES_ON_MAX_TOKENS}). Send a message to continue."
+                                        )
+                                    }),
+                                    &handle.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
                         }
                     }
-                    if !closed {
+                    if attempt.is_none() && !closed {
                         if let Some(cb) = &handle.notify_cb {
                             cb(AcpNotifyEvent::Lifecycle {
                                 session_id: handle.session_id,
@@ -2318,8 +2416,49 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                             });
                         }
                     }
+                    attempt
+                };
+                if let Some(attempt) = next_auto_continue {
+                    if let Err(err) = handle.dispatch_auto_continue(attempt).await {
+                        let msg = redact_sensitive(&err.to_string());
+                        let is_cancelled = matches!(err, AcpError::AlreadyClosed);
+                        {
+                            let mut guard = handle.shared.lock().await;
+                            let closed = guard.closed;
+                            guard.prompt_in_flight = false;
+                            guard.in_flight_prompt_rpc_id = None;
+                            guard.auto_continue_count = 0;
+                            if !closed {
+                                guard.status = "idle".to_owned();
+                            }
+                            {
+                                let mut t_guard = handle.transcript.lock().await;
+                                if let Some(store) = t_guard.as_mut() {
+                                    let _ = store.flush();
+                                }
+                                if !closed && !is_cancelled {
+                                    guard.push_event(
+                                        "error",
+                                        json!({ "message": msg }),
+                                        &handle.broadcast_tx,
+                                        &mut t_guard,
+                                    );
+                                }
+                            }
+                            if !closed {
+                                if let Some(cb) = &handle.notify_cb {
+                                    cb(AcpNotifyEvent::Lifecycle {
+                                        session_id: handle.session_id,
+                                        signal: AcpLifecycleSignal::TurnCompleted,
+                                    });
+                                }
+                            }
+                        }
+                        handle.sync_shim_meta().await;
+                    }
+                } else {
+                    handle.sync_shim_meta().await;
                 }
-                handle.sync_shim_meta().await;
             }
             Err(err) => {
                 handle.cancel_all_pending_permissions().await;
@@ -2328,6 +2467,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                     let mut guard = handle.shared.lock().await;
                     guard.prompt_in_flight = false;
                     guard.in_flight_prompt_rpc_id = None;
+                    guard.auto_continue_count = 0;
                     let closed = guard.closed;
                     if !closed {
                         guard.status = "errored".to_owned();
@@ -2683,7 +2823,170 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::ShimSessionMeta;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    use cockpit_core::SessionId;
+    use serde_json::Value;
+    use tokio::process::Command;
+    use uuid::Uuid;
+
+    use super::{AcpHandle, AcpSpawnArgs, ShimSessionMeta, MAX_AUTO_CONTINUES_ON_MAX_TOKENS};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Result<Self, std::io::Error> {
+            let short: String = Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .take(8)
+                .collect();
+            let path = std::env::temp_dir().join(format!("acp-ac-{label}-{short}"));
+            fs::create_dir_all(&path)?;
+            Ok(Self(path))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    async fn spawn_max_tokens_mock(
+        dir: &TestDir,
+        max_tokens_count: usize,
+    ) -> Result<(AcpHandle, PathBuf), Box<dyn std::error::Error>> {
+        let count_path = dir.0.join("prompt_count");
+        let script_path = dir.0.join("mock_max_tokens.sh");
+        let script = format!(
+            "#!/bin/sh\nCOUNT_FILE='{count_file}'\nLIMIT={limit}\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n  case \"$line\" in\n    *'\"method\":\"initialize\"'*)\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"protocolVersion\":1}}}}\\n' \"$id\"\n      ;;\n    *'\"method\":\"session/new\"'*)\n      printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"remote-ac\",\"models\":{{\"currentModelId\":\"m1\",\"availableModels\":[]}},\"modes\":{{\"currentModeId\":\"ask\",\"availableModes\":[]}}}}}}\\n' \"$id\"\n      ;;\n    *'\"method\":\"session/prompt\"'*)\n      c=0\n      if [ -f \"$COUNT_FILE\" ]; then c=$(cat \"$COUNT_FILE\"); fi\n      c=$((c + 1))\n      printf '%s' \"$c\" > \"$COUNT_FILE\"\n      if [ \"$c\" -le \"$LIMIT\" ]; then\n        printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"stopReason\":\"max_tokens\"}}}}\\n' \"$id\"\n      else\n        printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"stopReason\":\"end_turn\"}}}}\\n' \"$id\"\n      fi\n      ;;\n  esac\ndone\n",
+            count_file = count_path.display(),
+            limit = max_tokens_count
+        );
+        fs::write(&script_path, script)?;
+        let mut perms = fs::metadata(&script_path)?.permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(&script_path, perms)?;
+
+        let mut cmd = Command::new(&script_path);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let args = AcpSpawnArgs {
+            session_id: SessionId::new(),
+            command: "mock".to_owned(),
+            cwd: dir.0.clone(),
+            env: HashMap::new(),
+            args: Vec::new(),
+            transcripts_dir: dir.0.join("transcripts"),
+            resume_acp_session_id: None,
+            fork_acp_session_id: None,
+            default_model: None,
+            default_mode: None,
+            default_thought_level: None,
+            notify_cb: None,
+            on_exit: None,
+        };
+        let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+        Ok((handle, count_path))
+    }
+
+    async fn wait_until_idle(handle: &AcpHandle) -> Result<(), Box<dyn std::error::Error>> {
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .ok_or("deadline overflow")?;
+        loop {
+            let snap = handle.snapshot().await;
+            if snap.status == "idle" {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("timed out waiting for idle, status={}", snap.status).into());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_continues_on_max_tokens_until_end_turn() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = TestDir::new("until-end")?;
+        let (handle, count_path) = spawn_max_tokens_mock(&dir, 2).await?;
+        handle.send_prompt("start").await?;
+        wait_until_idle(&handle).await?;
+
+        let count_str = fs::read_to_string(&count_path)?;
+        assert_eq!(count_str.trim(), "3");
+
+        let events = handle.events_after(0).await;
+        let turn_ends: Vec<&Value> = events
+            .iter()
+            .filter(|e| e.kind == "turn_end")
+            .map(|e| &e.payload)
+            .collect();
+        assert_eq!(turn_ends.len(), 3);
+        assert_eq!(
+            turn_ends
+                .first()
+                .and_then(|v| v.get("autoContinuing"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            turn_ends
+                .get(1)
+                .and_then(|v| v.get("autoContinuing"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            turn_ends
+                .get(2)
+                .and_then(|v| v.get("stopReason"))
+                .and_then(Value::as_str),
+            Some("end_turn")
+        );
+        assert!(turn_ends
+            .get(2)
+            .and_then(|v| v.get("autoContinuing"))
+            .is_none());
+
+        handle.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn auto_continue_stops_at_max_cap() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new("max-cap")?;
+        let (handle, count_path) = spawn_max_tokens_mock(&dir, 99).await?;
+        handle.send_prompt("start").await?;
+        wait_until_idle(&handle).await?;
+
+        let expected_prompts = usize::from(MAX_AUTO_CONTINUES_ON_MAX_TOKENS).saturating_add(1);
+        let count_str = fs::read_to_string(&count_path)?;
+        assert_eq!(count_str.trim(), expected_prompts.to_string());
+
+        let events = handle.events_after(0).await;
+        let hit_limit_note = events.iter().any(|e| {
+            e.kind == "system_note"
+                && e.payload
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.contains("Auto-continue limit reached (3/3)"))
+        });
+        assert!(hit_limit_note);
+
+        handle.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn shim_session_meta_defaults_supports_fork_session_to_false(
