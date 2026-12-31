@@ -131,8 +131,9 @@ export function renderQueueTray(container, sessionId, handlers = {}) {
     const pauseBtn = el("button", "xs-btn", q.paused ? "▶ Resume" : "⏸ Pause");
     pauseBtn.type = "button";
     pauseBtn.addEventListener("click", () => {
-      toggleQueuePause(sessionId);
+      const paused = toggleQueuePause(sessionId);
       if (handlers.onChange) handlers.onChange();
+      if (!paused && handlers.onResume) handlers.onResume();
     });
     hdrActions.appendChild(pauseBtn);
     const clearBtn = el("button", "xs-btn", "Clear");

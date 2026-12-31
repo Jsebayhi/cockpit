@@ -165,6 +165,21 @@ function syncQueueTray() {
   if (!tray) return;
   renderQueueTray(tray, acpState.sessionId, {
     onChange: () => syncQueueTray(),
+    onResume: () => {
+      const sid = acpState.sessionId;
+      if (!sid || isAcpTurnActive() || acpState.pendingPermissions.length > 0) return;
+      const next = dequeueNextPrompt(sid);
+      if (!next) return;
+      syncQueueTray();
+      Promise.resolve().then(async () => {
+        if (acpState.sessionId !== sid) return;
+        const ok = await dispatchPromptPayload(sid, next.text, next.attachments);
+        if (!ok) {
+          unshiftQueuedPrompt(sid, next.text, next.attachments);
+          syncQueueTray();
+        }
+      });
+    },
     onEdit: (item) => {
       const input = getEl("acp-composer-input");
       const sid = acpState.sessionId;

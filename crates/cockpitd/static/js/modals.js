@@ -999,7 +999,7 @@ function renderSpawnProfilesChecklist(selectedIds) {
   }
   for (const p of acpProfiles) {
     const row = document.createElement("label");
-    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer";
+    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;min-height:36px;padding:4px 0";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.value = p.id;
@@ -1217,7 +1217,7 @@ export async function submitSession() {
       const pname = document.getElementById("save-profile-name").value.trim() || name;
       await api("/api/v1/profiles", {
         method: "POST",
-        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
+        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, allowed_spawn_profiles }),
       });
     }
     const created = await api("/api/v1/sessions", {

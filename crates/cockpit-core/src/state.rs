@@ -642,6 +642,9 @@ impl CockpitState {
             return false;
         };
         self.profiles.remove(pos);
+        for profile in &mut self.profiles {
+            profile.allowed_spawn_profiles.retain(|pid| *pid != id);
+        }
         true
     }
 
