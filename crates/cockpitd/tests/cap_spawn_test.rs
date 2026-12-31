@@ -18,7 +18,7 @@ use cockpit_session::{
 use cockpitd::build_router;
 use cockpitd::cap::{
     handle_cap_request, send_cap_request_blocking, should_bind_cap_socket, CapErrorCode,
-    CapRequest, CapResponse, MAX_CHILDREN_PER_PARENT,
+    CapRequest, CapResponse, MAX_CHILDREN_PER_PARENT, MAX_EXITED_CHILDREN_PER_PARENT,
 };
 use cockpitd::state::{AppState, AuthConfig, IngressChannel};
 use serde_json::{json, Value};
@@ -845,5 +845,184 @@ async fn redeploy_survival_rebinds_and_client_retries_brief_absence(
     assert!(sock_path.exists());
     assert_eq!(client_resp.error_code(), Some(CapErrorCode::NotFound));
     h.app.cap.unbind_sessions(&[h.parent_id]);
+    Ok(())
+}
+
+async fn send_cap_over_socket(
+    sock_path: PathBuf,
+    req: CapRequest,
+) -> Result<CapResponse, Box<dyn std::error::Error>> {
+    let resp =
+        tokio::task::spawn_blocking(move || send_cap_request_blocking(&sock_path, &req)).await??;
+    Ok(resp)
+}
+
+#[tokio::test]
+async fn unix_socket_end_to_end_spawn_send_status_read_stop(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("sock-e2e", Vec::new())?;
+    let gcli_id = h.gcli_profile_id;
+    let parent_id = h.parent_id;
+    h.app
+        .mutate_and_save_async(move |staged| {
+            staged.set_session_allowed_spawn_profiles(parent_id, vec![gcli_id])
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+
+    h.app.cap.rebind_surviving_sessions(&h.app).await;
+    let sock_path = h
+        .app
+        .cap
+        .socket_path(h.parent_id)
+        .ok_or("cap socket path missing")?;
+    assert!(sock_path.exists());
+
+    let spawn_resp = send_cap_over_socket(
+        sock_path.clone(),
+        CapRequest::Spawn {
+            profile: gcli_id.0.to_string(),
+            name: Some("sock-worker".to_owned()),
+            cwd: None,
+            prompt: None,
+            wait: Some(true),
+        },
+    )
+    .await?;
+    let handle = response_data(&spawn_resp)?
+        .get("handle")
+        .and_then(Value::as_str)
+        .ok_or("missing handle")?
+        .to_owned();
+
+    let status_resp = send_cap_over_socket(
+        sock_path.clone(),
+        CapRequest::Status {
+            handle: handle.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(
+        response_data(&status_resp)?
+            .get("state")
+            .and_then(Value::as_str),
+        Some("ready")
+    );
+
+    let send_resp = send_cap_over_socket(
+        sock_path.clone(),
+        CapRequest::Send {
+            handle: handle.clone(),
+            prompt: "ping over socket".to_owned(),
+        },
+    )
+    .await?;
+    assert_eq!(
+        response_data(&send_resp)?
+            .get("accepted")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let read_deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .ok_or("deadline overflow")?;
+    let events = loop {
+        let read_resp = send_cap_over_socket(
+            sock_path.clone(),
+            CapRequest::Read {
+                handle: handle.clone(),
+                tail: Some(10),
+                after_seq: Some(0),
+            },
+        )
+        .await?;
+        let evs = response_data(&read_resp)?
+            .get("events")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if !evs.is_empty() || Instant::now() >= read_deadline {
+            break evs;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!events.is_empty());
+
+    let stop_resp = send_cap_over_socket(
+        sock_path,
+        CapRequest::Stop {
+            handle: handle.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(
+        response_data(&stop_resp)?
+            .get("state")
+            .and_then(Value::as_str),
+        Some("exited")
+    );
+    h.app.cap.unbind_sessions(&[h.parent_id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn exited_children_are_pruned_beyond_limit() -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("prune-exited", Vec::new())?;
+    let gcli_id = h.gcli_profile_id;
+    let parent_id = h.parent_id;
+    h.app
+        .mutate_and_save_async(move |staged| {
+            staged.set_session_allowed_spawn_profiles(parent_id, vec![gcli_id])
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+
+    let total = MAX_EXITED_CHILDREN_PER_PARENT.saturating_add(3);
+    for idx in 0..total {
+        let spawn_resp = handle_cap_request(
+            &h.app,
+            h.parent_id,
+            CapRequest::Spawn {
+                profile: gcli_id.0.to_string(),
+                name: Some(format!("exited-{idx}")),
+                cwd: None,
+                prompt: None,
+                wait: Some(true),
+            },
+        )
+        .await;
+        let handle = response_data(&spawn_resp)?
+            .get("handle")
+            .and_then(Value::as_str)
+            .ok_or("missing handle")?
+            .to_owned();
+        let stop_resp = handle_cap_request(&h.app, h.parent_id, CapRequest::Stop { handle }).await;
+        assert_eq!(
+            response_data(&stop_resp)?
+                .get("state")
+                .and_then(Value::as_str),
+            Some("exited")
+        );
+    }
+
+    let exited_count = h
+        .app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .filter(|s| {
+                    s.parent_session_id == Some(parent_id)
+                        && s.spawn_state == Some(SpawnState::Exited)
+                })
+                .count()
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        exited_count <= MAX_EXITED_CHILDREN_PER_PARENT,
+        "expected <= {MAX_EXITED_CHILDREN_PER_PARENT} exited children, got {exited_count}"
+    );
     Ok(())
 }

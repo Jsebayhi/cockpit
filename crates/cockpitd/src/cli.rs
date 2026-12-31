@@ -126,9 +126,9 @@ where
     I: IntoIterator<Item = String>,
 {
     let items: Vec<String> = args.into_iter().collect();
-    let default_port = resolve_default_port(env_port)?;
 
     let Some(first) = items.first() else {
+        let default_port = resolve_default_port(env_port)?;
         return Ok(CliCommand::Serve { port: default_port });
     };
 
@@ -138,6 +138,14 @@ where
     if matches!(first.as_str(), "-V" | "--version" | "version") {
         return Ok(CliCommand::Version);
     }
+    if first == "acp-shim" {
+        return parse_acp_shim_subcommand(items.get(1..).unwrap_or(&[]));
+    }
+    if first == "ctl" {
+        return parse_ctl_subcommand(items.get(1..).unwrap_or(&[]));
+    }
+
+    let default_port = resolve_default_port(env_port)?;
 
     if first == "--port" || first.starts_with("--port=") {
         let port = parse_port_only_flags(&items, default_port)?;
@@ -164,8 +172,6 @@ where
             Ok(CliCommand::Open { port })
         }
         "service" => parse_service_subcommand(items.get(1..).unwrap_or(&[]), default_port),
-        "acp-shim" => parse_acp_shim_subcommand(items.get(1..).unwrap_or(&[])),
-        "ctl" => parse_ctl_subcommand(items.get(1..).unwrap_or(&[])),
         other if other.starts_with('-') => Err(CliError::usage(format!(
             "unknown option '{other}'. Run 'cockpitd --help' for usage."
         ))),

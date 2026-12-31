@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,9 +9,9 @@ use cockpit_core::{
     AcpProfileConfig, AttentionState, ProfileId, SessionId, SessionKind, SpawnState,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncWriteExt, BufReader as TokioBufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio::task::AbortHandle;
 
 use crate::state::AppState;
@@ -23,6 +23,10 @@ pub const DEFAULT_SPAWN_TTL_SECS: u64 = 1800;
 pub const MAX_CAP_LINE_BYTES: usize = 262_144;
 pub const CAP_REAPER_INTERVAL_SECS: u64 = 30;
 pub const CAP_CLIENT_RETRY_BUDGET_MS: u64 = 3000;
+pub const MAX_CAP_CONNECTIONS_PER_SESSION: usize = 16;
+pub const CAP_IO_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_EXITED_CHILDREN_PER_PARENT: usize = 8;
+pub const MAX_CAP_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[must_use]
 pub fn should_bind_cap_socket(spawn_depth: u8, allowed_spawn_profiles: &[ProfileId]) -> bool {
@@ -122,7 +126,8 @@ impl CapResponse {
 
 pub struct CapRegistry {
     cap_dir: Option<PathBuf>,
-    listeners: Mutex<HashMap<SessionId, AbortHandle>>,
+    listeners: Mutex<HashMap<SessionId, (AbortHandle, watch::Sender<bool>)>>,
+    pending_spawns: Mutex<HashMap<SessionId, AbortHandle>>,
     idle_since: Mutex<HashMap<SessionId, Instant>>,
 }
 
@@ -132,7 +137,30 @@ impl CapRegistry {
         Self {
             cap_dir,
             listeners: Mutex::new(HashMap::new()),
+            pending_spawns: Mutex::new(HashMap::new()),
             idle_since: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn register_pending_spawn(&self, child_id: SessionId, handle: AbortHandle) {
+        if let Ok(mut map) = self.pending_spawns.lock() {
+            if let Some(prev) = map.insert(child_id, handle) {
+                prev.abort();
+            }
+        }
+    }
+
+    pub fn clear_pending_spawn(&self, child_id: SessionId) {
+        if let Ok(mut map) = self.pending_spawns.lock() {
+            map.remove(&child_id);
+        }
+    }
+
+    pub fn abort_pending_spawn(&self, child_id: SessionId) {
+        if let Ok(mut map) = self.pending_spawns.lock() {
+            if let Some(handle) = map.remove(&child_id) {
+                handle.abort();
+            }
         }
     }
 
@@ -159,53 +187,91 @@ impl CapRegistry {
                 "capability runtime directory is not configured",
             ));
         };
-        std::fs::create_dir_all(dir)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(dir)?;
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        let sock_path = dir.join(format!("{}.sock", session_id.0));
-        if sock_path.exists() {
-            let _ = std::fs::remove_file(&sock_path);
-        }
-        let listener = UnixListener::bind(&sock_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+            let sock_path = dir.join(format!("{}.sock", session_id.0));
+            if std::fs::symlink_metadata(&sock_path).is_ok() {
+                let _ = std::fs::remove_file(&sock_path);
+            }
+            let listener = UnixListener::bind(&sock_path)?;
             std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
-        }
+            let my_uid = std::fs::metadata("/proc/self")?.uid();
+            let conn_sem = Arc::new(Semaphore::new(MAX_CAP_CONNECTIONS_PER_SESSION));
+            let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
-        let app_weak = Arc::downgrade(app);
-        let path_for_task = sock_path.clone();
-        let join = tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, _)) => {
-                        let Some(strong_app) = app_weak.upgrade() else {
-                            break;
-                        };
-                        tokio::spawn(handle_connection(strong_app, session_id, stream));
-                    }
-                    Err(err) => {
-                        tracing::debug!(
-                            session_id = ?session_id,
-                            path = %path_for_task.display(),
-                            error = %err,
-                            "cap socket accept loop stopped"
-                        );
-                        break;
+            let app_weak = Arc::downgrade(app);
+            let path_for_task = sock_path.clone();
+            let join = tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        changed = shutdown_rx.changed() => {
+                            if changed.is_err() || *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                        accept_res = listener.accept() => {
+                            match accept_res {
+                                Ok((stream, _)) => {
+                                    let peer_ok = stream
+                                        .peer_cred()
+                                        .map(|cred| cred.uid() == my_uid)
+                                        .unwrap_or(false);
+                                    if !peer_ok {
+                                        drop(stream);
+                                        continue;
+                                    }
+                                    let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                                        drop(stream);
+                                        continue;
+                                    };
+                                    let Some(strong_app) = app_weak.upgrade() else {
+                                        drop(permit);
+                                        break;
+                                    };
+                                    let conn_shutdown = shutdown_rx.clone();
+                                    tokio::spawn(async move {
+                                        let _permit = permit;
+                                        handle_connection(strong_app, session_id, stream, conn_shutdown).await;
+                                    });
+                                }
+                                Err(err) => {
+                                    tracing::debug!(
+                                        session_id = ?session_id,
+                                        path = %path_for_task.display(),
+                                        error = %err,
+                                        "cap socket accept loop stopped"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        });
+            });
 
-        if let Ok(mut map) = self.listeners.lock() {
-            if let Some(prev) = map.insert(session_id, join.abort_handle()) {
-                prev.abort();
+            if let Ok(mut map) = self.listeners.lock() {
+                if let Some((prev_handle, prev_tx)) =
+                    map.insert(session_id, (join.abort_handle(), shutdown_tx))
+                {
+                    let _ = prev_tx.send(true);
+                    prev_handle.abort();
+                }
             }
+            Ok(sock_path)
         }
-        Ok(sock_path)
+        #[cfg(not(unix))]
+        {
+            let _ = (app, session_id);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "capability sockets require unix",
+            ))
+        }
     }
 
     pub fn unbind_sessions(&self, ids: &[SessionId]) {
@@ -214,7 +280,8 @@ impl CapRegistry {
         }
         if let Ok(mut map) = self.listeners.lock() {
             for sid in ids {
-                if let Some(handle) = map.remove(sid) {
+                if let Some((handle, tx)) = map.remove(sid) {
+                    let _ = tx.send(true);
                     handle.abort();
                 }
             }
@@ -293,21 +360,81 @@ impl CapRegistry {
     }
 }
 
-async fn handle_connection(app: Arc<AppState>, parent_id: SessionId, stream: UnixStream) {
+enum CapLine {
+    Eof,
+    Line,
+    TooLong,
+}
+
+async fn read_cap_line<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<CapLine, std::io::Error> {
+    buf.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if buf.is_empty() {
+                Ok(CapLine::Eof)
+            } else {
+                Ok(CapLine::Line)
+            };
+        }
+        if let Some(pos) = available.iter().position(|b| *b == b'\n') {
+            let chunk_len = pos.saturating_add(1);
+            if buf.len().saturating_add(chunk_len) > max_bytes {
+                return Ok(CapLine::TooLong);
+            }
+            if let Some(slice) = available.get(..chunk_len) {
+                buf.extend_from_slice(slice);
+            }
+            reader.consume(chunk_len);
+            return Ok(CapLine::Line);
+        }
+        let avail_len = available.len();
+        if buf.len().saturating_add(avail_len) > max_bytes {
+            return Ok(CapLine::TooLong);
+        }
+        buf.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+}
+
+async fn handle_connection(
+    app: Arc<AppState>,
+    parent_id: SessionId,
+    stream: UnixStream,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = TokioBufReader::new(read_half);
     let mut line_buf = Vec::with_capacity(1024);
 
     loop {
-        match cockpit_acp::read_bounded_line(&mut reader, &mut line_buf, MAX_CAP_LINE_BYTES).await {
-            Ok(cockpit_acp::BoundedLine::Eof) | Err(_) => break,
-            Ok(cockpit_acp::BoundedLine::TooLong) => {
+        let read_res = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = tokio::time::timeout(
+                CAP_IO_TIMEOUT,
+                read_cap_line(&mut reader, &mut line_buf, MAX_CAP_LINE_BYTES),
+            ) => res,
+        };
+        match read_res {
+            Ok(Ok(CapLine::Eof)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(CapLine::TooLong)) => {
                 let resp =
                     CapResponse::err(CapErrorCode::Invalid, "request exceeds maximum line size");
-                let _ = write_response(&mut write_half, &resp).await;
+                let _ =
+                    tokio::time::timeout(CAP_IO_TIMEOUT, write_response(&mut write_half, &resp))
+                        .await;
                 break;
             }
-            Ok(cockpit_acp::BoundedLine::Line) => {}
+            Ok(Ok(CapLine::Line)) => {}
         }
         let trimmed = line_buf
             .iter()
@@ -321,7 +448,19 @@ async fn handle_connection(app: Arc<AppState>, parent_id: SessionId, stream: Uni
             Ok(req) => handle_cap_request(&app, parent_id, req).await,
             Err(err) => CapResponse::err(CapErrorCode::Invalid, format!("invalid request: {err}")),
         };
-        if write_response(&mut write_half, &resp).await.is_err() {
+        let write_res = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            res = tokio::time::timeout(
+                CAP_IO_TIMEOUT,
+                write_response(&mut write_half, &resp),
+            ) => res,
+        };
+        if !matches!(write_res, Ok(Ok(()))) {
             break;
         }
     }
@@ -399,7 +538,11 @@ fn resolve_child_for_parent(
         .map(|s| (s.id, s.name.clone(), s.spawn_state, s.attention))
 }
 
-async fn run_spawn_init(app: Arc<AppState>, plan: SpawnPlan) -> Result<String, String> {
+async fn run_spawn_init(
+    app: Arc<AppState>,
+    parent_id: SessionId,
+    plan: SpawnPlan,
+) -> Result<String, String> {
     let child_id = plan.child_id;
     let acp_cfg = plan.acp_cfg.clone();
     let cwd = plan.cwd.clone();
@@ -426,6 +569,7 @@ async fn run_spawn_init(app: Arc<AppState>, plan: SpawnPlan) -> Result<String, S
                     staged.set_session_spawn_state(child_id, Some(SpawnState::Exited))
                 })
                 .await;
+            prune_exited_children(&app, parent_id).await;
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             return Err(err.to_string());
         }
@@ -433,12 +577,25 @@ async fn run_spawn_init(app: Arc<AppState>, plan: SpawnPlan) -> Result<String, S
 
     let acp_session_id = start.handle.snapshot().await.acp_session_id;
     let acp_id_for_save = acp_session_id.clone();
-    let _ = app
+    let still_starting = app
         .mutate_and_save_async(move |staged| {
+            let Some(session) = staged.sessions().iter().find(|s| s.id == child_id) else {
+                return Err(());
+            };
+            if session.spawn_state != Some(SpawnState::Starting) {
+                return Err(());
+            }
             let _ = staged.update_session_runtime_tracking(child_id, None, Some(acp_id_for_save));
-            staged.set_session_spawn_state(child_id, Some(SpawnState::Ready))
+            staged
+                .set_session_spawn_state(child_id, Some(SpawnState::Ready))
+                .map_err(|_| ())
         })
-        .await;
+        .await
+        .is_ok();
+    if !still_starting {
+        let _ = app.acp.terminate_session(child_id).await;
+        return Err("spawned child was stopped or removed before init completed".to_owned());
+    }
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
 
     if let Some(prompt) = plan.prompt.filter(|p| !p.trim().is_empty()) {
@@ -711,7 +868,7 @@ pub async fn handle_cap_request(
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
 
             if wait == Some(true) {
-                match run_spawn_init(Arc::clone(app), plan).await {
+                match run_spawn_init(Arc::clone(app), parent_id, plan).await {
                     Ok(acp_session_id) => CapResponse::ok(serde_json::json!({
                         "handle": cap_handle,
                         "session_id": child_id,
@@ -722,9 +879,12 @@ pub async fn handle_cap_request(
                 }
             } else {
                 let app_bg = Arc::clone(app);
-                tokio::spawn(async move {
-                    let _ = run_spawn_init(app_bg, plan).await;
+                let join = tokio::spawn(async move {
+                    let _ = run_spawn_init(Arc::clone(&app_bg), parent_id, plan).await;
+                    app_bg.cap.clear_pending_spawn(child_id);
                 });
+                app.cap
+                    .register_pending_spawn(child_id, join.abort_handle());
                 CapResponse::ok(serde_json::json!({
                     "handle": cap_handle,
                     "session_id": child_id,
@@ -859,6 +1019,7 @@ pub async fn handle_cap_request(
             let Some((child_id, _, _, _)) = lookup.ok().flatten() else {
                 return CapResponse::err(CapErrorCode::NotFound, "spawned child not found");
             };
+            app.cap.abort_pending_spawn(child_id);
             let _ = app.acp.terminate_session(child_id).await;
             app.cap.clear_idle_tracker(child_id);
             let _ = app
@@ -866,6 +1027,7 @@ pub async fn handle_cap_request(
                     staged.set_session_spawn_state(child_id, Some(SpawnState::Exited))
                 })
                 .await;
+            prune_exited_children(app, parent_id).await;
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             CapResponse::ok(serde_json::json!({
                 "handle": handle,
@@ -898,6 +1060,7 @@ pub async fn cascade_stop_children(
 
     let child_ids: Vec<SessionId> = children.iter().map(|(id, _)| *id).collect();
     for &cid in &child_ids {
+        app.cap.abort_pending_spawn(cid);
         if remove_records {
             if let Some(handle) = app.acp.get(cid).await {
                 handle.mark_transcript_deleted().await;
@@ -939,6 +1102,38 @@ pub async fn cascade_stop_children(
     app.cleanup_ephemeral_session_maps(&child_ids);
 }
 
+pub async fn prune_exited_children(app: &Arc<AppState>, parent_id: SessionId) {
+    let to_prune: Vec<SessionId> = app
+        .mutate_and_save_async(
+            move |staged| -> Result<Vec<SessionId>, cockpit_core::DomainError> {
+                let mut exited: Vec<SessionId> = staged
+                    .sessions()
+                    .iter()
+                    .filter(|s| {
+                        s.parent_session_id == Some(parent_id)
+                            && s.spawn_state == Some(SpawnState::Exited)
+                    })
+                    .map(|s| s.id)
+                    .collect();
+                if exited.len() <= MAX_EXITED_CHILDREN_PER_PARENT {
+                    return Ok(Vec::new());
+                }
+                let excess = exited.len().saturating_sub(MAX_EXITED_CHILDREN_PER_PARENT);
+                exited.truncate(excess);
+                for &cid in &exited {
+                    let _ = staged.remove_session(cid);
+                }
+                Ok(exited)
+            },
+        )
+        .await
+        .unwrap_or_default();
+
+    for cid in to_prune {
+        let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, cid);
+    }
+}
+
 pub async fn run_cap_reaper(app: Arc<AppState>, mut shutdown_rx: watch::Receiver<bool>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(CAP_REAPER_INTERVAL_SECS));
     loop {
@@ -949,7 +1144,7 @@ pub async fn run_cap_reaper(app: Arc<AppState>, mut shutdown_rx: watch::Receiver
                 }
             }
             _ = ticker.tick() => {
-                let candidates: Vec<(SessionId, u64)> = app
+                let candidates: Vec<(SessionId, Option<SessionId>, u64)> = app
                     .read_state_async(|guard| {
                         guard
                             .sessions()
@@ -958,14 +1153,20 @@ pub async fn run_cap_reaper(app: Arc<AppState>, mut shutdown_rx: watch::Receiver
                                 s.parent_session_id.is_some()
                                     && s.spawn_state == Some(SpawnState::Ready)
                             })
-                            .map(|s| (s.id, s.spawn_ttl_secs.unwrap_or(DEFAULT_SPAWN_TTL_SECS)))
+                            .map(|s| {
+                                (
+                                    s.id,
+                                    s.parent_session_id,
+                                    s.spawn_ttl_secs.unwrap_or(DEFAULT_SPAWN_TTL_SECS),
+                                )
+                            })
                             .collect()
                     })
                     .await
                     .unwrap_or_default();
 
                 let mut expired = Vec::new();
-                for (sid, ttl_secs) in candidates {
+                for (sid, parent_id, ttl_secs) in candidates {
                     let Some(handle) = app.acp.get(sid).await else {
                         app.cap.clear_idle_tracker(sid);
                         continue;
@@ -974,12 +1175,13 @@ pub async fn run_cap_reaper(app: Arc<AppState>, mut shutdown_rx: watch::Receiver
                     let is_idle = snap.status == "idle" && snap.pending_permissions.is_empty();
                     if let Some(elapsed) = app.cap.touch_idle_tracker(sid, is_idle) {
                         if elapsed >= Duration::from_secs(ttl_secs) {
-                            expired.push(sid);
+                            expired.push((sid, parent_id));
                         }
                     }
                 }
 
-                for sid in expired {
+                for (sid, parent_id) in expired {
+                    app.cap.abort_pending_spawn(sid);
                     let _ = app.acp.terminate_session(sid).await;
                     app.cap.clear_idle_tracker(sid);
                     let _ = app
@@ -987,6 +1189,9 @@ pub async fn run_cap_reaper(app: Arc<AppState>, mut shutdown_rx: watch::Receiver
                             staged.set_session_spawn_state(sid, Some(SpawnState::Exited))
                         })
                         .await;
+                    if let Some(pid) = parent_id {
+                        prune_exited_children(&app, pid).await;
+                    }
                     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
                 }
             }
@@ -1029,13 +1234,17 @@ pub fn send_cap_request_blocking(
         .map_err(|e| format!("write error: {e}"))?;
     stream.flush().map_err(|e| format!("flush error: {e}"))?;
 
-    let mut reader = BufReader::new(stream);
+    let reader = BufReader::new(stream);
+    let mut bounded = reader.take(MAX_CAP_RESPONSE_BYTES);
     let mut line = String::new();
-    let n = reader
+    let n = bounded
         .read_line(&mut line)
         .map_err(|e| format!("read error: {e}"))?;
     if n == 0 {
         return Err("capability socket closed without response".to_owned());
+    }
+    if !line.ends_with('\n') && u64::try_from(n).unwrap_or(u64::MAX) >= MAX_CAP_RESPONSE_BYTES {
+        return Err("capability response exceeded maximum size".to_owned());
     }
     serde_json::from_str::<CapResponse>(line.trim())
         .map_err(|e| format!("invalid response JSON: {e}"))

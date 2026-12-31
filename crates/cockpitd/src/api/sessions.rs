@@ -733,6 +733,7 @@ pub async fn delete_session(
     let session_id = SessionId(raw_id);
     let lock = app.session_lifecycle_lock(session_id);
     let _guard = lock.lock().await;
+    app.cap.unbind_sessions(&[session_id]);
     crate::cap::cascade_stop_children(&app, session_id, true).await;
     let removed = app
         .mutate_and_save_async(move |guard| -> Result<(WorkspaceId, bool), DomainError> {
@@ -1306,6 +1307,7 @@ pub async fn suspend_session(
     }
 
     let now = now_unix_secs();
+    app.cap.unbind_sessions(&[session_id]);
     crate::cap::cascade_stop_children(&app, session_id, false).await;
     app.mutate_and_save_async(move |guard| guard.suspend_session(session_id, now).map(|_| ()))
         .await?;
@@ -1768,6 +1770,7 @@ pub async fn fork_session(
 
     let mut parent_suspended = false;
     if mode == ForkMode::Checkpoint && src.is_live {
+        app.cap.unbind_sessions(&[source_id]);
         crate::cap::cascade_stop_children(&app, source_id, false).await;
         let now = now_unix_secs();
         match app
@@ -2078,6 +2081,7 @@ pub async fn archive_session(
     }
 
     if was_live {
+        app.cap.unbind_sessions(&[session_id]);
         crate::cap::cascade_stop_children(&app, session_id, true).await;
         if live_kind == Some(SessionKind::Acp) {
             let _ = app.acp.terminate_session(session_id).await;

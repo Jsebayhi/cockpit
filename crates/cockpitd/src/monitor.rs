@@ -373,6 +373,9 @@ pub(crate) async fn handle_dead_pane(
             Ok::<_, std::convert::Infallible>(())
         })
         .await;
+    let remove_children = !matches!(action, cockpit_core::ExitCodeAction::Suspend);
+    app.cap.unbind_sessions(&[sid]);
+    crate::cap::cascade_stop_children(app, sid, remove_children).await;
     app.cleanup_ephemeral_session_maps(&[sid]);
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     true
@@ -431,6 +434,8 @@ pub async fn reconcile_exited_session(
                 session_id = ?session_id,
                 "tmux session disappeared unexpectedly; auto-suspended"
             );
+            app.cap.unbind_sessions(&[session_id]);
+            crate::cap::cascade_stop_children(app, session_id, false).await;
             app.cleanup_ephemeral_session_maps(&[session_id]);
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             true
@@ -507,6 +512,10 @@ pub async fn poll_sessions_once(
                     count = missing_ids.len(),
                     "tmux sessions disappeared unexpectedly at runtime; auto-suspended"
                 );
+                app.cap.unbind_sessions(&missing_ids);
+                for &sid in &missing_ids {
+                    crate::cap::cascade_stop_children(app, sid, false).await;
+                }
                 app.cleanup_ephemeral_session_maps(&missing_ids);
                 app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             }
