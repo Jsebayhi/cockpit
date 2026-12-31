@@ -633,9 +633,14 @@ impl AcpHandle {
             DispatcherProcess::Direct(proc),
         );
 
+        let mut init_guard = InitShutdownGuard::new(handle.clone());
         let warnings = match init_acp_session(&handle, &args, &cwd_str, &reader_tx).await {
-            Ok(warnings) => warnings,
+            Ok(warnings) => {
+                init_guard.disarm();
+                warnings
+            }
             Err(err) => {
+                init_guard.disarm();
                 handle.shutdown().await;
                 return Err(err);
             }
@@ -759,9 +764,14 @@ impl AcpHandle {
             DispatcherProcess::Shim,
         );
 
+        let mut init_guard = InitShutdownGuard::new(handle.clone());
         let warnings = match init_acp_session(&handle, &args, &cwd_str, &reader_tx).await {
-            Ok(warnings) => warnings,
+            Ok(warnings) => {
+                init_guard.disarm();
+                warnings
+            }
             Err(err) => {
+                init_guard.disarm();
                 handle.shutdown().await;
                 return Err(err);
             }
@@ -1983,6 +1993,32 @@ fn validate_acp_session_id(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_owned())
+}
+
+struct InitShutdownGuard {
+    handle: Option<AcpHandle>,
+}
+
+impl InitShutdownGuard {
+    fn new(handle: AcpHandle) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.handle = None;
+    }
+}
+
+impl Drop for InitShutdownGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            tokio::spawn(async move {
+                handle.shutdown().await;
+            });
+        }
+    }
 }
 
 async fn init_acp_session(

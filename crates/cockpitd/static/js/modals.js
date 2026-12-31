@@ -1129,7 +1129,10 @@ export async function submitWorkspace() {
   await refreshState();
 }
 
+let sessionSubmitInFlight = false;
+
 export async function submitSession() {
+  if (sessionSubmitInFlight) return;
   const workspace_id = document.getElementById("sess-ws").value;
   const activeKindBtn = document.querySelector("#sess-kind-toggle .seg-btn.active");
   const kind = activeKindBtn?.dataset?.arg === "acp" ? "acp" : "tmux";
@@ -1161,23 +1164,40 @@ export async function submitSession() {
   const topCommand = kind === "acp" ? "" : command;
   const topArgs = kind === "acp" ? [] : args;
 
-  if (document.getElementById("chk-save-profile").checked) {
-    const pname = document.getElementById("save-profile-name").value.trim() || name;
-    await api("/api/v1/profiles", {
+  sessionSubmitInFlight = true;
+  const btn = document.getElementById("btn-submit-session");
+  const origText = btn ? btn.textContent : "Launch Session";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = kind === "acp" ? "⏳ Starting ACP…" : "⏳ Starting…";
+  }
+  try {
+    if (document.getElementById("chk-save-profile").checked) {
+      const pname = document.getElementById("save-profile-name").value.trim() || name;
+      await api("/api/v1/profiles", {
+        method: "POST",
+        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
+      });
+    }
+    const created = await api("/api/v1/sessions", {
       method: "POST",
-      body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on }),
+      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
     });
+    if (created && created.session_id) {
+      setClientSession(created.session_id);
+    }
+    closeModals();
+    await refreshState();
+    setMobilePane("terminal");
+  } catch (err) {
+    alert(`Failed to launch session: ${err?.message || err}`);
+  } finally {
+    sessionSubmitInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
-  const created = await api("/api/v1/sessions", {
-    method: "POST",
-    body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
-  });
-  if (created && created.session_id) {
-    setClientSession(created.session_id);
-  }
-  closeModals();
-  await refreshState();
-  setMobilePane("terminal");
 }
 
 let sessionSettingsSeq = 0;

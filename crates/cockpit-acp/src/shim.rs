@@ -242,11 +242,12 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
     let (terminate_tx, mut terminate_rx) = mpsc::channel::<()>(1);
     let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel::<Option<i32>>();
 
+    let (kill_child_tx, kill_child_rx) = tokio::sync::oneshot::channel::<()>();
     let (stdout_eof_tx, stdout_eof_rx) = tokio::sync::oneshot::channel::<()>();
     let mut stdout_eof_rx = Some(stdout_eof_rx);
     spawn_child_stdout_task(stdout, Arc::clone(&state), stdout_eof_tx);
     spawn_child_stderr_task(stderr, Arc::clone(&state));
-    spawn_child_wait_task(child, Arc::clone(&state), exit_tx);
+    let wait_handle = spawn_child_wait_task(child, Arc::clone(&state), exit_tx, kill_child_rx);
 
     let mut next_client_id = 1_u64;
     let mut exit_grace: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
@@ -341,6 +342,8 @@ pub async fn run_acp_shim(config: AcpShimConfig) -> Result<(), String> {
         {
             drop(guard.take());
         }
+        let _ = kill_child_tx.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(1), wait_handle).await;
     }
     let _ = std::fs::remove_file(&config.socket_path);
     Ok(())
@@ -448,16 +451,24 @@ fn spawn_child_wait_task(
     mut child: Child,
     state: Arc<Mutex<ShimState>>,
     exit_tx: tokio::sync::oneshot::Sender<Option<i32>>,
-) {
+    kill_rx: tokio::sync::oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let exit_code = child.wait().await.ok().and_then(|s| s.code());
+        let exit_code = tokio::select! {
+            res = child.wait() => res.ok().and_then(|s| s.code()),
+            _ = kill_rx => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                None
+            }
+        };
         {
             let mut guard = state.lock().await;
             guard.exited = true;
             guard.exit_code = exit_code;
         }
         let _ = exit_tx.send(exit_code);
-    });
+    })
 }
 
 fn spawn_client_handler(
