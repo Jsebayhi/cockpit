@@ -4,6 +4,10 @@
   display: none !important;
 }
 
+.acp-mob-kb-dock {
+  display: none;
+}
+
 .pane-mode-acp #acp-wrap {
   display: flex;
 }
@@ -1238,5 +1242,58 @@
 
   .acp-send-btn {
     margin-left: auto;
+  }
+
+  .pane-mode-acp .acp-mob-kb-dock {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  .acp-touch-bar-extra {
+    display: none;
+    gap: 4px;
+    padding: 5px 6px 2px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .acp-mob-kb-dock.expanded .acp-touch-bar-extra {
+    display: flex;
+  }
+
+  .acp-touch-bar-extra button {
+    flex: 1;
+    min-height: 38px;
+    padding: 6px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 7px;
+    text-align: center;
+  }
+
+  .acp-touch-bar {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+    padding: 5px 6px;
+    overflow: hidden;
+  }
+
+  .acp-touch-bar button {
+    padding: 7px 2px;
+    font-size: 12px;
+    font-weight: 600;
+    min-height: 38px;
+    text-align: center;
+    border-radius: 7px;
+  }
+
+  .acp-touch-bar button.ctrl-armed,
+  .acp-touch-bar-extra button.ctrl-armed {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: #fff;
   }
 }

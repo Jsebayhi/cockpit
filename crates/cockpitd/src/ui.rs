@@ -203,6 +203,10 @@ fn lookup_embedded_asset(rel_path: &str) -> Option<(&'static str, &'static str)>
             "text/javascript; charset=utf-8",
             include_str!("../static/js/acp-commands.js"),
         ),
+        "js/acp-keybar.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../static/js/acp-keybar.js"),
+        ),
         "js/acp.js" => (
             "text/javascript; charset=utf-8",
             include_str!("../static/js/acp.js"),
