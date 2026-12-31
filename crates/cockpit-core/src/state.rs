@@ -1109,19 +1109,27 @@ impl CockpitState {
         session_id: SessionId,
         allowed: Vec<ProfileId>,
     ) -> Result<(), DomainError> {
-        let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
-            return Err(DomainError::SessionNotFound {
-                session: session_id,
-            });
-        };
         let mut deduped = Vec::with_capacity(allowed.len());
         for pid in allowed {
             if !deduped.contains(&pid) {
                 deduped.push(pid);
             }
         }
-        meta.allowed_spawn_profiles = deduped;
-        Ok(())
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.allowed_spawn_profiles = deduped;
+            return Ok(());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.allowed_spawn_profiles = deduped;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
     }
 
     pub fn set_session_spawn_lineage(

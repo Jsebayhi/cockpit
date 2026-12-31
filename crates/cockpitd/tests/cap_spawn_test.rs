@@ -1026,3 +1026,116 @@ async fn exited_children_are_pruned_beyond_limit() -> Result<(), Box<dyn std::er
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn dynamic_runtime_settings_toggles_cap_socket_and_enforces_depth_limit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("dyn-settings", Vec::new())?;
+    let ws_id = h
+        .app
+        .read_state_async(|g| g.workspaces().first().map(Workspace::id))
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("missing workspace")?;
+    let script_path = h.tmp.path().join("mock_acp_cap.sh");
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/sessions")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "workspace_id": ws_id.0,
+                "kind": "acp",
+                "name": "dyn-parent",
+                "acp": {
+                    "command": script_path.to_string_lossy(),
+                    "args": []
+                },
+                "allowed_spawn_profiles": []
+            })
+            .to_string(),
+        ))?;
+    let create_resp = h.router.clone().oneshot(create_req).await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let create_body = axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await?;
+    let create_json: Value = serde_json::from_slice(&create_body)?;
+    let parent_id = SessionId(Uuid::parse_str(
+        create_json
+            .get("session_id")
+            .and_then(Value::as_str)
+            .ok_or("missing session_id")?,
+    )?);
+
+    let sock_path = h.app.cap.socket_path(parent_id).ok_or("missing cap sock")?;
+    assert!(!h.app.cap.is_bound(parent_id));
+    assert!(!sock_path.exists());
+
+    let enable_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", parent_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "allowed_spawn_profiles": [h.gcli_profile_id.0, h.gcli_profile_id.0]
+            })
+            .to_string(),
+        ))?;
+    let enable_resp = h.router.clone().oneshot(enable_req).await?;
+    assert_eq!(enable_resp.status(), StatusCode::NO_CONTENT);
+    assert!(h.app.cap.is_bound(parent_id));
+    assert!(sock_path.exists());
+
+    let sock_for_spawn = sock_path.clone();
+    let gcli_str = h.gcli_profile_id.0.to_string();
+    let spawn_resp = tokio::task::spawn_blocking(move || {
+        send_cap_request_blocking(
+            &sock_for_spawn,
+            &CapRequest::Spawn {
+                profile: gcli_str,
+                name: Some("dyn-child".to_owned()),
+                cwd: None,
+                prompt: None,
+                wait: Some(true),
+            },
+        )
+    })
+    .await??;
+    let child_session_id = response_data(&spawn_resp)?
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or("missing child session_id")?
+        .to_owned();
+
+    let child_deny_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{child_session_id}/settings"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "allowed_spawn_profiles": [h.gcli_profile_id.0]
+            })
+            .to_string(),
+        ))?;
+    let child_deny_resp = h.router.clone().oneshot(child_deny_req).await?;
+    assert_eq!(child_deny_resp.status(), StatusCode::BAD_REQUEST);
+
+    let disable_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", parent_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "allowed_spawn_profiles": []
+            })
+            .to_string(),
+        ))?;
+    let disable_resp = h.router.clone().oneshot(disable_req).await?;
+    assert_eq!(disable_resp.status(), StatusCode::NO_CONTENT);
+    assert!(!h.app.cap.is_bound(parent_id));
+    assert!(!sock_path.exists());
+    Ok(())
+}

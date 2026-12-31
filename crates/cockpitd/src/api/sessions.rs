@@ -11,8 +11,8 @@ use axum::{Extension, Json};
 use cockpit_core::{
     default_notify_on, AcpProfileConfig, AgentBehavior, ArchivedFrom, ArchivedSession,
     AttentionState, ClientId, DomainError, ImagePasteMode, NavigationContext, NavigationContextId,
-    RecoverableSession, ResumeReadiness, SessionId, SessionKind, ViewportGeometry, ViewportLease,
-    WorkspaceId,
+    ProfileId, RecoverableSession, ResumeReadiness, SessionId, SessionKind, ViewportGeometry,
+    ViewportLease, WorkspaceId,
 };
 use cockpit_session::SessionLaunchConfig;
 use futures_util::{SinkExt, StreamExt};
@@ -259,15 +259,15 @@ pub async fn create_session(
             normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
         let env_for_save = req.env.clone();
         let mut env_for_launch = req.env;
+        if let Some(sock_path) = app.cap.socket_path(session_id) {
+            env_for_launch.insert(
+                "COCKPIT_CAP_SOCKET".to_owned(),
+                sock_path.to_string_lossy().into_owned(),
+            );
+        }
         let bound_cap_sock = if crate::cap::should_bind_cap_socket(0, &allowed_spawn_profiles) {
             match app.cap.bind_session(&app, session_id) {
-                Ok(sock_path) => {
-                    env_for_launch.insert(
-                        "COCKPIT_CAP_SOCKET".to_owned(),
-                        sock_path.to_string_lossy().into_owned(),
-                    );
-                    Some(sock_path)
-                }
+                Ok(sock_path) => Some(sock_path),
                 Err(err) => {
                     tracing::warn!(session_id = ?session_id, error = %err, "failed to bind cap socket");
                     None
@@ -420,7 +420,9 @@ pub async fn create_session(
     } else {
         None
     };
-    let cap_socket_for_launch = bound_cap_sock.clone();
+    let cap_socket_for_launch = bound_cap_sock
+        .clone()
+        .or_else(|| app.cap.socket_path(session_id));
     if let Err(err) = app
         .with_runtime_async(move |rt| {
             rt.launch_session(SessionLaunchConfig {
@@ -569,6 +571,18 @@ pub struct SessionRuntimeSettingsRequest {
     pub detect_idle_silence: Option<bool>,
     pub exit_policy: Option<cockpit_core::ExitCodePolicy>,
     pub notify_on: Option<Vec<AttentionState>>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Option<Vec<ProfileId>>,
+}
+
+fn dedup_profile_ids(raw: Vec<ProfileId>) -> Vec<ProfileId> {
+    let mut deduped = Vec::with_capacity(raw.len());
+    for pid in raw {
+        if !deduped.contains(&pid) {
+            deduped.push(pid);
+        }
+    }
+    deduped
 }
 
 pub async fn update_session_settings(
@@ -589,6 +603,7 @@ pub async fn update_session_settings(
         }
     }
     let notify_on_req = req.notify_on.clone().map(normalize_notify_on).transpose()?;
+    let allowed_spawn_req = req.allowed_spawn_profiles.clone().map(dedup_profile_ids);
     if let Some(ref globs) = req.detect_fd_globs {
         if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
             return Err(ApiError::new(
@@ -616,50 +631,92 @@ pub async fn update_session_settings(
 
     let req_state = req.clone();
     let notify_state = notify_on_req.clone();
+    let allowed_state = allowed_spawn_req.clone();
     match app
-        .mutate_and_save_async(move |guard| -> Result<(), DomainError> {
-            let current = guard
-                .sessions()
-                .iter()
-                .find(|s| s.id == session_id)
-                .map(|s| {
-                    (
-                        s.supports_image_paste,
-                        s.image_paste_mode,
-                        s.agent.clone(),
-                        s.notify_on.clone(),
-                    )
-                })
-                .or_else(|| {
-                    guard
-                        .suspended_sessions()
-                        .iter()
-                        .find(|s| s.session.id == session_id)
-                        .map(|s| {
+        .mutate_and_save_async(
+            move |guard| -> Result<Option<(u8, Vec<ProfileId>)>, ApiError> {
+                let live_meta = guard.sessions().iter().find(|s| s.id == session_id);
+                let suspended_meta = guard
+                    .suspended_sessions()
+                    .iter()
+                    .find(|s| s.session.id == session_id);
+                let (current, is_live, spawn_depth, has_parent, current_allowed) =
+                    if let Some(s) = live_meta {
+                        (
+                            (
+                                s.supports_image_paste,
+                                s.image_paste_mode,
+                                s.agent.clone(),
+                                s.notify_on.clone(),
+                            ),
+                            true,
+                            s.spawn_depth,
+                            s.parent_session_id.is_some(),
+                            s.allowed_spawn_profiles.clone(),
+                        )
+                    } else if let Some(s) = suspended_meta {
+                        (
                             (
                                 s.session.supports_image_paste,
                                 s.session.image_paste_mode,
                                 s.session.agent.clone(),
                                 s.session.notify_on.clone(),
-                            )
-                        })
-                })
-                .ok_or(DomainError::SessionNotFound {
-                    session: session_id,
-                })?;
-            guard.update_session_runtime_settings(
-                session_id,
-                merge_runtime_settings(req_state, notify_state, current),
-            )
-        })
+                            ),
+                            false,
+                            u8::from(s.session.parent_session_id.is_some()),
+                            s.session.parent_session_id.is_some(),
+                            s.session.allowed_spawn_profiles.clone(),
+                        )
+                    } else {
+                        return Err(DomainError::SessionNotFound {
+                            session: session_id,
+                        }
+                        .into());
+                    };
+                if let Some(ref next_allowed) = allowed_state {
+                    if (spawn_depth > 0 || has_parent) && !next_allowed.is_empty() {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "sub-agent sessions cannot spawn nested sub-agents",
+                        ));
+                    }
+                }
+                guard.update_session_runtime_settings(
+                    session_id,
+                    merge_runtime_settings(req_state, notify_state, current),
+                )?;
+                let final_allowed = if let Some(next_allowed) = allowed_state {
+                    guard.set_session_allowed_spawn_profiles(session_id, next_allowed.clone())?;
+                    next_allowed
+                } else {
+                    current_allowed
+                };
+                Ok(is_live.then_some((spawn_depth, final_allowed)))
+            },
+        )
         .await
     {
-        Ok(()) => {
+        Ok(live_cap_state) => {
+            if let Some((depth, final_allowed)) = live_cap_state {
+                if crate::cap::should_bind_cap_socket(depth, &final_allowed) {
+                    if !app.cap.is_bound(session_id) {
+                        if let Err(err) = app.cap.bind_session(&app, session_id) {
+                            tracing::warn!(
+                                session_id = ?session_id,
+                                error = %err,
+                                "failed to bind cap socket on runtime settings update"
+                            );
+                        }
+                    }
+                } else {
+                    app.cap.unbind_sessions(&[session_id]);
+                }
+            }
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             return Ok(StatusCode::NO_CONTENT);
         }
-        Err(e) => {
-            let err: ApiError = e.into();
+        Err(err) => {
+            let err: ApiError = err.into();
             if err.status != StatusCode::NOT_FOUND {
                 return Err(err);
             }
@@ -667,27 +724,42 @@ pub async fn update_session_settings(
     }
 
     let archives = Arc::clone(&app.archives);
-    let found = tokio::task::spawn_blocking(move || {
+    let found = tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
         let mut guard = archives
             .lock()
-            .map_err(|_| std::io::Error::other("archive lock poisoned"))?;
+            .map_err(|_| ApiError::internal("archive lock poisoned"))?;
         let Some(entry) = guard.get(session_id) else {
-            return Ok::<_, std::io::Error>(false);
+            return Ok(false);
         };
+        if let Some(ref next_allowed) = allowed_spawn_req {
+            if entry.session.parent_session_id.is_some() && !next_allowed.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "sub-agent sessions cannot spawn nested sub-agents",
+                ));
+            }
+        }
         let current = (
             entry.session.supports_image_paste,
             entry.session.image_paste_mode,
             entry.session.agent.clone(),
             entry.session.notify_on.clone(),
         );
-        guard.update_runtime_settings(
-            session_id,
-            merge_runtime_settings(req, notify_on_req, current),
-        )
+        guard
+            .update_runtime_settings(
+                session_id,
+                merge_runtime_settings(req, notify_on_req, current),
+            )
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        if let Some(next_allowed) = allowed_spawn_req {
+            guard
+                .update_allowed_spawn_profiles(session_id, next_allowed)
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+        }
+        Ok(true)
     })
     .await
-    .map_err(|e| ApiError::internal(e.to_string()))?
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    .map_err(|e| ApiError::internal(e.to_string()))??;
     if !found {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
     }
@@ -944,15 +1016,17 @@ pub(crate) async fn launch_and_register_recoverable(
         }
         let dir_for_save = resolved_dir.to_string_lossy().into_owned();
         let mut env_for_launch = rec.env.clone();
+        if rec.parent_session_id.is_none() {
+            if let Some(sock_path) = app.cap.socket_path(sid) {
+                env_for_launch.insert(
+                    "COCKPIT_CAP_SOCKET".to_owned(),
+                    sock_path.to_string_lossy().into_owned(),
+                );
+            }
+        }
         let bound_cap_sock = if should_bind_cap {
             match app.cap.bind_session(app, sid) {
-                Ok(sock_path) => {
-                    env_for_launch.insert(
-                        "COCKPIT_CAP_SOCKET".to_owned(),
-                        sock_path.to_string_lossy().into_owned(),
-                    );
-                    Some(sock_path)
-                }
+                Ok(sock_path) => Some(sock_path),
                 Err(err) => {
                     tracing::warn!(session_id = ?sid, error = %err, "failed to bind cap socket on resume");
                     None
@@ -1096,7 +1170,13 @@ pub(crate) async fn launch_and_register_recoverable(
     } else {
         None
     };
-    let cap_socket_for_launch = bound_cap_sock.clone();
+    let cap_socket_for_launch = bound_cap_sock.clone().or_else(|| {
+        if rec.parent_session_id.is_none() {
+            app.cap.socket_path(sid)
+        } else {
+            None
+        }
+    });
     if let Err(err) = app
         .with_runtime_async(move |rt| {
             rt.launch_session(SessionLaunchConfig {
@@ -1684,15 +1764,15 @@ pub async fn fork_session(
 
     let mut env_for_launch = src.env.clone();
     crate::cap::strip_cockpit_env_keys(&mut env_for_launch);
+    if let Some(sock_path) = app.cap.socket_path(new_session_id) {
+        env_for_launch.insert(
+            "COCKPIT_CAP_SOCKET".to_owned(),
+            sock_path.to_string_lossy().into_owned(),
+        );
+    }
     let bound_cap_sock = if crate::cap::should_bind_cap_socket(0, &src.allowed_spawn_profiles) {
         match app.cap.bind_session(&app, new_session_id) {
-            Ok(sock_path) => {
-                env_for_launch.insert(
-                    "COCKPIT_CAP_SOCKET".to_owned(),
-                    sock_path.to_string_lossy().into_owned(),
-                );
-                Some(sock_path)
-            }
+            Ok(sock_path) => Some(sock_path),
             Err(err) => {
                 tracing::warn!(session_id = ?new_session_id, error = %err, "failed to bind cap socket on fork");
                 None

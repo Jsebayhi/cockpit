@@ -358,6 +358,7 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
     document.getElementById("sess-name").value = "shell";
     writeAgentBehaviorFields("sess-agent", null);
     renderNotifyTriggerChips("sess-notify-chips", DEFAULT_NOTIFY_ON);
+    renderSpawnProfilesChecklist("sess-spawn-profiles-list", []);
     const acpModel = document.getElementById("sess-acp-model");
     const acpMode = document.getElementById("sess-acp-mode");
     const acpThought = document.getElementById("sess-acp-thought");
@@ -543,6 +544,7 @@ export function applyPreset(preset) {
   document.getElementById("sess-image-paste-mode").value = preset.image_paste_mode || "auto";
   writeAgentBehaviorFields("sess-agent", preset.agent);
   renderNotifyTriggerChips("sess-notify-chips", preset.notify_on || DEFAULT_NOTIFY_ON);
+  renderSpawnProfilesChecklist("sess-spawn-profiles-list", preset.allowed_spawn_profiles || []);
   if (preset.default_dir) {
     document.getElementById("sess-workdir").value = preset.default_dir;
   } else {
@@ -987,8 +989,8 @@ export function setProfileFormKind(kind) {
   toggleDisplay(document.getElementById("prof-agent-details"), isAcp);
 }
 
-function renderSpawnProfilesChecklist(selectedIds) {
-  const list = document.getElementById("prof-spawn-profiles-list");
+function renderSpawnProfilesChecklist(containerId, selectedIds) {
+  const list = document.getElementById(containerId);
   if (!list) return;
   list.innerHTML = "";
   const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
@@ -1012,8 +1014,8 @@ function renderSpawnProfilesChecklist(selectedIds) {
   }
 }
 
-function collectSpawnProfilesChecklist() {
-  const list = document.getElementById("prof-spawn-profiles-list");
+function collectSpawnProfilesChecklist(containerId) {
+  const list = document.getElementById(containerId);
   if (!list) return [];
   return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
 }
@@ -1050,7 +1052,7 @@ export function openProfileForm(profile) {
     writeAgentBehaviorFields("prof-agent", profile.agent);
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
-    renderSpawnProfilesChecklist(profile.allowed_spawn_profiles || []);
+    renderSpawnProfilesChecklist("prof-spawn-profiles-list", profile.allowed_spawn_profiles || []);
     setProfileFormKind(kind);
   } else {
     editIdEl.dataset.acp = "";
@@ -1072,7 +1074,7 @@ export function openProfileForm(profile) {
     document.getElementById("prof-image-paste-mode").value = "auto";
     writeAgentBehaviorFields("prof-agent", null);
     renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
-    renderSpawnProfilesChecklist([]);
+    renderSpawnProfilesChecklist("prof-spawn-profiles-list", []);
     setProfileFormKind("tmux");
   }
 }
@@ -1115,7 +1117,7 @@ export async function saveProfileForm() {
     image_paste_mode: document.getElementById("prof-image-paste-mode").value || "auto",
     agent: readAgentBehaviorFields("prof-agent"),
     notify_on: readNotifyTriggerChips("prof-notify-chips"),
-    allowed_spawn_profiles: collectSpawnProfilesChecklist(),
+    allowed_spawn_profiles: collectSpawnProfilesChecklist("prof-spawn-profiles-list"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -1197,13 +1199,7 @@ export async function submitSession() {
     : null;
   const topCommand = kind === "acp" ? "" : command;
   const topArgs = kind === "acp" ? [] : args;
-  const activeProfileId = document.querySelector("#preset-pills .preset-pill.active")?.dataset?.profileId || null;
-  const activeProfile = activeProfileId
-    ? (store.appState?.profiles || []).find((p) => p.id === activeProfileId) || null
-    : null;
-  const allowed_spawn_profiles = Array.isArray(activeProfile?.allowed_spawn_profiles)
-    ? activeProfile.allowed_spawn_profiles
-    : [];
+  const allowed_spawn_profiles = collectSpawnProfilesChecklist("sess-spawn-profiles-list");
 
   sessionSubmitInFlight = true;
   const btn = document.getElementById("btn-submit-session");
@@ -1282,6 +1278,14 @@ export async function openSessionSettingsModalFor(sessionId, kind = "live", init
   document.getElementById("live-sess-kind").value = kind;
   document.getElementById("session-settings-title").textContent = `⚙️ Session Settings: ${sess.name}`;
   renderNotifyTriggerChips("live-sess-notify-chips", sess.notify_on || DEFAULT_NOTIFY_ON);
+  const spawnSection = document.getElementById("live-sess-spawn-profiles-section");
+  const isSubAgent = (sess.spawn_depth || 0) > 0 || Boolean(sess.parent_session_id);
+  if (spawnSection) {
+    spawnSection.style.display = isSubAgent ? "none" : "";
+  }
+  if (!isSubAgent) {
+    renderSpawnProfilesChecklist("live-sess-spawn-profiles-list", sess.allowed_spawn_profiles || []);
+  }
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
   writeAgentBehaviorFields("live-sess", sess.agent, false);
@@ -1458,14 +1462,19 @@ export async function saveSessionSettings(applyAction = false) {
   const canSuspend = sessionSettingsTarget?.id === sessId ? sessionSettingsTarget.canSuspend : false;
   const agent = readAgentBehaviorFields("live-sess", false);
   const notify_on = readNotifyTriggerChips("live-sess-notify-chips");
+  const patchBody = {
+    supports_image_paste: document.getElementById("live-sess-image-paste").checked,
+    image_paste_mode: document.getElementById("live-sess-image-paste-mode").value || "auto",
+    notify_on,
+    ...agent,
+  };
+  const spawnSection = document.getElementById("live-sess-spawn-profiles-section");
+  if (spawnSection && spawnSection.style.display !== "none") {
+    patchBody.allowed_spawn_profiles = collectSpawnProfilesChecklist("live-sess-spawn-profiles-list");
+  }
   await api(`/api/v1/sessions/${sessId}/settings`, {
     method: "PATCH",
-    body: JSON.stringify({
-      supports_image_paste: document.getElementById("live-sess-image-paste").checked,
-      image_paste_mode: document.getElementById("live-sess-image-paste-mode").value || "auto",
-      notify_on,
-      ...agent,
-    }),
+    body: JSON.stringify(patchBody),
   });
   if (sessionSettingsEnvLoaded) {
     const env = collectEnvRows("live-sess-env-rows");

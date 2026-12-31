@@ -790,6 +790,11 @@
           <div class="field"><label>Ready Title Cues</label><textarea id="sess-agent-ready-cues" rows="2" placeholder="Ready"></textarea></div>
         </div>
       </details>
+      <div id="sess-spawn-profiles-section" class="field">
+        <label>Allowed Sub-Agent Profiles (ACP)</label>
+        <div id="sess-spawn-profiles-list" class="spawn-profiles-checklist"></div>
+        <div class="hint">Pre-filled from the selected profile. Only checked ACP profiles can be spawned by this session via <code>cockpitd ctl</code>.</div>
+      </div>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" data-change-action="save-profile-toggle" />
         Save configuration as reusable profile preset
@@ -971,6 +976,11 @@
       </div>
       <div id="session-settings-pane-runtime" class="settings-tab-pane active">
         <div id="live-sess-notify-chips"></div>
+        <div id="live-sess-spawn-profiles-section" class="field">
+          <label>Allowed Sub-Agent Profiles (ACP)</label>
+          <div id="live-sess-spawn-profiles-list" class="spawn-profiles-checklist"></div>
+          <div class="hint">Changes take effect immediately on live sessions (sessions launched before this upgrade require one restart/resume to receive <code>COCKPIT_CAP_SOCKET</code>).</div>
+        </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="live-sess-image-paste" />
           Supports image pasting (enables Whiteboard)

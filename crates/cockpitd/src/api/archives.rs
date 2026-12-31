@@ -6,7 +6,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
-    ArchivedFrom, ArchivedSession, ImagePasteMode, NavigationContextId, SessionId, WorkspaceId,
+    ArchivedFrom, ArchivedSession, ImagePasteMode, NavigationContextId, ProfileId, SessionId,
+    WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -43,6 +44,8 @@ pub struct ArchivedSessionView {
     pub image_paste_mode: ImagePasteMode,
     pub agent: cockpit_core::AgentBehavior,
     pub notify_on: Vec<cockpit_core::AttentionState>,
+    pub allowed_spawn_profiles: Vec<ProfileId>,
+    pub parent_session_id: Option<SessionId>,
     pub env_count: usize,
     pub archived_at: u64,
     pub archived_from: ArchivedFrom,
@@ -67,6 +70,8 @@ impl From<&ArchivedSession> for ArchivedSessionView {
             image_paste_mode: entry.session.image_paste_mode,
             agent: entry.session.agent.clone(),
             notify_on: entry.session.notify_on.clone(),
+            allowed_spawn_profiles: entry.session.allowed_spawn_profiles.clone(),
+            parent_session_id: entry.session.parent_session_id,
             env_count: entry.session.env.len(),
             archived_at: entry.archived_at,
             archived_from: entry.archived_from,

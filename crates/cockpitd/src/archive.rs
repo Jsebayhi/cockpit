@@ -5,7 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cockpit_core::{ArchivedSession, SessionId, WorkspaceId};
+use cockpit_core::{ArchivedSession, ProfileId, SessionId, WorkspaceId};
 
 const MAX_ARCHIVES: usize = 500;
 
@@ -116,6 +116,27 @@ impl ArchiveStore {
         entry.session.agent.detect_idle_silence = settings.detect_idle_silence;
         entry.session.agent.exit_policy = settings.exit_policy;
         entry.session.notify_on = cockpit_core::dedup_attention_states(settings.notify_on);
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
+    pub fn update_allowed_spawn_profiles(
+        &mut self,
+        id: SessionId,
+        allowed: Vec<ProfileId>,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        let mut deduped = Vec::with_capacity(allowed.len());
+        for pid in allowed {
+            if !deduped.contains(&pid) {
+                deduped.push(pid);
+            }
+        }
+        entry.session.allowed_spawn_profiles = deduped;
         crate::push::save_json_private(&self.path, &staged)?;
         self.entries = staged;
         Ok(true)

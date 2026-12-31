@@ -176,6 +176,14 @@ impl CapRegistry {
             .map(|dir| dir.join(format!("{}.sock", session_id.0)))
     }
 
+    #[must_use]
+    pub fn is_bound(&self, session_id: SessionId) -> bool {
+        self.listeners
+            .lock()
+            .map(|map| map.contains_key(&session_id))
+            .unwrap_or(false)
+    }
+
     pub fn bind_session(
         &self,
         app: &Arc<AppState>,
