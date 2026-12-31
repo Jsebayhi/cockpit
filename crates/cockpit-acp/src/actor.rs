@@ -43,7 +43,7 @@ const MAX_METADATA_ITEMS: usize = 128;
 const MAX_RING_EVENTS: usize = 512;
 const MAX_RING_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 64 * 1024;
-const MAX_AUTO_CONTINUES_ON_MAX_TOKENS: u8 = 3;
+const MAX_AUTO_CONTINUES_ON_MAX_TOKENS: u8 = 10;
 const AUTO_CONTINUE_PROMPT: &str =
     "Continue from where you left off without repeating earlier content.";
 
@@ -2975,12 +2975,15 @@ mod tests {
         assert_eq!(count_str.trim(), expected_prompts.to_string());
 
         let events = handle.events_after(0).await;
+        let expected_note = format!(
+            "Auto-continue limit reached ({MAX_AUTO_CONTINUES_ON_MAX_TOKENS}/{MAX_AUTO_CONTINUES_ON_MAX_TOKENS})"
+        );
         let hit_limit_note = events.iter().any(|e| {
             e.kind == "system_note"
                 && e.payload
                     .get("text")
                     .and_then(Value::as_str)
-                    .is_some_and(|t| t.contains("Auto-continue limit reached (3/3)"))
+                    .is_some_and(|t| t.contains(&expected_note))
         });
         assert!(hit_limit_note);
 
