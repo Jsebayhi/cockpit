@@ -25,7 +25,7 @@ pub use session::{
     acp_next_attention, default_notify_on, AcpLifecycleSignal, AcpProfileConfig, AgentBehavior,
     ArchivedFrom, ArchivedSession, AttentionState, ExitCodeAction, ExitCodePolicy, ImagePasteMode,
     RecoverableSession, ResumeReadiness, SessionKind, SessionMetadata, SessionProfile,
-    SessionRegistry, SessionRuntimeSettings, SuspendedSession,
+    SessionRegistry, SessionRuntimeSettings, SpawnState, SuspendedSession,
 };
 pub use state::{dedup_attention_states, CockpitState, STATE_SCHEMA_VERSION};
 pub use viewport::{ViewportGeometry, ViewportLease};

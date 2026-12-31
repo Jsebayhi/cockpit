@@ -431,6 +431,15 @@ pub const fn acp_next_attention(
     }
 }
 
+/// Runtime lifecycle state of a sub-agent session spawned via a capability socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnState {
+    Starting,
+    Ready,
+    Exited,
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -459,6 +468,8 @@ pub struct SessionProfile {
     pub agent: AgentBehavior,
     #[serde(default = "default_notify_on")]
     pub notify_on: Vec<AttentionState>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Vec<ProfileId>,
 }
 
 /// Live-editable runtime settings for a running session (excluding startup-only `start_extra_argv`).
@@ -524,6 +535,18 @@ pub struct SessionMetadata {
     pub resume_id: Option<String>,
     #[serde(default = "default_notify_on")]
     pub notify_on: Vec<AttentionState>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<SessionId>,
+    #[serde(default)]
+    pub spawn_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_state: Option<SpawnState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_ttl_secs: Option<u64>,
 }
 
 /// Persisted snapshot of a session interrupted by a host reboot, awaiting user restore or discard.
@@ -558,6 +581,18 @@ pub struct RecoverableSession {
     pub resume_id: Option<String>,
     #[serde(default = "default_notify_on")]
     pub notify_on: Vec<AttentionState>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<SessionId>,
+    #[serde(default)]
+    pub spawn_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_state: Option<SpawnState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_ttl_secs: Option<u64>,
 }
 
 impl From<&SessionMetadata> for RecoverableSession {
@@ -580,6 +615,12 @@ impl From<&SessionMetadata> for RecoverableSession {
             env: meta.env.clone(),
             resume_id: meta.resume_id.clone(),
             notify_on: meta.notify_on.clone(),
+            allowed_spawn_profiles: meta.allowed_spawn_profiles.clone(),
+            parent_session_id: meta.parent_session_id,
+            spawn_depth: meta.spawn_depth,
+            spawn_state: meta.spawn_state,
+            cap_handle: meta.cap_handle.clone(),
+            spawn_ttl_secs: meta.spawn_ttl_secs,
         }
     }
 }

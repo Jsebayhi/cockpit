@@ -475,6 +475,7 @@ impl CockpitState {
                     image_paste_mode: crate::ImagePasteMode::Disabled,
                     agent: crate::AgentBehavior::default(),
                     notify_on: default_notify_on(),
+                    allowed_spawn_profiles: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -494,6 +495,7 @@ impl CockpitState {
                     image_paste_mode: crate::ImagePasteMode::BracketedPath,
                     agent: crate::AgentBehavior::agy(),
                     notify_on: default_notify_on(),
+                    allowed_spawn_profiles: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -510,6 +512,7 @@ impl CockpitState {
                     image_paste_mode: crate::ImagePasteMode::AtPath,
                     agent: crate::AgentBehavior::gemini(),
                     notify_on: default_notify_on(),
+                    allowed_spawn_profiles: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -533,6 +536,7 @@ impl CockpitState {
                         AttentionState::Idle,
                         AttentionState::Errored,
                     ],
+                    allowed_spawn_profiles: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -553,6 +557,7 @@ impl CockpitState {
                         AttentionState::Idle,
                         AttentionState::Errored,
                     ],
+                    allowed_spawn_profiles: Vec::new(),
                 },
             ]);
         }
@@ -586,6 +591,7 @@ impl CockpitState {
                     AttentionState::Idle,
                     AttentionState::Errored,
                 ],
+                allowed_spawn_profiles: Vec::new(),
             },
             SessionProfile {
                 id: ProfileId::new(),
@@ -606,6 +612,7 @@ impl CockpitState {
                     AttentionState::Idle,
                     AttentionState::Errored,
                 ],
+                allowed_spawn_profiles: Vec::new(),
             },
         ]);
         true
@@ -870,6 +877,12 @@ impl CockpitState {
             env: HashMap::new(),
             resume_id: None,
             notify_on: default_notify_on(),
+            allowed_spawn_profiles: Vec::new(),
+            parent_session_id: None,
+            spawn_depth: 0,
+            spawn_state: None,
+            cap_handle: None,
+            spawn_ttl_secs: None,
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())
@@ -961,6 +974,12 @@ impl CockpitState {
                 AttentionState::Idle,
                 AttentionState::Errored,
             ],
+            allowed_spawn_profiles: Vec::new(),
+            parent_session_id: None,
+            spawn_depth: 0,
+            spawn_state: None,
+            cap_handle: None,
+            spawn_ttl_secs: None,
         });
         self.registry.set_active_session(Some(session_id));
         Ok(())

@@ -36,6 +36,8 @@ pub struct ProfilePayloadRequest {
     pub image_paste_mode: Option<ImagePasteMode>,
     pub agent: Option<AgentBehavior>,
     pub notify_on: Option<Vec<AttentionState>>,
+    #[serde(default)]
+    pub allowed_spawn_profiles: Vec<ProfileId>,
 }
 
 fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
@@ -90,6 +92,12 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
     };
     let notify_on =
         crate::api::sessions::normalize_notify_on(req.notify_on.unwrap_or_else(default_notify_on))?;
+    let mut allowed_spawn_profiles = Vec::new();
+    for pid in req.allowed_spawn_profiles {
+        if !allowed_spawn_profiles.contains(&pid) {
+            allowed_spawn_profiles.push(pid);
+        }
+    }
     Ok(SessionProfile {
         id,
         name: trimmed.to_owned(),
@@ -105,6 +113,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         image_paste_mode: req.image_paste_mode.unwrap_or(ImagePasteMode::Auto),
         agent,
         notify_on,
+        allowed_spawn_profiles,
     })
 }
 

@@ -282,6 +282,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         image_paste_mode: cockpit_core::ImagePasteMode::Auto,
         agent: cockpit_core::AgentBehavior::default(),
         notify_on: cockpit_core::default_notify_on(),
+        allowed_spawn_profiles: Vec::new(),
     };
     let pid = profile.id;
     state.add_profile(profile);
@@ -301,6 +302,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
         agent: cockpit_core::AgentBehavior::default(),
         notify_on: cockpit_core::default_notify_on(),
+        allowed_spawn_profiles: Vec::new(),
     };
     assert!(state.update_profile(updated_profile.clone()));
     assert_eq!(state.profiles().first(), Some(&updated_profile));
@@ -344,6 +346,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         image_paste_mode: cockpit_core::ImagePasteMode::Auto,
         agent: cockpit_core::AgentBehavior::default(),
         notify_on: cockpit_core::default_notify_on(),
+        allowed_spawn_profiles: Vec::new(),
     });
     assert!(mig_state.migrate_legacy_agent_configs());
     assert!(!mig_state.migrate_legacy_agent_configs());
@@ -1713,6 +1716,7 @@ fn default_acp_profiles_are_seeded_and_idempotent() {
         image_paste_mode: cockpit_core::ImagePasteMode::Disabled,
         agent: cockpit_core::AgentBehavior::default(),
         notify_on: cockpit_core::default_notify_on(),
+        allowed_spawn_profiles: Vec::new(),
     });
     assert!(legacy.ensure_default_acp_profiles());
     let commands: Vec<(&str, &[String])> = legacy
@@ -1763,6 +1767,7 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
         image_paste_mode: ImagePasteMode::Disabled,
         agent: AgentBehavior::default(),
         notify_on: cockpit_core::default_notify_on(),
+        allowed_spawn_profiles: Vec::new(),
     };
 
     let active_acp: SessionMetadata = serde_json::from_value(serde_json::json!({
@@ -1890,5 +1895,59 @@ fn acp_profile_config_deserializes_legacy_provider_and_custom_command(
     }))?;
     assert_eq!(empty_cmd_with_legacy.command, "gemini");
     assert_eq!(empty_cmd_with_legacy.args, vec!["--acp".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn spawn_allowlist_and_lineage_fields_serde_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use cockpit_core::{RecoverableSession, SessionMetadata, SpawnState};
+
+    let legacy_profile: SessionProfile = serde_json::from_value(serde_json::json!({
+        "id": ProfileId::new(),
+        "name": "Legacy",
+        "command": "bash"
+    }))?;
+    assert!(legacy_profile.allowed_spawn_profiles.is_empty());
+
+    let ws_id = WorkspaceId::new();
+    let ctx_id = NavigationContextId::new();
+    let sid = SessionId::new();
+    let parent_id = SessionId::new();
+    let worker_profile_id = ProfileId::new();
+
+    let legacy_session: SessionMetadata = serde_json::from_value(serde_json::json!({
+        "id": sid,
+        "workspace_id": ws_id,
+        "navigation_context_id": ctx_id,
+        "name": "legacy-sess",
+        "command": "bash",
+        "attention": "idle"
+    }))?;
+    assert!(legacy_session.allowed_spawn_profiles.is_empty());
+    assert_eq!(legacy_session.parent_session_id, None);
+    assert_eq!(legacy_session.spawn_depth, 0);
+    assert_eq!(legacy_session.spawn_state, None);
+    assert_eq!(legacy_session.cap_handle, None);
+    assert_eq!(legacy_session.spawn_ttl_secs, None);
+
+    let child = SessionMetadata {
+        allowed_spawn_profiles: vec![worker_profile_id],
+        parent_session_id: Some(parent_id),
+        spawn_depth: 1,
+        spawn_state: Some(SpawnState::Starting),
+        cap_handle: Some("deadbeef".to_owned()),
+        spawn_ttl_secs: Some(1800),
+        ..legacy_session
+    };
+    let round_tripped: SessionMetadata = serde_json::from_str(&serde_json::to_string(&child)?)?;
+    assert_eq!(round_tripped, child);
+
+    let rec = RecoverableSession::from(&child);
+    assert_eq!(rec.allowed_spawn_profiles, vec![worker_profile_id]);
+    assert_eq!(rec.parent_session_id, Some(parent_id));
+    assert_eq!(rec.spawn_depth, 1);
+    assert_eq!(rec.spawn_state, Some(SpawnState::Starting));
+    assert_eq!(rec.cap_handle.as_deref(), Some("deadbeef"));
+    assert_eq!(rec.spawn_ttl_secs, Some(1800));
     Ok(())
 }

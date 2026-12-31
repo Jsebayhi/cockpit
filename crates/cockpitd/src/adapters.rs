@@ -511,6 +511,12 @@ mod tests {
             env: std::collections::HashMap::new(),
             resume_id: resume_id.map(str::to_owned),
             notify_on: cockpit_core::default_notify_on(),
+            allowed_spawn_profiles: Vec::new(),
+            parent_session_id: None,
+            spawn_depth: 0,
+            spawn_state: None,
+            cap_handle: None,
+            spawn_ttl_secs: None,
         }
     }
 
@@ -682,6 +688,12 @@ mod tests {
             image_paste_mode: ImagePasteMode::AtPath,
             agent: AgentBehavior::gemini(),
             notify_on: cockpit_core::default_notify_on(),
+            allowed_spawn_profiles: Vec::new(),
+            parent_session_id: None,
+            spawn_depth: 0,
+            spawn_state: None,
+            cap_handle: None,
+            spawn_ttl_secs: None,
         };
         assert_eq!(
             resume_readiness(&rec.agent, rec.resume_id.as_deref()),
