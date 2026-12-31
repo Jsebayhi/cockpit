@@ -11,16 +11,24 @@ import { onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWh
 import { handleGlobalAcpPermissionEvent, onAcpSessionChanged } from "./acp.js";
 
 // --- API & State ---
+export const ACP_LIFECYCLE_TIMEOUT_MS = 100_000;
+
 export async function api(path, opts = {}) {
-  const ctrl = !opts.signal ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+  const { timeoutMs = 8000, ...fetchOpts } = opts;
+  const ctrl = !fetchOpts.signal && timeoutMs > 0 ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   let res;
   try {
     res = await fetch(path, {
       headers: { "Content-Type": "application/json" },
-      ...opts,
+      ...fetchOpts,
       ...(ctrl ? { signal: ctrl.signal } : {}),
     });
+  } catch (err) {
+    if (ctrl && ctrl.signal.aborted) {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
   } finally {
     if (timer) clearTimeout(timer);
   }

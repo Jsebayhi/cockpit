@@ -1,5 +1,5 @@
 import { store, isMobileViewport } from "./state.js";
-import { api, setClientSession } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, setClientSession } from "./api.js";
 import { openForkSessionModal, openSessionWizard } from "./modals.js";
 import {
   initAcpMobileKeybar,
@@ -1425,6 +1425,7 @@ async function loadAgentSessionById(targetId) {
   try {
     await api(`/api/v1/sessions/${sid}/acp/load`, {
       method: "POST",
+      timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
       body: JSON.stringify({ acp_session_id: targetId }),
     });
     if (acpState.sessionId !== sid) return;

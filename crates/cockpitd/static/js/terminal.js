@@ -1,5 +1,5 @@
 import { getSavedMobileFontSize, isMobileViewport, store } from "./state.js";
-import { api, getActiveSession, getActiveWorkspace, reconnectEventStream, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, getActiveSession, getActiveWorkspace, reconnectEventStream, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
@@ -1061,7 +1061,10 @@ export async function suspendActiveSession() {
 
 export async function restartSessionById(id) {
   try {
-    const res = await api(`/api/v1/sessions/${id}/restart`, { method: "POST" });
+    const res = await api(`/api/v1/sessions/${id}/restart`, {
+      method: "POST",
+      timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+    });
     if (res && res.session_id) {
       setClientSession(res.session_id);
     }
@@ -1085,7 +1088,10 @@ export async function restartActiveSession() {
 
 export async function resumeSuspendedSession(id) {
   closeSuspendedPopover();
-  const res = await api(`/api/v1/sessions/${id}/resume`, { method: "POST" });
+  const res = await api(`/api/v1/sessions/${id}/resume`, {
+    method: "POST",
+    timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+  });
   if (res && res.session_id) {
     setClientSession(res.session_id);
   }

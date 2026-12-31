@@ -1,5 +1,5 @@
 import { isMobileViewport, store } from "./state.js";
-import { api, countSessionsForContext, getActiveNavContext, getActiveSession, getActiveWorkspace, getCurrentNav, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, countSessionsForContext, getActiveNavContext, getActiveSession, getActiveWorkspace, getCurrentNav, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession } from "./api.js";
 import { openWhiteboard, toggleSessionImagePaste } from "./whiteboard.js";
 import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
@@ -469,7 +469,10 @@ export function openMobileSessionsSheet(tabOverride = null) {
               r.className = "mob-sheet-row";
               r.innerHTML = `<span>📦</span><span class="mob-sheet-row-main"><span class="mob-sheet-row-title">${kindPrefix}${escapeHtml(a.name)}</span><span class="mob-sheet-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(subLabel)}</span></span>`;
               const resumeArchived = async () => {
-                const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
+                const res = await api(`/api/v1/archives/${a.id}/resume`, {
+                  method: "POST",
+                  timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+                });
                 if (res && res.session_id) setClientSession(res.session_id);
                 setMobilePane("terminal");
                 await refreshState();

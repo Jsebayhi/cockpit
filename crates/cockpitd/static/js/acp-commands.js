@@ -1,5 +1,5 @@
 import { el } from "./acp-render.js";
-import { api } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api } from "./api.js";
 
 const COCKPIT_COMMANDS = [
   { name: "resume", description: "Switch or load an ACP session", source: "cockpit" },
@@ -158,6 +158,7 @@ export async function openUniversalResumeSheet(ctx) {
             try {
               const res = await api(`/api/v1/archives/${encodeURIComponent(sess.id)}/resume`, {
                 method: "POST",
+                timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
               });
               const targetId = (res && res.session_id) || sess.id;
               if (ctx.onSwitchSession) ctx.onSwitchSession(targetId);
@@ -180,7 +181,9 @@ export async function openUniversalResumeSheet(ctx) {
     agentWrap.appendChild(el("div", "mob-sheet-section", "Agent Native Sessions"));
     const loading = el("div", "acp-resume-empty", "Loading from agent…");
     agentWrap.appendChild(loading);
-    api(`/api/v1/sessions/${ctx.sessionId}/acp/sessions`)
+    api(`/api/v1/sessions/${ctx.sessionId}/acp/sessions`, {
+      timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+    })
       .then((res) => {
         clearSheetNode(agentWrap);
         agentWrap.appendChild(el("div", "mob-sheet-section", "Agent Native Sessions"));

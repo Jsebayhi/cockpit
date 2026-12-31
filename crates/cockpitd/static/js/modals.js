@@ -1,5 +1,5 @@
 import { pluginLogsCache, store } from "./state.js";
-import { api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, countSessionsForContext, getActiveSession, getActiveWorkspace, refreshState, saveNavCtxId, setClientSession } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { archiveSessionById, closeSuspendedPopover, isIdleNotificationsEnabled, restartSessionById, resumeSuspendedSession, suspendSessionById, toggleIdleNotifications } from "./terminal.js";
 import { DEFAULT_NOTIFY_ON, escapeHtml, joinLines, joinTokens, splitLines, splitTokens } from "./utils.js";
@@ -1181,6 +1181,7 @@ export async function submitSession() {
     }
     const created = await api("/api/v1/sessions", {
       method: "POST",
+      timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
       body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id }),
     });
     if (created && created.session_id) {
@@ -1375,6 +1376,7 @@ export async function submitForkSession() {
     if (workingDir) body.working_dir = workingDir;
     const res = await api(`/api/v1/sessions/${encodeURIComponent(targetId)}/fork`, {
       method: "POST",
+      timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
       body: JSON.stringify(body),
     });
     const stillOpen = Boolean(modal && modal.classList.contains("open"));
@@ -1442,7 +1444,10 @@ export async function saveSessionSettings(applyAction = false) {
       return;
     }
     if (kind === "archived") {
-      const res = await api(`/api/v1/archives/${sessId}/resume`, { method: "POST" });
+      const res = await api(`/api/v1/archives/${sessId}/resume`, {
+        method: "POST",
+        timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+      });
       if (res && res.session_id) setClientSession(res.session_id);
       await refreshState();
       setMobilePane("terminal");
@@ -1569,7 +1574,10 @@ export async function renderArchiveResults() {
       const subCmd = a.kind === "acp" ? ((a.acp?.command || "").split("/").pop() || "acp") : (a.command || "shell");
       main.innerHTML = `<div class="archive-row-top"><span class="ctx-badge">📦 Archived</span><strong>${kindPrefix}${escapeHtml(a.name)}</strong>${a.label ? `<span class="ctx-badge">${escapeHtml(a.label)}</span>` : ""}<span style="font-size:11px;color:var(--muted)">${escapeHtml(dateStr)}</span></div><div class="archive-row-sub">📁 ${escapeHtml(a.workspace_name)} · ${escapeHtml(subCmd)}</div>`;
       const resumeArchived = async () => {
-        const res = await api(`/api/v1/archives/${a.id}/resume`, { method: "POST" });
+        const res = await api(`/api/v1/archives/${a.id}/resume`, {
+          method: "POST",
+          timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
+        });
         if (res && res.session_id) setClientSession(res.session_id);
         closeModals();
         await refreshState();
