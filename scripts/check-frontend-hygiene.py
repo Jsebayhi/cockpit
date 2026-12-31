@@ -10,6 +10,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 SRI_RE = re.compile(r"^sha384-[A-Za-z0-9+/=]{64}$")
+IMPORT_FROM_RE = re.compile(r"""\bfrom\s+['"](\./[^'"]+)['"]""")
+BARE_IMPORT_RE = re.compile(r"""\bimport\s+['"](\./[^'"]+)['"]""")
 
 
 def fail(msg: str) -> None:
@@ -69,6 +71,27 @@ class HygieneParser(HTMLParser):
             self.script_buf = []
 
 
+def check_ui_rs_registration(root: Path, static_dir: Path) -> None:
+    ui_rs = (root / "crates" / "cockpitd" / "src" / "ui.rs").read_text(encoding="utf-8")
+    for sub in ("css", "js"):
+        for asset in sorted((static_dir / sub).glob(f"*.{sub}")):
+            key = f'"{sub}/{asset.name}"'
+            if key not in ui_rs:
+                fail(f"static/{sub}/{asset.name} is not registered in crates/cockpitd/src/ui.rs")
+
+
+def check_js_relative_imports(js_dir: Path) -> None:
+    js_root = js_dir.resolve()
+    for js_file in sorted(js_dir.glob("*.js")):
+        txt = js_file.read_text(encoding="utf-8")
+        for pattern in (IMPORT_FROM_RE, BARE_IMPORT_RE):
+            for match in pattern.finditer(txt):
+                rel = match.group(1)
+                target = (js_file.parent / rel).resolve()
+                if not target.is_file() or js_root not in target.parents:
+                    fail(f"Broken relative JS import '{rel}' in {js_file.name}")
+
+
 def check_js_syntax(js_dir: Path) -> int:
     node = shutil.which("node")
     if node is None:
@@ -106,6 +129,8 @@ def main() -> None:
     if parser.ext_count == 0:
         fail(f"Expected external CDN tags in {html_path}")
 
+    check_ui_rs_registration(root, static_dir)
+    check_js_relative_imports(static_dir / "js")
     js_count = check_js_syntax(static_dir / "js")
     print(
         f"Frontend hygiene & SRI check passed ({parser.ext_count} CDN assets verified, {js_count} JS modules checked)."

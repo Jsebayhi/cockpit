@@ -88,7 +88,6 @@ pub fn resolve_static_dir() -> Option<PathBuf> {
     std::env::var_os("COCKPIT_STATIC_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| cockpit_data_dir().map(|base| base.join("static")))
 }
 
 /// Resolves `$XDG_RUNTIME_DIR/cockpit`.
