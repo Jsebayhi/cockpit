@@ -12,11 +12,12 @@ use std::time::Duration;
 use cockpit_ingress::IngressMode;
 use cockpit_session::{AtomicStateStore, TmuxSessionRuntime};
 use cockpitd::build_router;
+use cockpitd::cap::{send_cap_request_blocking, CapErrorCode, CapRequest, CapResponse};
 use cockpitd::cli::{
     format_doctor_human, help_text, is_tmux_supported, parse_args, parse_http_json_body,
     parse_tmux_version, render_desktop_entry, render_systemd_unit, version_text, CliCommand,
-    DoctorReport, ServiceStatusReport, COCKPIT_ICON_SVG, EXIT_ERR, EXIT_OK, EXIT_PREREQ,
-    EXIT_UNREACHABLE,
+    CtlCommand, DoctorReport, ServiceStatusReport, COCKPIT_ICON_SVG, EXIT_DENIED, EXIT_ERR,
+    EXIT_OK, EXIT_PREREQ, EXIT_TIMEOUT, EXIT_UNREACHABLE,
 };
 use cockpitd::lan::{
     ensure_lan_tls_acceptor, load_lan_auth, serve_lan_https, LanAuthCredentials, LanConfig,
@@ -38,7 +39,20 @@ fn eprint_line(line: &str) {
 
 fn main() -> ExitCode {
     let env_port = std::env::var("PORT").ok();
-    let cmd = match parse_args(std::env::args().skip(1), env_port.as_deref()) {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let is_ctl_alias = raw_args
+        .first()
+        .and_then(|s| std::path::Path::new(s).file_name())
+        .and_then(|s| s.to_str())
+        == Some("cockpit-ctl");
+    let cli_args: Vec<String> = if is_ctl_alias {
+        std::iter::once("ctl".to_owned())
+            .chain(raw_args.into_iter().skip(1))
+            .collect()
+    } else {
+        raw_args.into_iter().skip(1).collect()
+    };
+    let cmd = match parse_args(cli_args, env_port.as_deref()) {
         Ok(cmd) => cmd,
         Err(err) => {
             eprint_line(&err.message);
@@ -61,6 +75,7 @@ fn main() -> ExitCode {
         CliCommand::ServiceUninstall => run_service_uninstall(),
         CliCommand::ServiceStatus { json } => run_service_status(json),
         CliCommand::Open { port } => run_open(port),
+        CliCommand::Ctl(ctl_cmd) => run_ctl(ctl_cmd),
         CliCommand::AcpShim {
             socket,
             cwd,
@@ -119,6 +134,132 @@ fn main() -> ExitCode {
     };
 
     ExitCode::from(code)
+}
+
+fn read_prompt_from_stdin() -> Result<String, String> {
+    let mut buf = String::new();
+    std::io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|err| format!("failed to read prompt from stdin: {err}"))?;
+    Ok(buf)
+}
+
+fn resolve_cap_socket(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(path) = explicit.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(path);
+    }
+    std::env::var_os("COCKPIT_CAP_SOCKET")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "COCKPIT_CAP_SOCKET is not set and --socket was not provided".to_owned())
+}
+
+fn run_ctl(cmd: CtlCommand) -> u8 {
+    let (explicit_socket, req) = match cmd {
+        CtlCommand::Spawn {
+            socket,
+            profile,
+            name,
+            cwd,
+            prompt,
+            stdin,
+            wait,
+        } => {
+            let resolved_prompt = if stdin {
+                match read_prompt_from_stdin() {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        eprint_line(&format!("error: {err}"));
+                        return EXIT_ERR;
+                    }
+                }
+            } else {
+                prompt
+            };
+            (
+                socket,
+                CapRequest::Spawn {
+                    profile,
+                    name,
+                    cwd,
+                    prompt: resolved_prompt,
+                    wait: if wait { Some(true) } else { None },
+                },
+            )
+        }
+        CtlCommand::Send {
+            socket,
+            handle,
+            prompt,
+            stdin,
+        } => {
+            let resolved_prompt = if stdin {
+                match read_prompt_from_stdin() {
+                    Ok(p) => p,
+                    Err(err) => {
+                        eprint_line(&format!("error: {err}"));
+                        return EXIT_ERR;
+                    }
+                }
+            } else {
+                prompt.unwrap_or_default()
+            };
+            (
+                socket,
+                CapRequest::Send {
+                    handle,
+                    prompt: resolved_prompt,
+                },
+            )
+        }
+        CtlCommand::Status { socket, handle } => (socket, CapRequest::Status { handle }),
+        CtlCommand::Read {
+            socket,
+            handle,
+            tail,
+            after_seq,
+        } => (
+            socket,
+            CapRequest::Read {
+                handle,
+                tail,
+                after_seq,
+            },
+        ),
+        CtlCommand::Stop { socket, handle } => (socket, CapRequest::Stop { handle }),
+    };
+
+    let socket_path = match resolve_cap_socket(explicit_socket) {
+        Ok(path) => path,
+        Err(err) => {
+            eprint_line(&format!("error: {err}"));
+            return EXIT_ERR;
+        }
+    };
+
+    match send_cap_request_blocking(&socket_path, &req) {
+        Ok(resp) => {
+            if let Ok(json) = serde_json::to_string(&resp) {
+                print_line(&json);
+            }
+            match resp {
+                CapResponse::Ok { ok: true, .. } => EXIT_OK,
+                CapResponse::Err {
+                    code: CapErrorCode::Denied,
+                    ..
+                } => EXIT_DENIED,
+                CapResponse::Err {
+                    code: CapErrorCode::Timeout,
+                    ..
+                } => EXIT_TIMEOUT,
+                _ => EXIT_ERR,
+            }
+        }
+        Err(err) => {
+            eprint_line(&format!("error: {err}"));
+            EXIT_ERR
+        }
+    }
 }
 
 fn http_get_local_json(port: u16, path: &str) -> Result<serde_json::Value, String> {

@@ -13,6 +13,8 @@ pub const EXIT_ERR: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_PREREQ: u8 = 3;
 pub const EXIT_UNREACHABLE: u8 = 4;
+pub const EXIT_DENIED: u8 = 5;
+pub const EXIT_TIMEOUT: u8 = 6;
 
 /// Embedded SVG icon installed for the Linux `.desktop` launcher.
 pub const COCKPIT_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
@@ -22,6 +24,39 @@ pub const COCKPIT_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" v
   <line x1="98" y1="120" x2="140" y2="120" stroke="#3fb950" stroke-width="12" stroke-linecap="round"/>
 </svg>
 "##;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CtlCommand {
+    Spawn {
+        socket: Option<PathBuf>,
+        profile: String,
+        name: Option<String>,
+        cwd: Option<String>,
+        prompt: Option<String>,
+        stdin: bool,
+        wait: bool,
+    },
+    Send {
+        socket: Option<PathBuf>,
+        handle: String,
+        prompt: Option<String>,
+        stdin: bool,
+    },
+    Status {
+        socket: Option<PathBuf>,
+        handle: String,
+    },
+    Read {
+        socket: Option<PathBuf>,
+        handle: String,
+        tail: Option<usize>,
+        after_seq: Option<u64>,
+    },
+    Stop {
+        socket: Option<PathBuf>,
+        handle: String,
+    },
+}
 
 /// Parsed CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +90,7 @@ pub enum CliCommand {
         command: String,
         args: Vec<String>,
     },
+    Ctl(CtlCommand),
 }
 
 /// Structured CLI parse error with exit code.
@@ -129,6 +165,7 @@ where
         }
         "service" => parse_service_subcommand(items.get(1..).unwrap_or(&[]), default_port),
         "acp-shim" => parse_acp_shim_subcommand(items.get(1..).unwrap_or(&[])),
+        "ctl" => parse_ctl_subcommand(items.get(1..).unwrap_or(&[])),
         other if other.starts_with('-') => Err(CliError::usage(format!(
             "unknown option '{other}'. Run 'cockpitd --help' for usage."
         ))),
@@ -136,6 +173,270 @@ where
             "unknown subcommand '{other}'. Run 'cockpitd --help' for usage."
         ))),
     }
+}
+
+fn take_flag_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
+    let next_idx = idx
+        .checked_add(1)
+        .ok_or_else(|| CliError::usage("argument index overflow"))?;
+    let val = args
+        .get(next_idx)
+        .ok_or_else(|| CliError::usage(format!("missing value after {flag}")))?;
+    *idx = next_idx
+        .checked_add(1)
+        .ok_or_else(|| CliError::usage("argument index overflow"))?;
+    Ok(val.clone())
+}
+
+fn step_idx(idx: &mut usize) -> Result<(), CliError> {
+    *idx = idx
+        .checked_add(1)
+        .ok_or_else(|| CliError::usage("argument index overflow"))?;
+    Ok(())
+}
+
+fn parse_ctl_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::usage(
+            "missing ctl subcommand (expected: spawn, send, status, read, stop)",
+        ));
+    };
+    if matches!(sub.as_str(), "-h" | "--help" | "help") {
+        return Ok(CliCommand::Help);
+    }
+    let tail = args.get(1..).unwrap_or(&[]);
+    match sub.as_str() {
+        "spawn" => parse_ctl_spawn(tail),
+        "send" => parse_ctl_send(tail),
+        "status" => {
+            parse_ctl_handle_only(tail, |socket, handle| CtlCommand::Status { socket, handle })
+        }
+        "stop" => parse_ctl_handle_only(tail, |socket, handle| CtlCommand::Stop { socket, handle }),
+        "read" => parse_ctl_read(tail),
+        other => Err(CliError::usage(format!(
+            "unknown ctl subcommand '{other}' (expected: spawn, send, status, read, stop)"
+        ))),
+    }
+}
+
+fn parse_ctl_spawn(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut socket: Option<PathBuf> = None;
+    let mut profile: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut cwd: Option<String> = None;
+    let mut prompt: Option<String> = None;
+    let mut stdin = false;
+    let mut wait = false;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(CliCommand::Help);
+        }
+        if arg == "--socket" {
+            socket = Some(PathBuf::from(take_flag_value(args, &mut idx, "--socket")?));
+        } else if let Some(val) = arg.strip_prefix("--socket=") {
+            socket = Some(PathBuf::from(val));
+            step_idx(&mut idx)?;
+        } else if arg == "--profile" {
+            profile = Some(take_flag_value(args, &mut idx, "--profile")?);
+        } else if let Some(val) = arg.strip_prefix("--profile=") {
+            profile = Some(val.to_owned());
+            step_idx(&mut idx)?;
+        } else if arg == "--name" {
+            name = Some(take_flag_value(args, &mut idx, "--name")?);
+        } else if let Some(val) = arg.strip_prefix("--name=") {
+            name = Some(val.to_owned());
+            step_idx(&mut idx)?;
+        } else if arg == "--cwd" {
+            cwd = Some(take_flag_value(args, &mut idx, "--cwd")?);
+        } else if let Some(val) = arg.strip_prefix("--cwd=") {
+            cwd = Some(val.to_owned());
+            step_idx(&mut idx)?;
+        } else if arg == "--prompt" {
+            prompt = Some(take_flag_value(args, &mut idx, "--prompt")?);
+        } else if let Some(val) = arg.strip_prefix("--prompt=") {
+            prompt = Some(val.to_owned());
+            step_idx(&mut idx)?;
+        } else if arg == "--stdin" {
+            stdin = true;
+            step_idx(&mut idx)?;
+        } else if arg == "--wait" {
+            wait = true;
+            step_idx(&mut idx)?;
+        } else {
+            return Err(CliError::usage(format!(
+                "unexpected argument '{arg}' in ctl spawn"
+            )));
+        }
+    }
+
+    if stdin && prompt.is_some() {
+        return Err(CliError::usage(
+            "--stdin and --prompt are mutually exclusive",
+        ));
+    }
+    let profile = profile
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| CliError::usage("missing required --profile for ctl spawn"))?;
+    Ok(CliCommand::Ctl(CtlCommand::Spawn {
+        socket,
+        profile,
+        name,
+        cwd,
+        prompt,
+        stdin,
+        wait,
+    }))
+}
+
+fn parse_ctl_send(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut socket: Option<PathBuf> = None;
+    let mut handle: Option<String> = None;
+    let mut prompt: Option<String> = None;
+    let mut stdin = false;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(CliCommand::Help);
+        }
+        if arg == "--socket" {
+            socket = Some(PathBuf::from(take_flag_value(args, &mut idx, "--socket")?));
+        } else if let Some(val) = arg.strip_prefix("--socket=") {
+            socket = Some(PathBuf::from(val));
+            step_idx(&mut idx)?;
+        } else if arg == "--prompt" {
+            prompt = Some(take_flag_value(args, &mut idx, "--prompt")?);
+        } else if let Some(val) = arg.strip_prefix("--prompt=") {
+            prompt = Some(val.to_owned());
+            step_idx(&mut idx)?;
+        } else if arg == "--stdin" {
+            stdin = true;
+            step_idx(&mut idx)?;
+        } else if !arg.starts_with('-') && handle.is_none() {
+            handle = Some(arg.clone());
+            step_idx(&mut idx)?;
+        } else {
+            return Err(CliError::usage(format!(
+                "unexpected argument '{arg}' in ctl send"
+            )));
+        }
+    }
+
+    if stdin && prompt.is_some() {
+        return Err(CliError::usage(
+            "--stdin and --prompt are mutually exclusive",
+        ));
+    }
+    if !stdin && prompt.is_none() {
+        return Err(CliError::usage(
+            "ctl send requires either --prompt <TEXT> or --stdin",
+        ));
+    }
+    let handle = handle
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| CliError::usage("missing required <handle> for ctl send"))?;
+    Ok(CliCommand::Ctl(CtlCommand::Send {
+        socket,
+        handle,
+        prompt,
+        stdin,
+    }))
+}
+
+fn parse_ctl_handle_only<F>(args: &[String], build: F) -> Result<CliCommand, CliError>
+where
+    F: FnOnce(Option<PathBuf>, String) -> CtlCommand,
+{
+    let mut socket: Option<PathBuf> = None;
+    let mut handle: Option<String> = None;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(CliCommand::Help);
+        }
+        if arg == "--socket" {
+            socket = Some(PathBuf::from(take_flag_value(args, &mut idx, "--socket")?));
+        } else if let Some(val) = arg.strip_prefix("--socket=") {
+            socket = Some(PathBuf::from(val));
+            step_idx(&mut idx)?;
+        } else if !arg.starts_with('-') && handle.is_none() {
+            handle = Some(arg.clone());
+            step_idx(&mut idx)?;
+        } else {
+            return Err(CliError::usage(format!(
+                "unexpected argument '{arg}' in ctl command"
+            )));
+        }
+    }
+
+    let handle = handle
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| CliError::usage("missing required <handle> for ctl command"))?;
+    Ok(CliCommand::Ctl(build(socket, handle)))
+}
+
+fn parse_ctl_read(args: &[String]) -> Result<CliCommand, CliError> {
+    let mut socket: Option<PathBuf> = None;
+    let mut handle: Option<String> = None;
+    let mut tail: Option<usize> = None;
+    let mut after_seq: Option<u64> = None;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        if matches!(arg.as_str(), "-h" | "--help") {
+            return Ok(CliCommand::Help);
+        }
+        if arg == "--socket" {
+            socket = Some(PathBuf::from(take_flag_value(args, &mut idx, "--socket")?));
+        } else if let Some(val) = arg.strip_prefix("--socket=") {
+            socket = Some(PathBuf::from(val));
+            step_idx(&mut idx)?;
+        } else if arg == "--tail" {
+            let val = take_flag_value(args, &mut idx, "--tail")?;
+            tail = Some(
+                val.parse::<usize>()
+                    .map_err(|_| CliError::usage(format!("invalid --tail value: '{val}'")))?,
+            );
+        } else if let Some(val) = arg.strip_prefix("--tail=") {
+            tail = Some(
+                val.parse::<usize>()
+                    .map_err(|_| CliError::usage(format!("invalid --tail value: '{val}'")))?,
+            );
+            step_idx(&mut idx)?;
+        } else if arg == "--after-seq" {
+            let val = take_flag_value(args, &mut idx, "--after-seq")?;
+            after_seq = Some(
+                val.parse::<u64>()
+                    .map_err(|_| CliError::usage(format!("invalid --after-seq value: '{val}'")))?,
+            );
+        } else if let Some(val) = arg.strip_prefix("--after-seq=") {
+            after_seq = Some(
+                val.parse::<u64>()
+                    .map_err(|_| CliError::usage(format!("invalid --after-seq value: '{val}'")))?,
+            );
+            step_idx(&mut idx)?;
+        } else if !arg.starts_with('-') && handle.is_none() {
+            handle = Some(arg.clone());
+            step_idx(&mut idx)?;
+        } else {
+            return Err(CliError::usage(format!(
+                "unexpected argument '{arg}' in ctl read"
+            )));
+        }
+    }
+
+    let handle = handle
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| CliError::usage("missing required <handle> for ctl read"))?;
+    Ok(CliCommand::Ctl(CtlCommand::Read {
+        socket,
+        handle,
+        tail,
+        after_seq,
+    }))
 }
 
 fn parse_acp_shim_subcommand(args: &[String]) -> Result<CliCommand, CliError> {
@@ -327,6 +628,7 @@ pub fn help_text() -> String {
          \x20 service install [--port <PORT>]  Install systemd --user service & desktop launcher\n\
          \x20 service uninstall           Remove systemd --user service & desktop launcher\n\
          \x20 service status [--json]     Check systemd --user service state\n\
+         \x20 ctl <spawn|send|status|read|stop>  Interact with per-session capability socket\n\
          \n\
          OPTIONS:\n\
          \x20 --port <PORT>   Loopback HTTP port (default: $PORT or {DEFAULT_PORT})\n\
@@ -339,7 +641,9 @@ pub fn help_text() -> String {
          \x20 1  Runtime error\n\
          \x20 2  Invalid CLI usage\n\
          \x20 3  Missing prerequisite (e.g. tmux < 3.2 or no systemd --user)\n\
-         \x20 4  Daemon or service unreachable\n",
+         \x20 4  Daemon or service unreachable\n\
+         \x20 5  Capability denied\n\
+         \x20 6  Capability request timed out\n",
         env!("COCKPIT_EFFECTIVE_VERSION"),
         env!("COCKPIT_GIT_SHA")
     )
@@ -720,8 +1024,102 @@ mod tests {
         assert!(human.contains("tmux 3.4 (ok)"));
         assert!(human.contains("disabled"));
         assert!(human.contains("warning: Run loginctl enable-linger"));
+        assert!(help_text().contains("ctl <spawn|send|status|read|stop>"));
         assert!(!help_text().is_empty());
         assert!(version_text().starts_with("cockpitd "));
         assert!(COCKPIT_ICON_SVG.contains("<svg"));
+    }
+
+    #[test]
+    fn parses_ctl_subcommands_and_rejects_invalid_combinations() {
+        assert_eq!(
+            parse_args(
+                s(&[
+                    "ctl",
+                    "spawn",
+                    "--profile",
+                    "gcli",
+                    "--name=sub",
+                    "--cwd",
+                    "/work",
+                    "--prompt",
+                    "hello",
+                    "--wait",
+                    "--socket=/tmp/cap.sock"
+                ]),
+                None
+            ),
+            Ok(CliCommand::Ctl(CtlCommand::Spawn {
+                socket: Some(PathBuf::from("/tmp/cap.sock")),
+                profile: "gcli".to_owned(),
+                name: Some("sub".to_owned()),
+                cwd: Some("/work".to_owned()),
+                prompt: Some("hello".to_owned()),
+                stdin: false,
+                wait: true,
+            }))
+        );
+        assert_eq!(
+            parse_args(
+                s(&["ctl", "send", "h1", "--stdin", "--socket", "/tmp/c.sock"]),
+                None
+            ),
+            Ok(CliCommand::Ctl(CtlCommand::Send {
+                socket: Some(PathBuf::from("/tmp/c.sock")),
+                handle: "h1".to_owned(),
+                prompt: None,
+                stdin: true,
+            }))
+        );
+        assert_eq!(
+            parse_args(s(&["ctl", "status", "h1"]), None),
+            Ok(CliCommand::Ctl(CtlCommand::Status {
+                socket: None,
+                handle: "h1".to_owned(),
+            }))
+        );
+        assert_eq!(
+            parse_args(
+                s(&["ctl", "read", "h1", "--tail", "20", "--after-seq=5"]),
+                None
+            ),
+            Ok(CliCommand::Ctl(CtlCommand::Read {
+                socket: None,
+                handle: "h1".to_owned(),
+                tail: Some(20),
+                after_seq: Some(5),
+            }))
+        );
+        assert_eq!(
+            parse_args(s(&["ctl", "stop", "h1"]), None),
+            Ok(CliCommand::Ctl(CtlCommand::Stop {
+                socket: None,
+                handle: "h1".to_owned(),
+            }))
+        );
+        assert_eq!(
+            parse_args(s(&["ctl", "--help"]), None),
+            Ok(CliCommand::Help)
+        );
+
+        for bad in [
+            s(&["ctl"]),
+            s(&["ctl", "bogus"]),
+            s(&["ctl", "spawn"]),
+            s(&["ctl", "spawn", "--profile", "p", "--prompt", "a", "--stdin"]),
+            s(&["ctl", "send", "h1"]),
+            s(&["ctl", "send", "h1", "--prompt", "a", "--stdin"]),
+            s(&["ctl", "send", "--prompt", "a"]),
+            s(&["ctl", "status"]),
+            s(&["ctl", "stop"]),
+            s(&["ctl", "read"]),
+            s(&["ctl", "read", "h1", "--tail", "nope"]),
+            s(&["ctl", "read", "h1", "--after-seq=nope"]),
+        ] {
+            assert_eq!(
+                parse_args(bad, None).err().map(|e| e.exit_code),
+                Some(EXIT_USAGE)
+            );
+        }
     }
 }
