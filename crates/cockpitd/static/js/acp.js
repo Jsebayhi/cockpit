@@ -2,11 +2,6 @@ import { store, isMobileViewport } from "./state.js";
 import { api, setClientSession } from "./api.js";
 import { openForkSessionModal, openSessionWizard } from "./modals.js";
 import {
-  initAcpMobileKeybar,
-  recordPromptHistory,
-  resetPromptHistoryCursor,
-} from "./acp-keybar.js";
-import {
   clearSessionQueue,
   consumeInterruptPending,
   dequeueNextPrompt,
@@ -1041,7 +1036,6 @@ export function onAcpSessionChanged(sess, force = false) {
   closeEventStream();
   if (acpState.sessionId !== sess.id) {
     acpState.cardOpenState.clear();
-    resetPromptHistoryCursor();
   }
   acpState.sessionId = sess.id;
   acpState.items = [];
@@ -1069,7 +1063,6 @@ export function onAcpSessionChanged(sess, force = false) {
 
 export function deactivateAcpSession() {
   closeEventStream();
-  resetPromptHistoryCursor();
   acpState.sessionId = null;
   acpState.snapshot = null;
   acpState.attachments = [];
@@ -1252,7 +1245,6 @@ export async function sendAcpPrompt() {
   const text = input.value.trim();
   const pendingAtts = acpState.attachments.slice();
   if (!text && pendingAtts.length === 0) return;
-  recordPromptHistory(sid, text);
   hideSlashPopup();
   input.value = "";
   acpState.attachments = [];
@@ -1283,7 +1275,6 @@ export async function interruptAndSendAcpPrompt() {
   const text = input.value.trim();
   const pendingAtts = acpState.attachments.slice();
   if (!text && pendingAtts.length === 0) return;
-  recordPromptHistory(sid, text);
   hideSlashPopup();
   const prevPending = consumeInterruptPending(sid);
   if (prevPending) {
@@ -1594,41 +1585,10 @@ export function initAcpComposerBindings() {
         return;
       }
     }
-    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
+    if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
       sendAcpPrompt();
     }
-  });
-  initAcpMobileKeybar({
-    getSessionId: () => acpState.sessionId,
-    isSlashPopupOpen: () => {
-      const popup = getEl("acp-slash-popup");
-      return Boolean(popup && popup.classList.contains("open"));
-    },
-    stepSlashPopup: (delta) => {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
-        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-      });
-      const len = Math.max(1, matches.length);
-      acpState.slashSelectedIdx = (acpState.slashSelectedIdx + delta + len) % len;
-      updateSlashPopup();
-    },
-    hideSlashPopup,
-    acceptSlashPopup: () => {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
-        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-      });
-      if (matches[acpState.slashSelectedIdx]) {
-        executeSlashCommand(matches[acpState.slashSelectedIdx]);
-      }
-    },
-    isTurnActive: isAcpTurnActive,
-    cancelTurn: cancelAcpPrompt,
-    autoSize: autoSizeComposer,
-    syncSlashPopup: () => {
-      acpState.slashSelectedIdx = 0;
-      updateSlashPopup();
-    },
   });
   input.addEventListener("paste", (ev) => {
     const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
