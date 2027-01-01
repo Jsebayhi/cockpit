@@ -350,6 +350,68 @@ export async function createNamedNavContext() {
   await refreshState();
 }
 
+function syncActiveSessionPane(activeSess, wsObj) {
+  const warnBar = document.getElementById("term-restore-warning");
+  if (activeSess) {
+    document.getElementById("term-empty").classList.add("hidden");
+    document.getElementById("active-session-label").textContent = activeSess.name;
+    const lbl = document.getElementById("term-task-label");
+    if (activeSess.label) {
+      lbl.textContent = activeSess.label;
+      lbl.style.display = "inline-block";
+    } else {
+      lbl.style.display = "none";
+    }
+    document.getElementById("term-ws-path").textContent = activeSess.working_dir || (wsObj ? wsObj.root_path : "");
+    if (warnBar) {
+      if (activeSess.restore_warning) {
+        document.getElementById("term-restore-warning-text").textContent = `⚠️ ${activeSess.restore_warning}`;
+        warnBar.style.display = "flex";
+      } else {
+        warnBar.style.display = "none";
+      }
+    }
+    if (activeSess.kind === "acp") {
+      if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
+      if (store.ws) { store.ws.onclose = null; store.ws.close(); store.ws = null; }
+      onAcpSessionChanged(activeSess);
+      setStatus("ok", "ACP Connected");
+    } else {
+      onAcpSessionChanged(null);
+      connectWs(activeSess.id);
+    }
+    onActiveSessionChanged(activeSess.id);
+    refreshWhiteboardMetaForActiveSession();
+    updateSessionHeaderControls();
+  } else {
+    onAcpSessionChanged(null);
+    onActiveSessionChanged(null);
+    updateWhiteboardButton();
+    updateSessionHeaderControls();
+    if (warnBar) warnBar.style.display = "none";
+    document.getElementById("term-empty").classList.remove("hidden");
+    document.getElementById("active-session-label").textContent = "No session selected";
+    document.getElementById("term-task-label").style.display = "none";
+    document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
+    if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
+    if (store.ws) { store.ws.onclose = null; store.ws.close(); store.ws = null; }
+    setStatus("ok", "Ready");
+  }
+}
+
+export async function switchToSession(sessionId) {
+  setClientSession(sessionId);
+  const targetSess = (store.appState.sessions || []).find((s) => s.id === sessionId) || null;
+  if (targetSess) {
+    saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
+    const targetWs = (store.appState.workspaces || []).find((w) => w.id === targetSess.workspace_id) || getActiveWorkspace();
+    renderSessionBar();
+    updateMobileChrome();
+    syncActiveSessionPane(targetSess, targetWs);
+  }
+  await refreshState();
+}
+
 export async function refreshState() {
   try {
     store.appState = await api("/api/v1/state");
@@ -393,6 +455,8 @@ export async function refreshState() {
     updateMobileChrome();
 
     const wsObj = getActiveWorkspace();
+    syncActiveSessionPane(activeSess, wsObj);
+
     document.getElementById("sidebar-ws-name").textContent = wsObj ? `📁 ${wsObj.name}` : "📁 No workspace";
     document.getElementById("btn-remove-active-ws").style.display = wsObj ? "inline-block" : "none";
     const launchEmptyBtn = document.getElementById("empty-launch-btn");
@@ -413,62 +477,19 @@ export async function refreshState() {
     }
 
     if (wsObj) {
-      if (!store.dirCache.has("")) await loadDirEntries(wsObj.id, "");
+      const dirsToLoad = [];
+      if (!store.dirCache.has("")) dirsToLoad.push("");
       for (const d of store.expandedDirs) {
-        if (!store.dirCache.has(d)) await loadDirEntries(wsObj.id, d).catch(() => {});
+        if (!store.dirCache.has(d)) dirsToLoad.push(d);
+      }
+      if (dirsToLoad.length > 0) {
+        await Promise.all(dirsToLoad.map((d) => loadDirEntries(wsObj.id, d).catch(() => {})));
       }
     }
     renderTree();
 
     const navWsId = currentNav ? currentNav.workspace_id : (wsObj ? wsObj.id : null);
     await syncEditorToCurrentNav(navWsId, currentNav);
-
-    const warnBar = document.getElementById("term-restore-warning");
-    if (activeSess) {
-      document.getElementById("term-empty").classList.add("hidden");
-      document.getElementById("active-session-label").textContent = activeSess.name;
-      const lbl = document.getElementById("term-task-label");
-      if (activeSess.label) {
-        lbl.textContent = activeSess.label;
-        lbl.style.display = "inline-block";
-      } else {
-        lbl.style.display = "none";
-      }
-      document.getElementById("term-ws-path").textContent = activeSess.working_dir || (wsObj ? wsObj.root_path : "");
-      if (warnBar) {
-        if (activeSess.restore_warning) {
-          document.getElementById("term-restore-warning-text").textContent = `⚠️ ${activeSess.restore_warning}`;
-          warnBar.style.display = "flex";
-        } else {
-          warnBar.style.display = "none";
-        }
-      }
-      if (activeSess.kind === "acp") {
-        if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
-        if (store.ws) { store.ws.onclose = null; store.ws.close(); store.ws = null; }
-        onAcpSessionChanged(activeSess);
-        setStatus("ok", "ACP Connected");
-      } else {
-        onAcpSessionChanged(null);
-        connectWs(activeSess.id);
-      }
-      onActiveSessionChanged(activeSess.id);
-      refreshWhiteboardMetaForActiveSession();
-      updateSessionHeaderControls();
-    } else {
-      onAcpSessionChanged(null);
-      onActiveSessionChanged(null);
-      updateWhiteboardButton();
-      updateSessionHeaderControls();
-      if (warnBar) warnBar.style.display = "none";
-      document.getElementById("term-empty").classList.remove("hidden");
-      document.getElementById("active-session-label").textContent = "No session selected";
-      document.getElementById("term-task-label").style.display = "none";
-      document.getElementById("term-ws-path").textContent = wsObj ? wsObj.root_path : "";
-      if (store.reconnectTimer) { clearTimeout(store.reconnectTimer); store.reconnectTimer = null; }
-      if (store.ws) { store.ws.onclose = null; store.ws.close(); store.ws = null; }
-      setStatus("ok", "Ready");
-    }
   } catch (e) {
     setStatus("err", "Offline: " + e.message);
   }

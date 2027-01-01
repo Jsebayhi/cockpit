@@ -1,5 +1,5 @@
 import { isMobileViewport, store } from "./state.js";
-import { ACP_LIFECYCLE_TIMEOUT_MS, api, countSessionsForContext, getActiveNavContext, getActiveSession, getActiveWorkspace, getCurrentNav, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, countSessionsForContext, getActiveNavContext, getActiveSession, getActiveWorkspace, getCurrentNav, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession, switchToSession } from "./api.js";
 import { openWhiteboard, toggleSessionImagePaste } from "./whiteboard.js";
 import { setMobilePane } from "./app.js";
 import { clearEditor, openFileInSession, openWebTabModal } from "./editor.js";
@@ -279,11 +279,9 @@ export function openMobileSessionsSheet(tabOverride = null) {
               </span>`;
             row.onclick = async () => {
               await flushUnsavedEditorChanges();
-              setClientSession(s.id);
-              saveNavCtxId(s.workspace_id, s.navigation_context_id);
               closeMobileSheet();
               setMobilePane("terminal");
-              await refreshState();
+              await switchToSession(s.id);
             };
 
             const actions = document.createElement("div");

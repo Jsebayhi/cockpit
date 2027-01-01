@@ -1,5 +1,5 @@
 import { IMAGE_EXTS, store, workspaceFileIndexCache } from "./state.js";
-import { api, getActiveNavContext, getActiveSession, getActiveWorkspace, getSavedNavCtxId, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession, setSelectedWorkspace } from "./api.js";
+import { api, getActiveNavContext, getActiveSession, getActiveWorkspace, getSavedNavCtxId, getWorkspaceNavContexts, refreshState, saveNavCtxId, selectNavContext, setClientSession, setSelectedWorkspace, switchToSession } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { clearEditor, closeTabContextMenu, openFileInSession } from "./editor.js";
 import { openMobileFileActionsSheet } from "./mobile.js";
@@ -134,10 +134,8 @@ export function renderAllWorkspacesView() {
         const childBadge = s.parent_session_id ? `<span class="ws-sess-child-badge" title="Sub-agent session">↳</span>` : "";
         row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span>${childBadge}<span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
         row.onclick = async () => {
-          setClientSession(s.id);
-          saveNavCtxId(s.workspace_id, s.navigation_context_id);
-          await refreshState();
           setMobilePane("terminal");
+          await switchToSession(s.id);
         };
         sessWrap.appendChild(row);
       }

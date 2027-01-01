@@ -596,6 +596,26 @@
   font-size: 15px;
 }
 
+.acp-loading-state {
+  opacity: 0.9;
+}
+
+.acp-loading-spinner {
+  width: 20px;
+  height: 20px;
+  margin: 0 auto 4px;
+  border-radius: 50%;
+  border: 2px solid rgba(139, 148, 158, 0.25);
+  border-top-color: var(--accent, #58a6ff);
+  animation: acp-spin 0.8s linear infinite;
+}
+
+@keyframes acp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .acp-msg {
   display: flex;
   flex-direction: column;

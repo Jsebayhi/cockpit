@@ -1,5 +1,5 @@
 import { store, isMobileViewport } from "./state.js";
-import { ACP_LIFECYCLE_TIMEOUT_MS, api, setClientSession } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, getActiveSession, setClientSession } from "./api.js";
 import { openForkSessionModal, openSessionWizard } from "./modals.js";
 import {
   initAcpMobileKeybar,
@@ -41,12 +41,17 @@ import {
 } from "./acp-render.js";
 
 const MAX_TIMELINE_ITEMS = 512;
+const MAX_CACHED_ACP_SESSIONS = 12;
 const MAX_PROMPT_IMAGES = 4;
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+const acpSessionCache = new Map();
 
 const acpState = {
   sessionId: null,
   eventSource: null,
+  snapshotAbortCtrl: null,
+  loadingSnapshot: false,
   reconnectTimer: null,
   reconnectDelay: 500,
   lastSeq: 0,
@@ -74,8 +79,50 @@ function getEl(id) {
 }
 
 function activeAcpSession() {
-  const sess = (store.appState.sessions || []).find((s) => s.id === store.appState.active_session);
+  const sess = getActiveSession();
   return sess && sess.kind === "acp" ? sess : null;
+}
+
+function abortPendingSnapshot() {
+  if (acpState.snapshotAbortCtrl) {
+    acpState.snapshotAbortCtrl.abort();
+    acpState.snapshotAbortCtrl = null;
+  }
+  acpState.loadingSnapshot = false;
+}
+
+function cancelPendingTimelineRender() {
+  if (
+    acpState.renderRafId !== null
+    && typeof window !== "undefined"
+    && typeof window.cancelAnimationFrame === "function"
+  ) {
+    window.cancelAnimationFrame(acpState.renderRafId);
+    acpState.renderRafId = null;
+  }
+}
+
+function saveCurrentAcpCache() {
+  if (!acpState.sessionId || acpState.snapshot === null) return;
+  const entry = {
+    snapshot: acpState.snapshot,
+    items: acpState.items.slice(),
+    lastSeq: acpState.lastSeq,
+    latestPlan: acpState.latestPlan,
+    ringStartSeq: acpState.ringStartSeq,
+    hasMoreEarlier: acpState.hasMoreEarlier,
+    pendingPermissions: acpState.pendingPermissions.slice(),
+    slashCommands: acpState.slashCommands.slice(),
+    promptInFlight: acpState.promptInFlight,
+    cardOpenState: new Map(acpState.cardOpenState),
+  };
+  acpSessionCache.delete(acpState.sessionId);
+  acpSessionCache.set(acpState.sessionId, entry);
+  while (acpSessionCache.size > MAX_CACHED_ACP_SESSIONS) {
+    const oldestKey = acpSessionCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    acpSessionCache.delete(oldestKey);
+  }
 }
 
 function clearEl(node) {
@@ -426,6 +473,24 @@ function scrollTimelineToBottom() {
   const tl = getEl("acp-timeline");
   if (!tl) return;
   tl.scrollTop = tl.scrollHeight;
+}
+
+function renderLoadingTimeline(sess) {
+  const tl = getEl("acp-timeline");
+  if (!tl) return;
+  clearEl(tl);
+  const box = document.createElement("div");
+  box.className = "acp-empty-state acp-loading-state";
+  const spinner = document.createElement("div");
+  spinner.className = "acp-loading-spinner";
+  const title = document.createElement("strong");
+  title.textContent = `✦ ${sess ? sess.name : "ACP Session"}`;
+  const sub = document.createElement("div");
+  sub.textContent = "Loading conversation history…";
+  box.appendChild(spinner);
+  box.appendChild(title);
+  box.appendChild(sub);
+  tl.appendChild(box);
 }
 
 function renderEmptyTimeline(sess) {
@@ -1029,15 +1094,18 @@ function closeEventStream() {
   }
 }
 
-function connectEventStream(sessionId) {
+function connectEventStream(sessionId, isReconnect = false) {
   closeEventStream();
   const after = acpState.lastSeq > 0 ? `?after_seq=${acpState.lastSeq}` : "";
   const es = new EventSource(`/api/v1/sessions/${sessionId}/acp/events${after}`);
   acpState.eventSource = es;
+  let openedOnce = false;
 
   es.onopen = () => {
     acpState.reconnectDelay = 500;
-    if (acpState.lastSeq > 0) {
+    const shouldSyncPerms = isReconnect || openedOnce;
+    openedOnce = true;
+    if (shouldSyncPerms && acpState.lastSeq > 0) {
       syncPendingPermissionsFromSnapshot(sessionId);
     }
   };
@@ -1052,7 +1120,7 @@ function connectEventStream(sessionId) {
     if (ev && ev.kind === "resync_required") {
       closeEventStream();
       loadAcpSnapshot(sessionId).then(() => {
-        if (acpState.sessionId === sessionId) connectEventStream(sessionId);
+        if (acpState.sessionId === sessionId) connectEventStream(sessionId, false);
       });
       return;
     }
@@ -1065,16 +1133,28 @@ function connectEventStream(sessionId) {
     const stillExists = (store.appState.sessions || []).some((s) => s.id === sessionId);
     if (!stillExists) return;
     acpState.reconnectTimer = setTimeout(() => {
-      if (acpState.sessionId === sessionId) connectEventStream(sessionId);
+      if (acpState.sessionId === sessionId) connectEventStream(sessionId, true);
     }, acpState.reconnectDelay);
     acpState.reconnectDelay = Math.min(acpState.reconnectDelay * 2, 10000);
   };
 }
 
-export async function loadAcpSnapshot(sessionId) {
+export async function loadAcpSnapshot(sessionId, opts = {}) {
   if (!sessionId) return;
+  abortPendingSnapshot();
+  const ctrl = new AbortController();
+  acpState.snapshotAbortCtrl = ctrl;
+  acpState.loadingSnapshot = !opts.background;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, 15000);
   try {
-    const snap = await api(`/api/v1/sessions/${sessionId}/acp/snapshot`);
+    const snap = await api(`/api/v1/sessions/${sessionId}/acp/snapshot`, {
+      signal: ctrl.signal,
+      timeoutMs: 0,
+    });
     if (acpState.sessionId !== sessionId) return;
     acpState.snapshot = snap;
     acpState.items = [];
@@ -1094,15 +1174,24 @@ export async function loadAcpSnapshot(sessionId) {
     if (typeof snap.last_seq === "number" && snap.last_seq > acpState.lastSeq) {
       acpState.lastSeq = snap.last_seq;
     }
+    saveCurrentAcpCache();
     syncPlanStrip();
     syncEarlierBanner();
     renderTimelineItems();
     renderPermissionDock();
     syncAcpHeaderControls();
   } catch (err) {
-    if (acpState.sessionId !== sessionId) return;
-    acpState.items = [{ kind: "note", text: `Unable to load ACP session: ${err.message}`, isError: true }];
+    if ((ctrl.signal.aborted && !timedOut) || acpState.sessionId !== sessionId) return;
+    if (opts.background && acpState.items.length > 0) return;
+    const msg = timedOut ? "Request timed out after 15s" : err.message;
+    acpState.items = [{ kind: "note", text: `Unable to load ACP session: ${msg}`, isError: true }];
     renderTimelineItems();
+  } finally {
+    clearTimeout(timer);
+    if (acpState.snapshotAbortCtrl === ctrl) {
+      acpState.snapshotAbortCtrl = null;
+      acpState.loadingSnapshot = false;
+    }
   }
 }
 
@@ -1202,41 +1291,73 @@ export function onAcpSessionChanged(sess, force = false) {
     return;
   }
   if (pane) pane.classList.add("pane-mode-acp");
-  if (!force && acpState.sessionId === sess.id && acpState.eventSource) {
+  if (!force && acpState.sessionId === sess.id && (acpState.eventSource || acpState.snapshotAbortCtrl)) {
     syncAcpHeaderControls();
     return;
   }
+  saveCurrentAcpCache();
   closeEventStream();
+  abortPendingSnapshot();
+  cancelPendingTimelineRender();
   if (acpState.sessionId !== sess.id) {
-    acpState.cardOpenState.clear();
     resetPromptHistoryCursor();
   }
+  acpState.attachments = [];
+  acpState.permSubmitting = false;
+  acpState.earlierLoading = false;
+
+  const cached = !force ? acpSessionCache.get(sess.id) : null;
+  if (cached) {
+    acpState.sessionId = sess.id;
+    acpState.snapshot = cached.snapshot;
+    acpState.items = cached.items.slice();
+    acpState.lastSeq = cached.lastSeq;
+    acpState.latestPlan = cached.latestPlan;
+    acpState.ringStartSeq = cached.ringStartSeq;
+    acpState.hasMoreEarlier = cached.hasMoreEarlier;
+    acpState.pendingPermissions = cached.pendingPermissions.slice();
+    acpState.slashCommands = cached.slashCommands.slice();
+    acpState.promptInFlight = cached.promptInFlight;
+    acpState.cardOpenState = new Map(cached.cardOpenState);
+    syncPlanStrip();
+    syncEarlierBanner();
+    renderAttachTray();
+    renderTimelineItems();
+    renderPermissionDock();
+    syncAcpHeaderControls();
+    loadAcpSnapshot(sess.id, { background: true }).then(() => {
+      if (acpState.sessionId === sess.id) connectEventStream(sess.id, false);
+    });
+    return;
+  }
+
   acpState.sessionId = sess.id;
   acpState.items = [];
   acpState.pendingPermissions = [];
   acpState.slashCommands = [];
-  acpState.attachments = [];
   acpState.lastSeq = 0;
   acpState.snapshot = null;
   acpState.latestPlan = null;
   acpState.ringStartSeq = null;
   acpState.hasMoreEarlier = false;
   acpState.promptInFlight = false;
-  acpState.permSubmitting = false;
-  acpState.earlierLoading = false;
+  acpState.cardOpenState.clear();
   syncPlanStrip();
   syncEarlierBanner();
   renderAttachTray();
-  renderEmptyTimeline(sess);
+  renderLoadingTimeline(sess);
   renderPermissionDock();
   syncAcpHeaderControls();
   loadAcpSnapshot(sess.id).then(() => {
-    if (acpState.sessionId === sess.id) connectEventStream(sess.id);
+    if (acpState.sessionId === sess.id) connectEventStream(sess.id, false);
   });
 }
 
 export function deactivateAcpSession() {
+  saveCurrentAcpCache();
   closeEventStream();
+  abortPendingSnapshot();
+  cancelPendingTimelineRender();
   resetPromptHistoryCursor();
   acpState.sessionId = null;
   acpState.snapshot = null;

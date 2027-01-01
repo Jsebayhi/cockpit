@@ -1,5 +1,5 @@
 import { getSavedMobileFontSize, isMobileViewport, store } from "./state.js";
-import { ACP_LIFECYCLE_TIMEOUT_MS, api, getActiveSession, getActiveWorkspace, reconnectEventStream, refreshState, saveNavCtxId, setClientSession, setStatus } from "./api.js";
+import { ACP_LIFECYCLE_TIMEOUT_MS, api, getActiveSession, getActiveWorkspace, reconnectEventStream, refreshState, saveNavCtxId, setClientSession, setStatus, switchToSession } from "./api.js";
 import { setMobilePane } from "./app.js";
 import { openFileInSession } from "./editor.js";
 import { isMediaPath } from "./files.js";
@@ -736,10 +736,8 @@ export function renderSessionBar() {
       pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${childBadge}${kindPrefix}${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
       pill.onclick = async () => {
         await flushUnsavedEditorChanges();
-        setClientSession(s.id);
-        saveNavCtxId(s.workspace_id, s.navigation_context_id);
-        await refreshState();
         setMobilePane("terminal");
+        await switchToSession(s.id);
       };
       pill.ondblclick = () => renameSessionById(s.id, s.name);
       bar.appendChild(pill);
@@ -1273,9 +1271,7 @@ export async function switchAdjacentSession(delta) {
   const baseIdx = idx >= 0 ? idx : 0;
   const nextIdx = (baseIdx + delta + sessions.length) % sessions.length;
   const target = sessions[nextIdx];
-  setClientSession(target.id);
-  saveNavCtxId(target.workspace_id, target.navigation_context_id);
-  refreshState();
+  await switchToSession(target.id);
 }
 
 document.addEventListener("visibilitychange", () => {
