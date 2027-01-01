@@ -1440,18 +1440,28 @@ impl AcpHandle {
             }
             if !out.is_empty() && !guard.closed {
                 let still_pending = !guard.pending_permissions.is_empty();
-                guard.status = if still_pending {
-                    "needs_input".to_owned()
-                } else if guard.prompt_in_flight {
-                    "working".to_owned()
-                } else {
-                    "idle".to_owned()
-                };
-                if let Some(cb) = &self.notify_cb {
-                    cb(AcpNotifyEvent::Lifecycle {
-                        session_id: self.session_id,
-                        signal: AcpLifecycleSignal::PermissionResolved { still_pending },
-                    });
+                let was_needs_input = guard.status == "needs_input";
+                if was_needs_input {
+                    guard.status = if still_pending {
+                        "needs_input".to_owned()
+                    } else if guard.prompt_in_flight {
+                        "working".to_owned()
+                    } else {
+                        "idle".to_owned()
+                    };
+                }
+                if was_needs_input {
+                    if let Some(cb) = &self.notify_cb {
+                        let signal = if still_pending || guard.prompt_in_flight {
+                            AcpLifecycleSignal::PermissionResolved { still_pending }
+                        } else {
+                            AcpLifecycleSignal::TurnCompleted
+                        };
+                        cb(AcpNotifyEvent::Lifecycle {
+                            session_id: self.session_id,
+                            signal,
+                        });
+                    }
                 }
             }
             out
@@ -1820,7 +1830,8 @@ impl AcpHandle {
                 guard.pending_permissions.drain().map(|(_, v)| v).collect();
             let had_pending = !drained.is_empty();
             if had_pending && !guard.closed {
-                if guard.status == "needs_input" {
+                let was_needs_input = guard.status == "needs_input";
+                if was_needs_input {
                     guard.status = if guard.prompt_in_flight {
                         "working".to_owned()
                     } else {
@@ -1838,13 +1849,20 @@ impl AcpHandle {
                         );
                     }
                 }
-                if let Some(cb) = &self.notify_cb {
-                    cb(AcpNotifyEvent::Lifecycle {
-                        session_id: self.session_id,
-                        signal: AcpLifecycleSignal::PermissionResolved {
-                            still_pending: false,
-                        },
-                    });
+                if was_needs_input {
+                    if let Some(cb) = &self.notify_cb {
+                        let signal = if guard.prompt_in_flight {
+                            AcpLifecycleSignal::PermissionResolved {
+                                still_pending: false,
+                            }
+                        } else {
+                            AcpLifecycleSignal::TurnCompleted
+                        };
+                        cb(AcpNotifyEvent::Lifecycle {
+                            session_id: self.session_id,
+                            signal,
+                        });
+                    }
                 }
             }
             drained
@@ -2817,7 +2835,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                 if let Some(cb) = &handle.notify_cb {
                                     cb(AcpNotifyEvent::Lifecycle {
                                         session_id: handle.session_id,
-                                        signal: AcpLifecycleSignal::TurnCompleted,
+                                        signal: AcpLifecycleSignal::ProtocolError,
                                     });
                                 }
                             }
