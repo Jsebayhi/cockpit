@@ -636,6 +636,8 @@ fn is_no_server_running(stderr: &[u8]) -> bool {
 
 fn is_session_missing(stderr: &str) -> bool {
     stderr.contains("can't find session")
+        || stderr.contains("can't find window")
+        || stderr.contains("can't find pane")
         || stderr.contains("session not found")
         || stderr.contains("no server running")
 }
@@ -651,7 +653,18 @@ fn is_valid_env_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_env_key;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::PathBuf;
+
+    use cockpit_core::{SessionId, ViewportGeometry};
+    use uuid::Uuid;
+
+    use super::{
+        is_no_server_running, is_session_missing, is_valid_env_key, parse_tmux_version,
+        TmuxSessionRuntime,
+    };
+    use crate::{SessionLaunchConfig, SessionRuntime, SessionRuntimeError};
 
     #[test]
     fn validates_posix_env_key_names() {
@@ -662,5 +675,125 @@ mod tests {
         assert!(!is_valid_env_key("FOO=BAR"));
         assert!(!is_valid_env_key("-e"));
         assert!(!is_valid_env_key("FOO\nBAR"));
+    }
+
+    #[test]
+    fn parses_tmux_version_and_error_helpers() {
+        assert_eq!(parse_tmux_version("tmux 3.3a"), Some((3, 3)));
+        assert_eq!(parse_tmux_version("tmux 3.2"), Some((3, 2)));
+        assert_eq!(parse_tmux_version("tmux 4.0"), Some((4, 0)));
+        assert_eq!(parse_tmux_version("screen 4.0"), None);
+        assert_eq!(parse_tmux_version("tmux x.y"), None);
+        assert!(is_no_server_running(b"no server running on /tmp/s"));
+        assert!(is_no_server_running(b"No such file or directory"));
+        assert!(!is_no_server_running(b"other error"));
+        assert!(is_session_missing("can't find session: foo"));
+        assert!(is_session_missing("can't find window: foo"));
+        assert!(is_session_missing("can't find pane: foo"));
+        assert!(is_session_missing("session not found"));
+        assert!(is_session_missing("no server running"));
+        assert!(!is_session_missing("permission denied"));
+    }
+
+    struct PrivateTmuxGuard {
+        runtime: TmuxSessionRuntime,
+        dir: PathBuf,
+    }
+
+    impl Drop for PrivateTmuxGuard {
+        fn drop(&mut self) {
+            let _ = self.runtime.kill_server();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn isolated_tmux_runtime_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cockpit-tmux-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir)?;
+        let sock = dir.join("tmux.sock");
+        let runtime = TmuxSessionRuntime::new(sock.clone())?;
+        assert_eq!(runtime.socket_path(), sock.as_path());
+        let mut guard = PrivateTmuxGuard { runtime, dir };
+
+        assert!(guard.runtime.list_live_sessions()?.is_empty());
+        let sid = SessionId::new();
+        let missing = SessionId::new();
+        let geom = ViewportGeometry::new(80, 24)?;
+
+        let bad_dir = guard.dir.join("does-not-exist");
+        assert!(matches!(
+            guard.runtime.launch_session(SessionLaunchConfig {
+                session_id: sid,
+                workspace_dir: bad_dir,
+                command: vec!["sh".to_owned()],
+                env: HashMap::new(),
+                geometry: geom,
+                mouse_mode: true,
+                cap_socket: None,
+            }),
+            Err(SessionRuntimeError::InvalidWorkspaceDir(_))
+        ));
+
+        let mut env = HashMap::new();
+        env.insert("GOOD_KEY".to_owned(), "1".to_owned());
+        env.insert("COCKPIT_IGNORED".to_owned(), "2".to_owned());
+        env.insert("BAD-KEY".to_owned(), "3".to_owned());
+        guard.runtime.launch_session(SessionLaunchConfig {
+            session_id: sid,
+            workspace_dir: guard.dir.clone(),
+            command: vec!["sleep".to_owned(), "30".to_owned()],
+            env,
+            geometry: geom,
+            mouse_mode: true,
+            cap_socket: Some(guard.dir.join("cap.sock")),
+        })?;
+
+        let live = guard.runtime.list_live_sessions()?;
+        assert!(live.iter().any(|s| s.tmux_name == sid.tmux_name()));
+
+        assert!(!guard.runtime.resize_session(sid, geom)?);
+        let wider = ViewportGeometry::new(100, 30)?;
+        assert!(guard.runtime.resize_session(sid, wider)?);
+        let resize_missing = guard.runtime.resize_session(missing, wider);
+        assert!(
+            matches!(resize_missing, Err(SessionRuntimeError::NotFound(_))),
+            "unexpected resize result: {resize_missing:?}"
+        );
+
+        guard.runtime.send_literal(sid, "hello")?;
+        guard.runtime.send_key(sid, "Enter")?;
+        guard.runtime.send_bracketed_paste(sid, "pasted")?;
+        guard.runtime.scroll_history(sid, 0)?;
+        guard.runtime.scroll_history(sid, -5)?;
+        guard.runtime.scroll_history(sid, 5)?;
+        guard.runtime.exit_copy_mode(sid)?;
+        let _captured = guard.runtime.capture_pane(sid, 20)?;
+        let _visible = guard.runtime.capture_pane(sid, 0)?;
+
+        assert!(matches!(
+            guard.runtime.send_literal(missing, "x"),
+            Err(SessionRuntimeError::NotFound(_))
+        ));
+        assert!(matches!(
+            guard.runtime.send_key(missing, "Enter"),
+            Err(SessionRuntimeError::NotFound(_))
+        ));
+        assert!(matches!(
+            guard.runtime.send_bracketed_paste(missing, "x"),
+            Err(SessionRuntimeError::NotFound(_))
+        ));
+        assert!(matches!(
+            guard.runtime.capture_pane(missing, 0),
+            Err(SessionRuntimeError::NotFound(_))
+        ));
+        assert!(matches!(
+            guard.runtime.terminate_session(missing),
+            Err(SessionRuntimeError::NotFound(_))
+        ));
+
+        guard.runtime.terminate_session(sid)?;
+        guard.runtime.kill_server()?;
+        Ok(())
     }
 }

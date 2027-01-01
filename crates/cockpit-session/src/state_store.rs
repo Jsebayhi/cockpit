@@ -250,4 +250,38 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn load_returns_empty_on_missing_and_errors_on_corrupt_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cockpit-store-err-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir)?;
+        let missing_path = dir.join("missing.json");
+        let missing_store = AtomicStateStore::new(missing_path.clone());
+        assert_eq!(missing_store.path(), missing_path.as_path());
+        assert!(missing_store.load()?.workspaces().is_empty());
+
+        let corrupt_path = dir.join("corrupt.json");
+        fs::write(&corrupt_path, b"{not valid json")?;
+        let corrupt_store = AtomicStateStore::new(corrupt_path);
+        assert!(matches!(
+            corrupt_store.load(),
+            Err(super::StateStoreError::Json { .. })
+        ));
+
+        let file_as_dir = dir.join("blocker");
+        fs::write(&file_as_dir, b"x")?;
+        let bad_parent_store = AtomicStateStore::new(file_as_dir.join("state.json"));
+        assert!(matches!(
+            bad_parent_store.save(&CockpitState::default()),
+            Err(super::StateStoreError::Io { .. })
+        ));
+        assert!(matches!(
+            bad_parent_store.load(),
+            Err(super::StateStoreError::Io { .. })
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }
