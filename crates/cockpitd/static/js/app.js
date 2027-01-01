@@ -120,6 +120,7 @@ import {
 } from "./split-markdown.js";
 import {
   archiveActiveSession,
+  clearSessionNotifications,
   closeArchiveMenu,
   closeSuspendedPopover,
   discardRecoverySessions,
@@ -646,6 +647,7 @@ if ("serviceWorker" in navigator) {
     const data = ev.data;
     if (!data || data.type !== "focus_session" || !data.sessionId) return;
     setClientSession(data.sessionId);
+    clearSessionNotifications(data.sessionId);
     const targetSess = (store.appState.sessions || []).find((s) => s.id === data.sessionId);
     if (targetSess) {
       saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
@@ -660,6 +662,7 @@ if ("serviceWorker" in navigator) {
   const urlSessionId = params.get("session");
   if (urlSessionId) {
     setClientSession(urlSessionId);
+    clearSessionNotifications(urlSessionId);
     params.delete("session");
     const qs = params.toString();
     const cleanUrl = window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash;

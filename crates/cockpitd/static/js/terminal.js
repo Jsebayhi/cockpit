@@ -669,6 +669,55 @@ export function updateDocumentTitleAttention() {
   document.title = count > 0 ? `(${count}) Cockpit` : "Cockpit";
 }
 
+const activeSessionNotifications = new Map();
+
+function untrackSessionNotification(sessionId, notif) {
+  const bucket = activeSessionNotifications.get(sessionId);
+  if (!bucket) return;
+  bucket.delete(notif);
+  if (bucket.size === 0) activeSessionNotifications.delete(sessionId);
+}
+
+function trackSessionNotification(sessionId, notif) {
+  if (!sessionId || !notif) return;
+  let bucket = activeSessionNotifications.get(sessionId);
+  if (!bucket) {
+    bucket = new Set();
+    activeSessionNotifications.set(sessionId, bucket);
+  }
+  bucket.add(notif);
+  notif.addEventListener?.("close", () => untrackSessionNotification(sessionId, notif), { once: true });
+  notif.addEventListener?.("error", () => untrackSessionNotification(sessionId, notif), { once: true });
+}
+
+export function clearSessionNotifications(sessionId) {
+  if (!sessionId) return;
+  const bucket = activeSessionNotifications.get(sessionId);
+  if (bucket) {
+    activeSessionNotifications.delete(sessionId);
+    for (const notif of bucket) {
+      try { notif.close(); } catch (_) {}
+    }
+  }
+  if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistration === "function") {
+    const idleTag = `cockpit-idle-${sessionId}`;
+    const permPrefix = `cockpit-perm-${sessionId}-`;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => (reg && reg.getNotifications ? reg.getNotifications() : []))
+      .then((list) => {
+        for (const notif of list) {
+          const matchesTag = notif.tag === idleTag || (typeof notif.tag === "string" && notif.tag.startsWith(permPrefix));
+          const matchesData = notif.data && notif.data.sessionId === sessionId;
+          if (matchesTag || matchesData) {
+            try { notif.close(); } catch (_) {}
+          }
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 export function notifySessionAttention(msg) {
   updateDocumentTitleAttention();
   if (!msg || !msg.should_notify) return;
@@ -694,6 +743,7 @@ export function notifySessionAttention(msg) {
   };
   const focusSession = () => {
     try { window.focus(); } catch (_) {}
+    clearSessionNotifications(msg.session_id);
     setClientSession(msg.session_id);
     const targetSess = (store.appState.sessions || []).find((s) => s.id === msg.session_id);
     if (targetSess) saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);
@@ -703,6 +753,7 @@ export function notifySessionAttention(msg) {
 
   try {
     const notif = new Notification(title, opts);
+    trackSessionNotification(msg.session_id, notif);
     notif.onclick = focusSession;
   } catch (_) {
     if (navigator.serviceWorker && navigator.serviceWorker.ready) {
@@ -1277,10 +1328,16 @@ export async function switchAdjacentSession(delta) {
 document.addEventListener("visibilitychange", () => {
   updateDocumentTitleAttention();
   if (document.visibilityState === "visible") {
+    const active = getActiveSession();
+    if (active) clearSessionNotifications(active.id);
     verifyOrReconnectOnResume(false);
   }
 });
 window.addEventListener("focus", () => {
+  if (document.visibilityState === "visible") {
+    const active = getActiveSession();
+    if (active) clearSessionNotifications(active.id);
+  }
   verifyOrReconnectOnResume(false);
 });
 window.addEventListener("pageshow", (ev) => {

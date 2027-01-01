@@ -6,7 +6,7 @@ import { openMobileSessionsSheet, updateMobileChrome } from "./mobile.js";
 import { openSessionWizard, refreshPlugins } from "./modals.js";
 import { escapeHtml } from "./utils.js";
 import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
-import { connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
+import { clearSessionNotifications, connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
 import { isWhiteboardOpen, onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
 import { hasAnyQueuedPrompts } from "./acp-queue.js";
 import { handleGlobalAcpPermissionEvent, onAcpSessionChanged } from "./acp.js";
@@ -354,6 +354,9 @@ export async function createNamedNavContext() {
 function syncActiveSessionPane(activeSess, wsObj) {
   const warnBar = document.getElementById("term-restore-warning");
   if (activeSess) {
+    if (document.visibilityState === "visible") {
+      clearSessionNotifications(activeSess.id);
+    }
     document.getElementById("term-empty").classList.add("hidden");
     document.getElementById("active-session-label").textContent = activeSess.name;
     const lbl = document.getElementById("term-task-label");
@@ -402,6 +405,7 @@ function syncActiveSessionPane(activeSess, wsObj) {
 
 export async function switchToSession(sessionId) {
   setClientSession(sessionId);
+  clearSessionNotifications(sessionId);
   const targetSess = (store.appState.sessions || []).find((s) => s.id === sessionId) || null;
   if (targetSess) {
     saveNavCtxId(targetSess.workspace_id, targetSess.navigation_context_id);

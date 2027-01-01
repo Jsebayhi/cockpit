@@ -23,7 +23,7 @@ self.addEventListener("push", (event) => {
       const title = data.title || "Cockpit";
       const opts = {
         body: data.body || "",
-        tag: data.tag || "cockpit-push",
+        tag: data.tag || (data.session_id ? `cockpit-idle-${data.session_id}` : "cockpit-push"),
         data: { sessionId: data.session_id || null },
       };
       await self.registration.showNotification(title, opts);
