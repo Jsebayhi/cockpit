@@ -69,7 +69,8 @@ const HARD_DENIED_BINARIES: &[&str] = &[
 ];
 
 const VERSIONED_INTERPRETER_PREFIXES: &[&str] = &[
-    "python", "python2", "python3", "perl", "ruby", "php", "lua", "node",
+    "python", "python2", "python3", "perl", "ruby", "php", "lua", "node", "deno", "bun", "pwsh",
+    "bash", "zsh", "dash", "ksh", "gawk", "nawk", "mawk", "awk", "expect",
 ];
 
 const TWO_LEVEL_CLIS: &[(&str, &str)] = &[
@@ -185,15 +186,14 @@ pub fn is_shell_rule(rule: &str) -> bool {
 pub fn shell_rule_prefix_key(rule: &str) -> Option<String> {
     let trimmed = rule.trim();
     let (_, rest) = split_rule_tag(trimmed)?;
-    let collapsed = rest
-        .split([' ', '\t'])
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if collapsed.is_empty() {
-        return None;
+    let mut parts = rest.split([' ', '\t']).filter(|s| !s.is_empty());
+    let first = parts.next()?;
+    let norm_first = binary_basename(first).to_ascii_lowercase();
+    let mut out = vec![norm_first];
+    for part in parts {
+        out.push(part.to_owned());
     }
-    Some(collapsed)
+    Some(out.join(" "))
 }
 
 fn split_rule_tag(trimmed: &str) -> Option<(ShellRuleDecision, &str)> {
@@ -309,9 +309,12 @@ fn is_versioned_binary(base: &str, prefix: &str) -> bool {
         return true;
     }
     base.strip_prefix(prefix).is_some_and(|rest| {
-        rest.chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit() || c == '.')
+        let mut chars = rest.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_digit() || c == '.' => true,
+            Some('-') => chars.next().is_some_and(|d| d.is_ascii_digit()),
+            _ => false,
+        }
     })
 }
 
@@ -339,27 +342,54 @@ fn flag_matches(token: &str, flags: &[&str]) -> bool {
     })
 }
 
+fn has_tar_short_exec_cluster(token: &str) -> bool {
+    token
+        .strip_prefix('-')
+        .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
+        .is_some_and(|rest| rest.chars().any(|c| c == 'I' || c == 'F'))
+}
+
+fn has_git_subcommand_exec(args: &[String]) -> bool {
+    let sub = args
+        .iter()
+        .find(|t| !t.starts_with('-'))
+        .map(String::as_str);
+    match sub {
+        Some("rebase") => args.iter().any(|t| flag_matches(t, &["-x", "--exec"])),
+        Some("bisect") => args.iter().any(|t| t == "run"),
+        Some("submodule") => args.iter().any(|t| t == "foreach"),
+        Some("difftool") => args.iter().any(|t| flag_matches(t, &["--extcmd"])),
+        Some("archive") => args.iter().any(|t| flag_matches(t, &["--exec"])),
+        _ => false,
+    }
+}
+
 fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
     match base {
-        "git" => args.iter().any(|t| {
-            flag_matches(
-                t,
-                &[
-                    "-c",
-                    "-C",
-                    "--config",
-                    "--config-env",
-                    "--template",
-                    "--git-dir",
-                    "--work-tree",
-                    "--ext-diff",
-                    "--output",
-                    "--upload-pack",
-                    "--receive-pack",
-                    "--exec-path",
-                ],
-            )
-        }),
+        "git" => {
+            has_git_subcommand_exec(args)
+                || args.iter().any(|t| {
+                    flag_matches(
+                        t,
+                        &[
+                            "-c",
+                            "-C",
+                            "--config",
+                            "--config-env",
+                            "--template",
+                            "--git-dir",
+                            "--work-tree",
+                            "--ext-diff",
+                            "--extcmd",
+                            "--exec",
+                            "--output",
+                            "--upload-pack",
+                            "--receive-pack",
+                            "--exec-path",
+                        ],
+                    )
+                })
+        }
         "rg" => args
             .iter()
             .any(|t| flag_matches(t, &["--pre", "--pre-glob"])),
@@ -368,7 +398,10 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
                 t,
                 &[
                     "-f",
+                    "-E",
                     "--justfile",
+                    "--dotenv-path",
+                    "--dotenv-filename",
                     "--shell",
                     "--shell-arg",
                     "-d",
@@ -392,19 +425,21 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
             )
         }),
         "tar" => args.iter().any(|t| {
-            flag_matches(
-                t,
-                &[
-                    "-I",
-                    "-F",
-                    "--use-compress-program",
-                    "--info-script",
-                    "--new-volume-script",
-                    "--checkpoint-action",
-                    "--to-command",
-                    "--rsh-command",
-                ],
-            )
+            has_tar_short_exec_cluster(t)
+                || flag_matches(
+                    t,
+                    &[
+                        "-I",
+                        "-F",
+                        "--use-compress-program",
+                        "--info-script",
+                        "--new-volume-script",
+                        "--checkpoint-action",
+                        "--to-command",
+                        "--rsh-command",
+                        "--rmt-command",
+                    ],
+                )
         }),
         _ => false,
     }
@@ -613,6 +648,7 @@ pub fn parse_shell_pipeline(
 ) -> Option<(Vec<Vec<String>>, Option<String>)> {
     let raw_tokens = tokenize_raw(command.trim())?;
     let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut first_delim_is_and = false;
     let mut current: Vec<String> = Vec::new();
     for tok in raw_tokens {
         match tok {
@@ -620,6 +656,9 @@ pub fn parse_shell_pipeline(
             RawToken::AndAnd | RawToken::Pipe => {
                 if current.is_empty() {
                     return None;
+                }
+                if segments.is_empty() {
+                    first_delim_is_and = matches!(tok, RawToken::AndAnd);
                 }
                 segments.push(std::mem::take(&mut current));
             }
@@ -631,7 +670,7 @@ pub fn parse_shell_pipeline(
     segments.push(current);
 
     let mut unwrapped_dir = None;
-    if segments.len() >= 2 {
+    if segments.len() >= 2 && first_delim_is_and {
         let is_cd = segments
             .first()
             .is_some_and(|s| s.len() == 2 && s.first().is_some_and(|w| w == "cd"));
@@ -694,7 +733,6 @@ pub fn trace_shell_command(
 ) -> ShellEvalTrace {
     let mut parsed_rules = Vec::new();
     let mut has_coarse_shell = false;
-    let mut has_deny_or_ask = false;
     for raw in rules {
         let trimmed = raw.trim();
         if trimmed.eq_ignore_ascii_case("shell") {
@@ -702,29 +740,14 @@ pub fn trace_shell_command(
             continue;
         }
         if let Some(rule) = parse_shell_rule(trimmed) {
-            if matches!(
-                rule.decision,
-                ShellRuleDecision::Deny | ShellRuleDecision::Ask
-            ) {
-                has_deny_or_ask = true;
-            }
             parsed_rules.push(rule);
         }
     }
 
     let Some((segments, unwrapped_dir)) = parse_shell_pipeline(command, session_cwd) else {
-        let decision = if has_coarse_shell && !has_deny_or_ask {
-            ShellEvalResult::AutoApprove
-        } else {
-            ShellEvalResult::Prompt
-        };
         return ShellEvalTrace {
-            decision,
-            matched_rule: if has_coarse_shell && !has_deny_or_ask {
-                Some("shell".to_owned())
-            } else {
-                None
-            },
+            decision: ShellEvalResult::Prompt,
+            matched_rule: None,
             hard_blocked: false,
             unwrapped_dir: None,
         };
@@ -990,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn unparseable_fails_closed_when_deny_or_ask_exists() {
+    fn unparseable_always_fails_closed_to_prompt() {
         let rules_with_deny = vec!["shell".to_owned(), "!shell:rm".to_owned()];
         assert_eq!(
             evaluate_shell_command("echo ok; rm -rf /", &rules_with_deny, None),
@@ -999,7 +1022,7 @@ mod tests {
         let rules_coarse_only = vec!["shell".to_owned()];
         assert_eq!(
             evaluate_shell_command("echo ok; ls", &rules_coarse_only, None),
-            ShellEvalResult::AutoApprove
+            ShellEvalResult::Prompt
         );
     }
 
@@ -1152,5 +1175,84 @@ mod tests {
             evaluate_shell_command("cd - && cargo test", &cargo_rules, Some("/repo")),
             ShellEvalResult::Prompt
         );
+    }
+
+    #[test]
+    fn round2_bypasses_fail_closed() {
+        let coarse = vec!["shell".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("python3 -c 'print(1)'; true", &coarse, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("busybox sh -c id || true", &coarse, None),
+            ShellEvalResult::Prompt
+        );
+
+        let git_rules = vec!["shell:git".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("git rebase -x id main", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git rebase --exec id main", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git bisect run sh -c id", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git submodule foreach id", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git difftool --extcmd=sh", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+
+        let tar_rules = vec!["shell:tar".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("tar -xIf sh a.tar", &tar_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("tar -xFf script a.tar", &tar_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("tar --rmt-command=sh -xf a.tar", &tar_rules, None),
+            ShellEvalResult::Prompt
+        );
+
+        let just_rules = vec!["shell:just".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("just -E /tmp/evil.env build", &just_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("just --dotenv-path=/tmp/evil.env build", &just_rules, None),
+            ShellEvalResult::Prompt
+        );
+
+        assert_eq!(
+            shell_rule_prefix_key("shell:/usr/bin/Git status"),
+            Some("git status".to_owned())
+        );
+        assert_eq!(
+            evaluate_shell_command("python-3 script.py", &coarse, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("bash5 -c id", &coarse, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("deno2 run app.ts", &coarse, None),
+            ShellEvalResult::Prompt
+        );
+
+        let trace = trace_shell_command("cd subdir | cat", &[], Some("/repo"));
+        assert_eq!(trace.unwrapped_dir, None);
     }
 }

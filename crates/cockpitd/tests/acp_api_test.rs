@@ -1934,6 +1934,27 @@ done
         StatusCode::BAD_REQUEST
     );
 
+    let no_profile_id_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "profile"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(no_profile_id_req).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
     let missing_profile_req = Request::builder()
         .method("POST")
         .uri(format!(

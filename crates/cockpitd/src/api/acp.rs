@@ -441,9 +441,10 @@ pub async fn post_acp_permission(
             .state
             .lock()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        let session_meta = guard.sessions().iter().find(|s| s.id == session_id);
-        let is_subagent = session_meta.is_none_or(|s| s.parent_session_id.is_some());
-        if is_subagent {
+        let Some(session_meta) = guard.sessions().iter().find(|s| s.id == session_id) else {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
+        };
+        if session_meta.parent_session_id.is_some() {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "sub-agent sessions cannot grant profile-level auto-approve",
@@ -452,7 +453,7 @@ pub async fn post_acp_permission(
         let pid = req
             .grant_profile_id
             .map(cockpit_core::ProfileId)
-            .or_else(|| session_meta.and_then(|s| s.profile_id))
+            .or(session_meta.profile_id)
             .ok_or_else(|| {
                 ApiError::new(
                     StatusCode::BAD_REQUEST,
@@ -484,10 +485,27 @@ pub async fn post_acp_permission(
         let rev_counter = app.auto_approve_rev.clone();
         let (next_tools, rev) = app
             .mutate_and_save_async(move |guard| -> Result<(Vec<String>, u64), ApiError> {
+                if scope == "profile" {
+                    if let Some(pid) = target_profile_id {
+                        if !guard.profiles().iter().any(|p| p.id == pid) {
+                            return Err(ApiError::new(
+                                StatusCode::CONFLICT,
+                                "target profile was deleted before rule could be persisted",
+                            ));
+                        }
+                    }
+                }
                 let tools = guard.add_session_auto_approve_tool(session_id, &rule)?;
                 if scope == "profile" {
                     if let Some(pid) = target_profile_id {
-                        let _ = guard.add_profile_auto_approve_tool(pid, &rule);
+                        guard
+                            .add_profile_auto_approve_tool(pid, &rule)
+                            .ok_or_else(|| {
+                                ApiError::new(
+                                    StatusCode::CONFLICT,
+                                    "target profile was deleted before rule could be persisted",
+                                )
+                            })?;
                     }
                 }
                 let rev = rev_counter

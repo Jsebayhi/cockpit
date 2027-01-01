@@ -1,4 +1,4 @@
-import { closeAcpPermissionsPopover, toggleAcpPermissionsPopover } from "./acp.js";
+import { closeAcpPermissionsPopover, closePermRuleSheet, toggleAcpPermissionsPopover } from "./acp.js";
 import { isMobileViewport, store } from "./state.js";
 import { initOverlayDismissal, registerMenuClosers } from "./menus.js";
 import { createNamedNavContext, dismissUpdateBanner, refreshState, reloadForUpdate, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
@@ -386,6 +386,7 @@ registerMenuClosers({
   archiveMenu: closeArchiveMenu,
   suspendedPopover: closeSuspendedPopover,
   acpPermissionsPopover: closeAcpPermissionsPopover,
+  permRuleSheet: closePermRuleSheet,
 });
 initOverlayDismissal();
 

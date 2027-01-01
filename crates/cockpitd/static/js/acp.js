@@ -1010,7 +1010,11 @@ function computeSaveButtonMeta(perm, draft, allowOpt) {
   if (draft.mode === "ask") {
     return {
       cls: "ask",
-      label: perm.shell_hard_blocked ? "Deny once & save Ask" : "Allow once & save Ask",
+      label: perm.shell_hard_blocked
+        ? "Deny once & save Ask"
+        : allowOpt
+          ? "Allow once & save Ask"
+          : "Cancel & save Ask",
       disabled: acpState.permSubmitting || missingProfile,
     };
   }
@@ -1028,6 +1032,9 @@ export function closePermRuleSheet() {
   activeRuleSheetPermId = null;
   if (permRuleSheetOpener && typeof permRuleSheetOpener.focus === "function" && permRuleSheetOpener.isConnected) {
     permRuleSheetOpener.focus();
+  } else {
+    const fallback = document.querySelector("#acp-perm-dock .acp-perm-btn.ask");
+    if (fallback && typeof fallback.focus === "function") fallback.focus();
   }
   permRuleSheetOpener = null;
 }
@@ -1296,7 +1303,9 @@ function openPermRuleSheet(perm, openerEl) {
 
   sheet.classList.add("open");
   if (wasClosed) {
-    const focusTarget = sheet.querySelector("input, button:not(:disabled), select");
+    const focusTarget =
+      body.querySelector("input, button:not(:disabled), select") ||
+      getEl("perm-rule-sheet-close");
     if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
   }
 }

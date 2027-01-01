@@ -1180,13 +1180,17 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
     } else {
       testOut.style.display = "none";
     }
+    state.testBtnEl = testBtn;
+    state.testOutEl = testOut;
     const doTest = async () => {
       const cmd = testInp.value.trim();
       if (!cmd) return;
       const seq = ++state.testSeq;
       state.testBusy = true;
-      testBtn.disabled = true;
-      testBtn.textContent = "Testing…";
+      if (state.testBtnEl?.isConnected) {
+        state.testBtnEl.disabled = true;
+        state.testBtnEl.textContent = "Testing…";
+      }
       try {
         const res = await api("/api/v1/acp/policy/evaluate", {
           method: "POST",
@@ -1200,18 +1204,24 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
         const matched = res?.matched_rule ? ` (${res.matched_rule})` : "";
         const hb = res?.hard_blocked ? " [safety block]" : "";
         state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${hb}`;
-        testOut.style.display = "";
-        testOut.textContent = state.draftTestResult;
+        if (state.testOutEl?.isConnected) {
+          state.testOutEl.style.display = "";
+          state.testOutEl.textContent = state.draftTestResult;
+        }
       } catch (err) {
         if (seq !== state.testSeq) return;
         state.draftTestResult = `Error: ${err.message || err}`;
-        testOut.style.display = "";
-        testOut.textContent = state.draftTestResult;
+        if (state.testOutEl?.isConnected) {
+          state.testOutEl.style.display = "";
+          state.testOutEl.textContent = state.draftTestResult;
+        }
       } finally {
         if (seq === state.testSeq) {
           state.testBusy = false;
-          testBtn.disabled = false;
-          testBtn.textContent = "Test";
+          if (state.testBtnEl?.isConnected) {
+            state.testBtnEl.disabled = false;
+            state.testBtnEl.textContent = "Test";
+          }
         }
       }
     };
