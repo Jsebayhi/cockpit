@@ -326,53 +326,74 @@ pub async fn create_session(
         let label_for_save = req.label;
         let mouse_mode = req.mouse_mode.unwrap_or(true);
         let allowed_for_save = allowed_spawn_profiles;
+        let rev_counter = app.auto_approve_rev.clone();
         let register_result = app
-            .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
-                let ctx_id = match requested_ctx_id {
-                    Some(existing_id) => existing_id,
-                    None => {
-                        let ctx_name = nav_name_for_save
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| session_name_for_save.trim());
-                        if let Some(src_id) = clone_from_ctx_id {
-                            staged.clone_navigation_context(src_id, ctx_name, workspace_id)?
-                        } else {
-                            staged.create_navigation_context(ctx_name, workspace_id)?
+            .mutate_and_save_async(
+                move |staged| -> Result<Option<(Vec<String>, u64)>, ApiError> {
+                    let ctx_id = match requested_ctx_id {
+                        Some(existing_id) => existing_id,
+                        None => {
+                            let ctx_name = nav_name_for_save
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| session_name_for_save.trim());
+                            if let Some(src_id) = clone_from_ctx_id {
+                                staged.clone_navigation_context(src_id, ctx_name, workspace_id)?
+                            } else {
+                                staged.create_navigation_context(ctx_name, workspace_id)?
+                            }
                         }
-                    }
-                };
-                staged.register_acp_session_in_context(
-                    session_id,
-                    workspace_id,
-                    ctx_id,
-                    session_name_for_save,
-                    acp_cfg,
-                )?;
-                staged.set_session_options(session_id, label_for_save, mouse_mode)?;
-                staged.set_session_notify_on(session_id, notify_on_for_save)?;
-                staged.set_session_launch_metadata(
-                    session_id,
-                    Vec::new(),
-                    Some(working_dir_str),
-                    env_for_save,
-                    Some(acp_session_id),
-                )?;
-                staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
-                staged.set_session_auto_approve_tools(session_id, auto_approve_tools)?;
-                staged.set_session_permission_role_ids(session_id, permission_role_ids)?;
-                staged.set_session_profile_id(session_id, profile_id_for_save)?;
-                Ok(())
-            })
+                    };
+                    staged.register_acp_session_in_context(
+                        session_id,
+                        workspace_id,
+                        ctx_id,
+                        session_name_for_save,
+                        acp_cfg,
+                    )?;
+                    staged.set_session_options(session_id, label_for_save, mouse_mode)?;
+                    staged.set_session_notify_on(session_id, notify_on_for_save)?;
+                    staged.set_session_launch_metadata(
+                        session_id,
+                        Vec::new(),
+                        Some(working_dir_str),
+                        env_for_save,
+                        Some(acp_session_id),
+                    )?;
+                    staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
+                    staged.set_session_auto_approve_tools(session_id, auto_approve_tools)?;
+                    staged.set_session_permission_role_ids(session_id, permission_role_ids)?;
+                    staged.set_session_profile_id(session_id, profile_id_for_save)?;
+                    let synced =
+                        staged
+                            .effective_session_auto_approve_tools(session_id)
+                            .map(|effective| {
+                                let rev = rev_counter
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                    .saturating_add(1);
+                                (effective, rev)
+                            });
+                    Ok(synced)
+                },
+            )
             .await;
-        if let Err(err) = register_result {
-            if bound_cap_sock.is_some() {
-                app.cap.unbind_sessions(&[session_id]);
+        match register_result {
+            Ok(Some((effective, rev))) => {
+                let _ = start
+                    .handle
+                    .set_auto_approve_tools_rev(effective, rev)
+                    .await;
             }
-            let _ = app.acp.terminate_session(session_id).await;
-            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
-            return Err(err.into());
+            Ok(None) => {}
+            Err(err) => {
+                if bound_cap_sock.is_some() {
+                    app.cap.unbind_sessions(&[session_id]);
+                }
+                let _ = app.acp.terminate_session(session_id).await;
+                let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, session_id);
+                return Err(err.into());
+            }
         }
         return Ok((
             StatusCode::CREATED,
@@ -833,6 +854,22 @@ pub async fn update_session_settings(
         }
     }
 
+    if let Some(ref next_roles) = permission_roles_req {
+        let to_check = next_roles.clone();
+        app.read_state_async(move |guard| -> Result<(), ApiError> {
+            for rid in &to_check {
+                if guard.permission_role(*rid).is_none() {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        format!("unknown permission role: {}", rid.0),
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .await??;
+    }
+
     let archives = Arc::clone(&app.archives);
     let found = tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
         let mut guard = archives
@@ -1231,7 +1268,19 @@ pub(crate) async fn launch_and_register_recoverable(
                 )?;
                 staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
                 staged.set_session_auto_approve_tools(sid, rec.auto_approve_tools)?;
-                staged.set_session_permission_role_ids(sid, rec.permission_role_ids)?;
+                let mut valid_roles = Vec::with_capacity(rec.permission_role_ids.len());
+                for rid in rec.permission_role_ids {
+                    if staged.permission_role(rid).is_some() {
+                        valid_roles.push(rid);
+                    } else {
+                        tracing::warn!(
+                            session_id = ?sid,
+                            role_id = %rid.0,
+                            "dropping deleted permission role on session restore"
+                        );
+                    }
+                }
+                staged.set_session_permission_role_ids(sid, valid_roles)?;
                 staged.set_session_profile_id(sid, rec.profile_id)?;
                 if set_active {
                     let _ = staged.switch_session(sid);
@@ -1245,6 +1294,20 @@ pub(crate) async fn launch_and_register_recoverable(
             }
             let _ = app.acp.terminate_session(sid).await;
             return Err(err.into());
+        }
+        let synced = app
+            .read_state_async(move |guard| guard.effective_session_auto_approve_tools(sid))
+            .await
+            .ok()
+            .flatten();
+        if let Some(effective) = synced {
+            let rev = app
+                .auto_approve_rev
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .saturating_add(1);
+            if let Some(handle) = app.acp.get(sid).await {
+                let _ = handle.set_auto_approve_tools_rev(effective, rev).await;
+            }
         }
         if let Ok(mut warnings) = app.restore_warnings.lock() {
             if let Some(ref w) = restore_warning {
@@ -1974,40 +2037,63 @@ pub async fn fork_session(
     let profile_id_for_save = src.profile_id;
     let workspace_id = src.workspace_id;
     let nav_id = src.navigation_context_id;
+    let rev_counter = app.auto_approve_rev.clone();
     let register_result = app
-        .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
-            staged.register_acp_session_in_context(
-                new_session_id,
-                workspace_id,
-                nav_id,
-                target_name,
-                acp_cfg_for_save,
-            )?;
-            staged.set_session_options(new_session_id, label_for_save, mouse_mode)?;
-            staged.set_session_notify_on(new_session_id, notify_on_for_save)?;
-            staged.set_session_launch_metadata(
-                new_session_id,
-                Vec::new(),
-                Some(target_cwd_str),
-                env_for_save,
-                Some(acp_id_for_save),
-            )?;
-            staged.set_session_allowed_spawn_profiles(new_session_id, allowed_for_save)?;
-            staged.set_session_auto_approve_tools(new_session_id, auto_approve_for_save)?;
-            staged.set_session_permission_role_ids(new_session_id, permission_role_ids_for_save)?;
-            staged.set_session_profile_id(new_session_id, profile_id_for_save)?;
-            staged.set_session_spawn_lineage(new_session_id, None, 0, None, None, None)?;
-            Ok(())
-        })
+        .mutate_and_save_async(
+            move |staged| -> Result<Option<(Vec<String>, u64)>, ApiError> {
+                staged.register_acp_session_in_context(
+                    new_session_id,
+                    workspace_id,
+                    nav_id,
+                    target_name,
+                    acp_cfg_for_save,
+                )?;
+                staged.set_session_options(new_session_id, label_for_save, mouse_mode)?;
+                staged.set_session_notify_on(new_session_id, notify_on_for_save)?;
+                staged.set_session_launch_metadata(
+                    new_session_id,
+                    Vec::new(),
+                    Some(target_cwd_str),
+                    env_for_save,
+                    Some(acp_id_for_save),
+                )?;
+                staged.set_session_allowed_spawn_profiles(new_session_id, allowed_for_save)?;
+                staged.set_session_auto_approve_tools(new_session_id, auto_approve_for_save)?;
+                staged.set_session_permission_role_ids(
+                    new_session_id,
+                    permission_role_ids_for_save,
+                )?;
+                staged.set_session_profile_id(new_session_id, profile_id_for_save)?;
+                staged.set_session_spawn_lineage(new_session_id, None, 0, None, None, None)?;
+                let synced = staged
+                    .effective_session_auto_approve_tools(new_session_id)
+                    .map(|effective| {
+                        let rev = rev_counter
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            .saturating_add(1);
+                        (effective, rev)
+                    });
+                Ok(synced)
+            },
+        )
         .await;
-    if let Err(err) = register_result {
-        if bound_cap_sock.is_some() {
-            app.cap.unbind_sessions(&[new_session_id]);
+    match register_result {
+        Ok(Some((effective, rev))) => {
+            let _ = start
+                .handle
+                .set_auto_approve_tools_rev(effective, rev)
+                .await;
         }
-        start.handle.mark_transcript_deleted().await;
-        let _ = app.acp.terminate_session(new_session_id).await;
-        let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
-        return Err(err.into());
+        Ok(None) => {}
+        Err(err) => {
+            if bound_cap_sock.is_some() {
+                app.cap.unbind_sessions(&[new_session_id]);
+            }
+            start.handle.mark_transcript_deleted().await;
+            let _ = app.acp.terminate_session(new_session_id).await;
+            let _ = cockpit_acp::delete_transcript(&app.transcripts_dir, new_session_id);
+            return Err(err.into());
+        }
     }
 
     let mut parent_suspended = false;
@@ -2106,6 +2192,7 @@ pub async fn get_session_env(
     if let Some(env) = live {
         return Ok(Json(SessionEnvBody { env }));
     }
+
     let archives = Arc::clone(&app.archives);
     let archived = tokio::task::spawn_blocking(move || {
         archives
@@ -2172,6 +2259,7 @@ pub async fn put_session_env(
             }
         }
     }
+
     let archives = Arc::clone(&app.archives);
     let env = body.env;
     let found = tokio::task::spawn_blocking(move || {

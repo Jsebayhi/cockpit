@@ -342,8 +342,16 @@
       .role-blast-actions {
         justify-content: flex-end;
       }
+      .role-blast-actions button,
+      #roles-grid .profile-card .xs-btn {
+        min-height: 44px;
+      }
       .perm-effective-row {
         flex-wrap: wrap;
+      }
+      .perm-effective-rule {
+        white-space: normal;
+        word-break: break-word;
       }
     }
 

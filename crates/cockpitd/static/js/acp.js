@@ -924,6 +924,11 @@ function bindPermViewportListener() {
   };
   if (mq.addEventListener) mq.addEventListener("change", onChange);
   else if (mq.addListener) mq.addListener(onChange);
+  window.addEventListener("cockpit:roles-changed", () => {
+    if (acpState.pendingPermissions && acpState.pendingPermissions.length > 0) {
+      renderPermissionDock();
+    }
+  });
 }
 
 function getValidatedProfileId(rawId, profiles) {
@@ -1009,32 +1014,34 @@ function findDenyOption(options) {
 function computeSaveButtonMeta(perm, draft, allowOpt) {
   const isShell = perm.tool_kind === "shell";
   const missingProfile = draft.scope === "profile" && !draft.profileId;
+  const missingRole = draft.scope === "role" && !draft.roleId;
+  const missingTarget = missingProfile || missingRole;
   if (!isShell) {
     return {
       cls: "allow",
       label: allowOpt ? `Allow ${perm.tool_kind} (${draft.scope})` : `No allow option`,
-      disabled: acpState.permSubmitting || !allowOpt || missingProfile,
+      disabled: acpState.permSubmitting || !allowOpt || missingTarget,
     };
   }
   if (draft.mode === "deny") {
     return {
       cls: "deny",
       label: "Save Deny Rule",
-      disabled: acpState.permSubmitting || missingProfile,
+      disabled: acpState.permSubmitting || missingTarget,
     };
   }
   if (draft.mode === "ask") {
     return {
       cls: "ask",
       label: allowOpt ? "Allow once & save Ask" : "Cancel & save Ask",
-      disabled: acpState.permSubmitting || missingProfile,
+      disabled: acpState.permSubmitting || missingTarget,
     };
   }
   const broadConfirm = isSingleTokenBroadAllow(perm, draft) && draft.broadConfirmed;
   return {
     cls: "allow",
     label: broadConfirm ? "Confirm Broad Allow" : "Save Allow Rule",
-    disabled: acpState.permSubmitting || !allowOpt || missingProfile,
+    disabled: acpState.permSubmitting || !allowOpt || missingTarget,
   };
 }
 
@@ -1181,12 +1188,14 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
   }
   bar.appendChild(scopeSeg);
 
+  const attachedSet = new Set(Array.isArray(activeSess?.permission_role_ids) ? activeSess.permission_role_ids : []);
   const roleNoticeEl = el("div", "acp-perm-role-notice");
   roleNoticeEl.style.display = "none";
   const syncRoleNotice = () => {
     if (draft.scope === "role" && draft.roleId && !isSubagent) {
       const { profiles: pCount, liveSessions: sCount } = getRoleUsageSummary(draft.roleId);
-      roleNoticeEl.textContent = `Updates ${sCount} live session${sCount === 1 ? "" : "s"} & ${pCount} profile${pCount === 1 ? "" : "s"}`;
+      const extra = attachedSet.has(draft.roleId) ? "" : " · also saved directly to this session";
+      roleNoticeEl.textContent = `Updates ${sCount} live session${sCount === 1 ? "" : "s"} & ${pCount} profile${pCount === 1 ? "" : "s"}${extra}`;
       roleNoticeEl.style.display = "";
     } else {
       roleNoticeEl.textContent = "";
@@ -1202,7 +1211,6 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
     placeholder.textContent = "Select role…";
     if (!draft.roleId) placeholder.selected = true;
     sel.appendChild(placeholder);
-    const attachedSet = new Set(Array.isArray(activeSess?.permission_role_ids) ? activeSess.permission_role_ids : []);
     const sortedRoles = roles.slice().sort((a, b) => {
       const aa = attachedSet.has(a.id) ? 0 : 1;
       const ba = attachedSet.has(b.id) ? 0 : 1;

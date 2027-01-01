@@ -938,6 +938,40 @@ export function renderPluginPills() {
 }
 
 let roleViewsCache = [];
+let roleViewsLoaded = false;
+let roleSaving = false;
+const roleDeletingIds = new Set();
+
+function setRoleInlineError(elId, message) {
+  const errEl = document.getElementById(elId);
+  if (!errEl) return;
+  if (message) {
+    errEl.textContent = message;
+    errEl.style.display = "";
+  } else {
+    errEl.textContent = "";
+    errEl.style.display = "none";
+  }
+}
+
+function syncRoleDependentViews() {
+  const profSelected = collectPermissionRolesChecklist("prof-permission-roles-list");
+  if (document.getElementById("prof-permission-roles-list")) {
+    renderPermissionRolesChecklist("prof-permission-roles-list", profSelected, syncProfileEffectivePreview);
+    syncProfileEffectivePreview();
+  }
+  const sessSelected = collectPermissionRolesChecklist("sess-permission-roles-list");
+  if (document.getElementById("sess-permission-roles-list")) {
+    renderPermissionRolesChecklist("sess-permission-roles-list", sessSelected, syncSessionWizardEffectivePreview);
+    syncSessionWizardEffectivePreview();
+  }
+  const liveSelected = collectPermissionRolesChecklist("live-sess-permission-roles-list");
+  if (document.getElementById("live-sess-permission-roles-list")) {
+    renderPermissionRolesChecklist("live-sess-permission-roles-list", liveSelected, syncLiveSessionEffectivePreview);
+    syncLiveSessionEffectivePreview();
+  }
+  window.dispatchEvent(new CustomEvent("cockpit:roles-changed"));
+}
 
 export function setProfilesModalTab(tab) {
   const active = tab === "roles" ? "roles" : "profiles";
@@ -956,6 +990,7 @@ export function setProfilesModalTab(tab) {
   const titleEl = document.getElementById("profiles-modal-title");
   if (titleEl) titleEl.textContent = active === "roles" ? "Permission Roles" : "Manage Profiles";
   clearRoleBlastConfirm();
+  setRoleInlineError("roles-pane-error", "");
   if (active === "roles") {
     closeRoleForm();
     refreshRolesList();
@@ -1012,11 +1047,13 @@ async function refreshRolesList() {
   try {
     const list = await api("/api/v1/permission-roles");
     roleViewsCache = Array.isArray(list) ? list : [];
+    roleViewsLoaded = true;
   } catch {
     roleViewsCache = (store.appState?.permission_roles || []).map((r) => ({
       ...r,
       usage: roleUsageCountsFor(r.id),
     }));
+    roleViewsLoaded = true;
   }
   renderRolesGrid();
 }
@@ -1025,7 +1062,7 @@ function renderRolesGrid() {
   const grid = document.getElementById("roles-grid");
   if (!grid) return;
   grid.textContent = "";
-  const roles = roleViewsCache.length > 0 ? roleViewsCache : (store.appState?.permission_roles || []);
+  const roles = roleViewsLoaded ? roleViewsCache : (store.appState?.permission_roles || []);
   if (roles.length === 0) {
     const empty = document.createElement("div");
     empty.style.cssText = "padding:12px;color:var(--muted);font-size:12.5px";
@@ -1069,10 +1106,23 @@ function renderRolesGrid() {
     delBtn.className = "xs-btn danger";
     delBtn.textContent = "Delete";
     delBtn.addEventListener("click", () => {
+      if (roleDeletingIds.has(role.id)) return;
+      setRoleInlineError("roles-pane-error", "");
       const execDelete = async () => {
-        await api(`/api/v1/permission-roles/${role.id}`, { method: "DELETE" });
-        store.appState = await api("/api/v1/state");
-        await refreshRolesList();
+        if (roleDeletingIds.has(role.id)) return;
+        roleDeletingIds.add(role.id);
+        delBtn.disabled = true;
+        try {
+          await api(`/api/v1/permission-roles/${role.id}`, { method: "DELETE" });
+          store.appState = await api("/api/v1/state");
+          await refreshRolesList();
+          syncRoleDependentViews();
+        } catch (err) {
+          setRoleInlineError("roles-pane-error", err?.message || "Failed to delete permission role.");
+          delBtn.disabled = false;
+        } finally {
+          roleDeletingIds.delete(role.id);
+        }
       };
       if ((usage.live_sessions || 0) > 0 || (usage.profiles || 0) > 0) {
         showRoleBlastConfirm(
@@ -1095,6 +1145,8 @@ function renderRolesGrid() {
 
 export function openRoleForm(role) {
   clearRoleBlastConfirm();
+  setRoleInlineError("role-form-error", "");
+  setRoleInlineError("roles-pane-error", "");
   const form = document.getElementById("role-form-card");
   if (!form) return;
   form.classList.add("open");
@@ -1119,29 +1171,47 @@ export function openRoleForm(role) {
 
 export function closeRoleForm() {
   clearRoleBlastConfirm();
+  setRoleInlineError("role-form-error", "");
   const form = document.getElementById("role-form-card");
   if (form) form.classList.remove("open");
 }
 
 export async function saveRoleForm() {
+  if (roleSaving) return;
+  setRoleInlineError("role-form-error", "");
+  setRoleInlineError("roles-pane-error", "");
   const editId = document.getElementById("role-edit-id")?.value.trim() || "";
-  const name = document.getElementById("role-name")?.value.trim() || "";
+  const nameEl = document.getElementById("role-name");
+  const name = nameEl?.value.trim() || "";
   const description = document.getElementById("role-desc")?.value.trim() || null;
   const rules = collectAutoApproveToolsChecklist("role-rules-list");
   if (!name) {
-    alert("Role name is required.");
+    setRoleInlineError("role-form-error", "Role name is required.");
+    if (nameEl && typeof nameEl.focus === "function") nameEl.focus();
     return;
   }
+  const saveBtn = document.getElementById("btn-save-role");
   const execSave = async () => {
-    const payload = { name, description, rules };
-    if (editId) {
-      await api(`/api/v1/permission-roles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
-    } else {
-      await api("/api/v1/permission-roles", { method: "POST", body: JSON.stringify(payload) });
+    if (roleSaving) return;
+    roleSaving = true;
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const payload = { name, description, rules };
+      if (editId) {
+        await api(`/api/v1/permission-roles/${editId}`, { method: "PATCH", body: JSON.stringify(payload) });
+      } else {
+        await api("/api/v1/permission-roles", { method: "POST", body: JSON.stringify(payload) });
+      }
+      store.appState = await api("/api/v1/state");
+      closeRoleForm();
+      await refreshRolesList();
+      syncRoleDependentViews();
+    } catch (err) {
+      setRoleInlineError("role-form-error", err?.message || "Failed to save permission role.");
+    } finally {
+      roleSaving = false;
+      if (saveBtn) saveBtn.disabled = false;
     }
-    store.appState = await api("/api/v1/state");
-    closeRoleForm();
-    await refreshRolesList();
   };
   if (editId) {
     const usage = roleUsageCountsFor(editId);
@@ -1259,7 +1329,7 @@ function renderEffectivePermissionsPreview(containerId, roleIds, directRules) {
     const ruleEl = document.createElement("span");
     ruleEl.className = "perm-effective-rule";
     ruleEl.textContent = item.rule;
-    if (shadow) ruleEl.title = shadow;
+    ruleEl.title = shadow ? `${item.rule} (${shadow})` : item.rule;
     const pill = document.createElement("span");
     pill.className = `perm-source-pill${item.direct ? " direct" : ""}`;
     pill.textContent = shadow ? `${item.sources.join(", ")} · ${shadow}` : item.sources.join(", ");

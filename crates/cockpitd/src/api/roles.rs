@@ -37,7 +37,7 @@ fn validate_role_payload(
             "permission role name must not be empty",
         ));
     }
-    if name.len() > 80 || name.chars().any(char::is_control) {
+    if name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "permission role name must be at most 80 characters without control characters",
@@ -48,7 +48,7 @@ fn validate_role_payload(
         .map(|d| d.trim().to_owned())
         .filter(|d| !d.is_empty());
     if let Some(ref desc) = description {
-        if desc.len() > 280 || desc.chars().any(char::is_control) {
+        if desc.chars().count() > 280 || desc.chars().any(char::is_control) {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "permission role description must be at most 280 characters without control characters",

@@ -2351,3 +2351,87 @@ done
     handle.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn permission_grant_scope_role_rejected_for_subagent(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("perm-role-subagent", AuthConfig::default())?;
+    let parent_id = cockpit_core::SessionId::new();
+    let child_id = h.session_id;
+    h.app
+        .mutate_and_save_async(move |g| {
+            g.set_session_spawn_lineage(
+                child_id,
+                Some(parent_id),
+                1,
+                Some(cockpit_core::SpawnState::Ready),
+                Some("child-1".to_owned()),
+                None,
+            )
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+    h.app.acp.register_handle(handle.clone()).await;
+
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/permission-roles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "name": "Protected Role",
+                "rules": ["shell:ls"]
+            })
+            .to_string(),
+        ))?;
+    let create_resp = h.router.clone().oneshot(create_req).await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await?)?;
+    let role_id = Uuid::parse_str(
+        created_json
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("missing role id")?,
+    )?;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0,
+            Uuid::new_v4()
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "role",
+                "grant_role_id": role_id,
+                "grant_rule": "shell:git diff"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(req).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let rules_after = h
+        .app
+        .read_state_async(move |g| {
+            g.permission_role(cockpit_core::RoleId(role_id))
+                .map(|r| r.rules.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(rules_after, Some(vec!["shell:ls".to_owned()]));
+
+    handle.shutdown().await;
+    Ok(())
+}

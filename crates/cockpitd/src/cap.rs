@@ -590,6 +590,7 @@ async fn run_spawn_init(
 
     let acp_session_id = start.handle.snapshot().await.acp_session_id;
     let acp_id_for_save = acp_session_id.clone();
+    let rev_counter = app.auto_approve_rev.clone();
     let still_starting = app
         .mutate_and_save_async(move |staged| {
             let Some(session) = staged.sessions().iter().find(|s| s.id == child_id) else {
@@ -601,13 +602,30 @@ async fn run_spawn_init(
             let _ = staged.update_session_runtime_tracking(child_id, None, Some(acp_id_for_save));
             staged
                 .set_session_spawn_state(child_id, Some(SpawnState::Ready))
-                .map_err(|_| ())
+                .map_err(|_| ())?;
+            let synced = staged
+                .effective_session_auto_approve_tools(child_id)
+                .map(|effective| {
+                    let rev = rev_counter
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .saturating_add(1);
+                    (effective, rev)
+                });
+            Ok(synced)
         })
-        .await
-        .is_ok();
-    if !still_starting {
-        let _ = app.acp.terminate_session(child_id).await;
-        return Err("spawned child was stopped or removed before init completed".to_owned());
+        .await;
+    match still_starting {
+        Ok(Some((effective, rev))) => {
+            let _ = start
+                .handle
+                .set_auto_approve_tools_rev(effective, rev)
+                .await;
+        }
+        Ok(None) => {}
+        Err(_) => {
+            let _ = app.acp.terminate_session(child_id).await;
+            return Err("spawned child was stopped or removed before init completed".to_owned());
+        }
     }
     app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
 

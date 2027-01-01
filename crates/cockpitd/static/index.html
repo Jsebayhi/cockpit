@@ -976,10 +976,12 @@
       </div>
 
       <div id="roles-tab-pane" class="settings-tab-pane">
-        <div id="role-blast-confirm" class="role-blast-bar" style="display:none"></div>
+        <div id="roles-pane-error" class="acp-perm-warn" style="display:none;color:var(--err, #ef4444);margin-bottom:8px" role="alert"></div>
+        <div id="role-blast-confirm" class="role-blast-bar" style="display:none" role="alert" aria-live="polite"></div>
         <div id="role-form-card" class="profile-form-card">
           <strong id="role-form-title">Create Permission Role</strong>
           <input type="hidden" id="role-edit-id" />
+          <div id="role-form-error" class="acp-perm-warn" style="display:none;color:var(--err, #ef4444);margin-bottom:6px" role="alert"></div>
           <div class="field"><label>Role Name</label><input id="role-name" maxlength="80" placeholder="e.g. Safe Git Reader" /></div>
           <div class="field"><label>Description (optional)</label><input id="role-desc" maxlength="280" placeholder="e.g. Allows read-only git commands" /></div>
           <div class="field">
