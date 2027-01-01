@@ -1230,84 +1230,91 @@ pub(crate) async fn launch_and_register_recoverable(
         }
         let acp_session_id = start.handle.snapshot().await.acp_session_id;
         let allowed_for_save = rec.allowed_spawn_profiles;
+        let rev_counter = Arc::clone(&app.auto_approve_rev);
         let save_res = app
-            .mutate_and_save_async(move |staged| -> Result<(), ApiError> {
-                let resolved_nav_id = match nav_target {
-                    RestoreNavTarget::Existing(id) => id,
-                    RestoreNavTarget::ResolveOrCreate {
-                        preferred_nav_id,
-                        fallback_name,
-                    } => {
-                        if staged
-                            .navigation_context(preferred_nav_id)
-                            .is_some_and(|c| c.workspace_id() == rec.workspace_id)
-                        {
-                            preferred_nav_id
+            .mutate_and_save_async(
+                move |staged| -> Result<Option<(Vec<String>, u64)>, ApiError> {
+                    let resolved_nav_id = match nav_target {
+                        RestoreNavTarget::Existing(id) => id,
+                        RestoreNavTarget::ResolveOrCreate {
+                            preferred_nav_id,
+                            fallback_name,
+                        } => {
+                            if staged
+                                .navigation_context(preferred_nav_id)
+                                .is_some_and(|c| c.workspace_id() == rec.workspace_id)
+                            {
+                                preferred_nav_id
+                            } else {
+                                staged.create_navigation_context(fallback_name, rec.workspace_id)?
+                            }
+                        }
+                    };
+                    let _ = staged.take_recoverable_session(sid);
+                    let _ = staged.take_suspended_session(sid);
+                    staged.register_acp_session_in_context(
+                        sid,
+                        rec.workspace_id,
+                        resolved_nav_id,
+                        rec.name,
+                        acp_cfg,
+                    )?;
+                    staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
+                    staged.set_session_notify_on(sid, rec.notify_on)?;
+                    staged.set_session_launch_metadata(
+                        sid,
+                        Vec::new(),
+                        Some(dir_for_save),
+                        rec.env,
+                        Some(acp_session_id),
+                    )?;
+                    staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
+                    staged.set_session_auto_approve_tools(sid, rec.auto_approve_tools)?;
+                    let mut valid_roles = Vec::with_capacity(rec.permission_role_ids.len());
+                    for rid in rec.permission_role_ids {
+                        if staged.permission_role(rid).is_some() {
+                            valid_roles.push(rid);
                         } else {
-                            staged.create_navigation_context(fallback_name, rec.workspace_id)?
+                            tracing::warn!(
+                                session_id = ?sid,
+                                role_id = %rid.0,
+                                "dropping deleted permission role on session restore"
+                            );
                         }
                     }
-                };
-                let _ = staged.take_recoverable_session(sid);
-                let _ = staged.take_suspended_session(sid);
-                staged.register_acp_session_in_context(
-                    sid,
-                    rec.workspace_id,
-                    resolved_nav_id,
-                    rec.name,
-                    acp_cfg,
-                )?;
-                staged.set_session_options(sid, rec.label, rec.mouse_mode)?;
-                staged.set_session_notify_on(sid, rec.notify_on)?;
-                staged.set_session_launch_metadata(
-                    sid,
-                    Vec::new(),
-                    Some(dir_for_save),
-                    rec.env,
-                    Some(acp_session_id),
-                )?;
-                staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
-                staged.set_session_auto_approve_tools(sid, rec.auto_approve_tools)?;
-                let mut valid_roles = Vec::with_capacity(rec.permission_role_ids.len());
-                for rid in rec.permission_role_ids {
-                    if staged.permission_role(rid).is_some() {
-                        valid_roles.push(rid);
-                    } else {
-                        tracing::warn!(
-                            session_id = ?sid,
-                            role_id = %rid.0,
-                            "dropping deleted permission role on session restore"
-                        );
+                    staged.set_session_permission_role_ids(sid, valid_roles)?;
+                    staged.set_session_profile_id(sid, rec.profile_id)?;
+                    if set_active {
+                        let _ = staged.switch_session(sid);
                     }
-                }
-                staged.set_session_permission_role_ids(sid, valid_roles)?;
-                staged.set_session_profile_id(sid, rec.profile_id)?;
-                if set_active {
-                    let _ = staged.switch_session(sid);
-                }
-                Ok(())
-            })
+                    let synced =
+                        staged
+                            .effective_session_auto_approve_tools(sid)
+                            .map(|effective| {
+                                let rev = rev_counter
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                    .saturating_add(1);
+                                (effective, rev)
+                            });
+                    Ok(synced)
+                },
+            )
             .await;
-        if let Err(err) = save_res {
-            if bound_cap_sock.is_some() {
-                app.cap.unbind_sessions(&[sid]);
+        let synced = match save_res {
+            Ok(synced) => synced,
+            Err(err) => {
+                if bound_cap_sock.is_some() {
+                    app.cap.unbind_sessions(&[sid]);
+                }
+                let _ = app.acp.terminate_session(sid).await;
+                return Err(err.into());
             }
-            let _ = app.acp.terminate_session(sid).await;
-            return Err(err.into());
-        }
-        let synced = app
-            .read_state_async(move |guard| guard.effective_session_auto_approve_tools(sid))
-            .await
-            .ok()
-            .flatten();
-        if let Some(effective) = synced {
-            let rev = app
-                .auto_approve_rev
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                .saturating_add(1);
-            if let Some(handle) = app.acp.get(sid).await {
-                let _ = handle.set_auto_approve_tools_rev(effective, rev).await;
-            }
+        };
+        if let Some((effective, rev)) = synced {
+            let _ = start
+                .handle
+                .set_auto_approve_tools_rev(effective, rev)
+                .await;
         }
         if let Ok(mut warnings) = app.restore_warnings.lock() {
             if let Some(ref w) = restore_warning {
