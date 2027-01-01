@@ -2313,8 +2313,14 @@ mod permission_role_tests {
             Err(DomainError::SessionNotFound { session }) if session == missing_id
         ));
 
-        state.set_session_auto_approve_tools(live_id, vec!["shell:ls".to_owned()])?;
-        state.set_session_auto_approve_tools(susp_id, vec!["shell:ls".to_owned()])?;
+        state.set_session_auto_approve_tools(
+            live_id,
+            vec!["shell:cargo".to_owned(), "shell:ls".to_owned()],
+        )?;
+        state.set_session_auto_approve_tools(
+            susp_id,
+            vec!["shell:cargo".to_owned(), "shell:ls".to_owned()],
+        )?;
         assert!(matches!(
             state.set_session_auto_approve_tools(missing_id, Vec::new()),
             Err(DomainError::SessionNotFound { session }) if session == missing_id
@@ -2328,9 +2334,13 @@ mod permission_role_tests {
         ));
 
         let live_rules = state.add_session_auto_approve_tool(live_id, "?shell:ls")?;
+        assert!(live_rules.contains(&"shell:cargo".to_owned()));
         assert!(live_rules.contains(&"?shell:ls".to_owned()));
+        assert!(!live_rules.contains(&"shell:ls".to_owned()));
         let susp_rules = state.add_session_auto_approve_tool(susp_id, "!shell:ls")?;
+        assert!(susp_rules.contains(&"shell:cargo".to_owned()));
         assert!(susp_rules.contains(&"!shell:ls".to_owned()));
+        assert!(!susp_rules.contains(&"shell:ls".to_owned()));
         assert!(matches!(
             state.add_session_auto_approve_tool(missing_id, "shell:ls"),
             Err(DomainError::SessionNotFound { session }) if session == missing_id
@@ -2449,6 +2459,59 @@ mod permission_role_tests {
         assert!(matches!(
             state.remove_session(missing_id),
             Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn permission_roles_getter_effective_profile_rules_and_duplicate_role_deserialization(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = CockpitState::new();
+        state.ensure_default_acp_profiles();
+        let role_id = RoleId::new();
+        let role = PermissionRole {
+            id: role_id,
+            name: "reader".to_owned(),
+            description: Some("read only".to_owned()),
+            rules: vec!["read".to_owned()],
+        };
+        assert_eq!(state.create_permission_role(role.clone())?, role_id);
+        assert_eq!(state.permission_roles().len(), 1);
+        assert_eq!(
+            state.permission_roles().first().map(|r| r.name.as_str()),
+            Some("reader")
+        );
+
+        let mut profile = state
+            .profiles()
+            .first()
+            .ok_or("missing seeded profile")?
+            .clone();
+        profile.permission_role_ids = vec![role_id];
+        profile.auto_approve_tools = vec!["edit".to_owned()];
+        assert_eq!(
+            state.effective_profile_auto_approve_tools(&profile),
+            vec!["read".to_owned(), "edit".to_owned()]
+        );
+
+        let make_raw = |roles: Vec<PermissionRole>| RawCockpitState {
+            version: STATE_SCHEMA_VERSION,
+            workspaces: Vec::new(),
+            sessions: Vec::new(),
+            registry: SessionRegistry::default(),
+            profiles: Vec::new(),
+            permission_roles: roles,
+            profiles_seeded: false,
+            navigation_contexts: Vec::new(),
+            browsing_contexts: Vec::new(),
+            boot_id: None,
+            recoverable_sessions: Vec::new(),
+            suspended_sessions: Vec::new(),
+        };
+        assert!(CockpitState::try_from(make_raw(vec![role.clone()])).is_ok());
+        assert!(matches!(
+            CockpitState::try_from(make_raw(vec![role.clone(), role])),
+            Err(DomainError::DuplicatePermissionRoleId { role: id }) if id == role_id
         ));
         Ok(())
     }

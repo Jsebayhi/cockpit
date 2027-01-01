@@ -788,3 +788,45 @@ impl SessionRegistry {
         self.active_session = session_id;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rule_merge_and_normalization_deduplicate_and_preserve_unrelated() {
+        let first = vec!["   ".to_owned(), "read".to_owned(), "read".to_owned()];
+        let second = vec!["  edit  ".to_owned(), "read".to_owned()];
+        assert_eq!(
+            merge_effective_rules(&[&first, &second]),
+            vec!["read".to_owned(), "edit".to_owned()]
+        );
+
+        assert_eq!(
+            normalize_effective_rules(vec![
+                "read".to_owned(),
+                "READ".to_owned(),
+                "edit".to_owned()
+            ]),
+            vec!["read".to_owned(), "edit".to_owned()]
+        );
+
+        assert_eq!(
+            normalize_auto_approve_tools(vec![
+                "read".to_owned(),
+                "READ".to_owned(),
+                "edit".to_owned()
+            ]),
+            vec!["read".to_owned(), "edit".to_owned()]
+        );
+
+        assert_eq!(
+            normalize_auto_approve_tools(vec![
+                "shell:ls".to_owned(),
+                "shell:git status".to_owned(),
+                "!shell:git status".to_owned()
+            ]),
+            vec!["shell:ls".to_owned(), "!shell:git status".to_owned()]
+        );
+    }
+}

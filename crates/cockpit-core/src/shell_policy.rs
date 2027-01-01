@@ -1030,4 +1030,63 @@ mod tests {
         assert!(piped.suggested_rules.is_empty());
         assert_eq!(piped.tokens, vec!["git", "status"]);
     }
+
+    #[test]
+    fn boundary_and_operator_guards_for_shell_policy() {
+        assert!(!is_shell_rule("sh"));
+        assert!(!is_shell_rule("echo foo"));
+        assert_eq!(parse_shell_rule("sh"), None);
+        assert_eq!(parse_shell_rule("echo foo"), None);
+        assert_eq!(parse_shell_rule(""), None);
+
+        let exact_rule_body = "a".repeat(MAX_SHELL_RULE_BYTES - SHELL_ALLOW_PREFIX.len());
+        let exact_rule = format!("{SHELL_ALLOW_PREFIX}{exact_rule_body}");
+        assert!(parse_shell_rule(&exact_rule).is_some());
+
+        let over_rule = format!("{exact_rule}a");
+        assert_eq!(parse_shell_rule(&over_rule), None);
+
+        let padded_over_rule = format!("shell:ls{}foo", " ".repeat(MAX_SHELL_RULE_BYTES));
+        assert_eq!(parse_shell_rule(&padded_over_rule), None);
+
+        let exact_tokens = "shell:t1 t2 t3 t4 t5 t6 t7 t8";
+        assert_eq!(
+            parse_shell_rule(exact_tokens).map(|r| r.tokens.len()),
+            Some(MAX_SHELL_RULE_TOKENS)
+        );
+        assert_eq!(parse_shell_rule("shell:t1 t2 t3 t4 t5 t6 t7 t8 t9"), None);
+
+        assert_eq!(parse_shell_pipeline("FOO=1 ls", None), None);
+        assert_eq!(parse_shell_pipeline("_FOO=1 ls", None), None);
+        assert_eq!(parse_shell_pipeline("FOO_1=1 ls", None), None);
+        assert_eq!(parse_shell_pipeline("FOO1=1 ls", None), None);
+        assert!(parse_shell_pipeline("FOO-1=1 ls", None).is_some());
+
+        assert_eq!(parse_shell_pipeline("", None), None);
+        let exact_cmd = "a".repeat(MAX_SHELL_COMMAND_BYTES);
+        assert!(parse_shell_pipeline(&exact_cmd, None).is_some());
+        let over_cmd = format!("{exact_cmd}a");
+        assert_eq!(parse_shell_pipeline(&over_cmd, None), None);
+
+        let piped_cd = parse_shell_pipeline("cd sub | cat", Some("/repo"));
+        assert_eq!(
+            piped_cd
+                .as_ref()
+                .map(|(segs, dir)| (segs.len(), dir.is_none())),
+            Some((2, true))
+        );
+
+        assert!(is_subcommand_like_token("subcmd"));
+        assert!(is_subcommand_like_token("sub_cmd"));
+        assert!(is_subcommand_like_token("sub-cmd"));
+        assert!(!is_subcommand_like_token("sub@cmd"));
+
+        let four_tokens = vec![
+            "git".to_owned(),
+            "remote".to_owned(),
+            "add".to_owned(),
+            "origin".to_owned(),
+        ];
+        assert_eq!(default_prefix_len_for_tokens(&four_tokens), 3);
+    }
 }
