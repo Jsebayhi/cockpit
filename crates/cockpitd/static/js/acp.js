@@ -968,7 +968,7 @@ function getPermDraft(perm, activeSess) {
   const draft = {
     mode: "allow",
     prefixLen: defaultLen,
-    editingPrefix: false,
+    editingPrefix: perm.tool_kind === "shell" && tokens.length === 0,
     customPrefix: tokens.slice(0, defaultLen).join(" "),
     scope: "session",
     profileId: launchProfId,

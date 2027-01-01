@@ -1841,14 +1841,18 @@ export async function saveProfileForm() {
     permission_role_ids: collectPermissionRolesChecklist("prof-permission-roles-list"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
-  if (editId) {
-    await api(`/api/v1/profiles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
-  } else {
-    await api("/api/v1/profiles", { method: "POST", body: JSON.stringify(payload) });
+  try {
+    if (editId) {
+      await api(`/api/v1/profiles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/v1/profiles", { method: "POST", body: JSON.stringify(payload) });
+    }
+    store.appState = await api("/api/v1/state");
+    closeProfileForm();
+    renderProfilesGrid();
+  } catch (err) {
+    alert(err?.message || String(err));
   }
-  store.appState = await api("/api/v1/state");
-  closeProfileForm();
-  renderProfilesGrid();
 }
 
 export function closeModals() {
