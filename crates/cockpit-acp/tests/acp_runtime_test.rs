@@ -396,6 +396,7 @@ done
             PermissionReply::Selected {
                 option_id: "bogus".to_owned(),
             },
+            None,
         )
         .await;
     assert!(matches!(bad, Err(AcpError::InvalidPermissionOption)));
@@ -403,7 +404,7 @@ done
     handle.cancel().await?;
 
     let after_cancel = handle
-        .reply_permission(pid, PermissionReply::Cancelled)
+        .reply_permission(pid, PermissionReply::Cancelled, None)
         .await;
     assert!(matches!(after_cancel, Err(AcpError::PermissionNotFound)));
 

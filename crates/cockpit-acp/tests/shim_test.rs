@@ -453,6 +453,7 @@ async fn pending_permission_survives_detach_and_reattach() -> Result<(), Box<dyn
             PermissionReply::Selected {
                 option_id: "allow_once".to_owned(),
             },
+            None,
         )
         .await?;
 

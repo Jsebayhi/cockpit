@@ -411,6 +411,10 @@ pub struct PermissionReplyRequest {
     pub reply: PermissionReply,
     #[serde(default)]
     pub grant_scope: Option<String>,
+    #[serde(default)]
+    pub grant_rule: Option<String>,
+    #[serde(default)]
+    pub grant_profile_id: Option<Uuid>,
 }
 
 pub async fn post_acp_permission(
@@ -426,56 +430,91 @@ pub async fn post_acp_permission(
         .map(str::trim)
         .filter(|s| *s == "session" || *s == "profile")
         .map(str::to_owned);
+    let mut target_profile_id: Option<cockpit_core::ProfileId> = None;
     if grant_scope.as_deref() == Some("profile") {
-        let is_subagent = app.state.lock().ok().is_some_and(|guard| {
-            guard
-                .sessions()
-                .iter()
-                .find(|s| s.id == session_id)
-                .is_some_and(|s| s.parent_session_id.is_some())
-        });
+        let guard = app
+            .state
+            .lock()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        let session_meta = guard.sessions().iter().find(|s| s.id == session_id);
+        let is_subagent = session_meta.is_none_or(|s| s.parent_session_id.is_some());
         if is_subagent {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "sub-agent sessions cannot grant profile-level auto-approve",
             ));
         }
+        let pid = req
+            .grant_profile_id
+            .map(cockpit_core::ProfileId)
+            .or_else(|| session_meta.and_then(|s| s.profile_id))
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "grant_profile_id is required when granting a profile-level rule",
+                )
+            })?;
+        if !guard.profiles().iter().any(|p| p.id == pid) {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+        }
+        target_profile_id = Some(pid);
     }
-    let (tool_kind, is_allow_option) = handle
-        .reply_permission(permission_id, req.reply)
+    let grant_rule_raw = req
+        .grant_rule
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (tool_kind, is_allow_option, normalized_rule) = handle
+        .reply_permission(permission_id, req.reply, grant_rule_raw)
         .await
         .map_err(map_acp_error)?;
-    if is_allow_option {
-        if let Some(scope) = grant_scope {
-            if !tool_kind.is_empty() {
-                let kind_for_state = tool_kind.clone();
-                let rev_counter = app.auto_approve_rev.clone();
-                let (next_tools, rev) = app
-                    .mutate_and_save_async(move |guard| -> Result<(Vec<String>, u64), ApiError> {
-                        let tools =
-                            guard.add_session_auto_approve_tool(session_id, &kind_for_state)?;
-                        if scope == "profile" {
-                            if let Some(pid) = guard
-                                .sessions()
-                                .iter()
-                                .find(|s| s.id == session_id)
-                                .and_then(|s| s.profile_id)
-                            {
-                                let _ = guard.add_profile_auto_approve_tool(pid, &kind_for_state);
-                            }
-                        }
-                        let rev = rev_counter
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                            .saturating_add(1);
-                        Ok((tools, rev))
-                    })
-                    .await?;
-                let _ = handle.set_auto_approve_tools_rev(next_tools, rev).await;
-                app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
-            }
-        }
+    let rule_to_persist = if let Some(rule) = normalized_rule {
+        Some(rule)
+    } else if is_allow_option && !tool_kind.is_empty() {
+        Some(tool_kind)
+    } else {
+        None
+    };
+    if let (Some(scope), Some(rule)) = (grant_scope, rule_to_persist) {
+        let rev_counter = app.auto_approve_rev.clone();
+        let (next_tools, rev) = app
+            .mutate_and_save_async(move |guard| -> Result<(Vec<String>, u64), ApiError> {
+                let tools = guard.add_session_auto_approve_tool(session_id, &rule)?;
+                if scope == "profile" {
+                    if let Some(pid) = target_profile_id {
+                        let _ = guard.add_profile_auto_approve_tool(pid, &rule);
+                    }
+                }
+                let rev = rev_counter
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    .saturating_add(1);
+                Ok((tools, rev))
+            })
+            .await?;
+        let _ = handle.set_auto_approve_tools_rev(next_tools, rev).await;
+        app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(serde::Deserialize)]
+pub struct PolicyEvaluateRequest {
+    pub command: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub session_cwd: Option<String>,
+}
+
+pub async fn post_acp_policy_evaluate(
+    Json(req): Json<PolicyEvaluateRequest>,
+) -> Json<cockpit_core::shell_policy::ShellEvalTrace> {
+    let trace = cockpit_core::shell_policy::trace_shell_command(
+        &req.command,
+        &req.rules,
+        req.session_cwd.as_deref(),
+    );
+    Json(trace)
 }
 
 pub async fn post_acp_config(

@@ -250,6 +250,10 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
         .route("/api/v1/sessions/{id}/ws", get(api::session_ws))
         .route("/api/v1/acp/permissions", get(api::get_acp_permissions))
         .route(
+            "/api/v1/acp/policy/evaluate",
+            post(api::post_acp_policy_evaluate),
+        )
+        .route(
             "/api/v1/sessions/{id}/acp/snapshot",
             get(api::get_acp_snapshot),
         )

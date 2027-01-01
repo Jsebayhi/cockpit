@@ -100,6 +100,18 @@ pub struct PendingPermissionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call: Option<Value>,
     pub options: Vec<PermissionOptionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_cwd_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell_tokens: Vec<String>,
+    #[serde(default)]
+    pub default_prefix_len: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_rules: Vec<String>,
+    #[serde(default)]
+    pub shell_hard_blocked: bool,
 }
 
 #[must_use]
@@ -208,6 +220,130 @@ fn pick_auto_approve_option(options: &[PermissionOptionView]) -> Option<String> 
                     || o.name.eq_ignore_ascii_case("allow once"))
         })
         .map(|o| o.option_id.clone())
+}
+
+fn pick_auto_reject_option(options: &[PermissionOptionView]) -> Option<String> {
+    if let Some(opt) = options
+        .iter()
+        .find(|o| o.kind.as_deref() == Some("reject_once"))
+    {
+        return Some(opt.option_id.clone());
+    }
+    if let Some(opt) = options
+        .iter()
+        .find(|o| o.kind.as_deref() == Some("reject_always"))
+    {
+        return Some(opt.option_id.clone());
+    }
+    options
+        .iter()
+        .find(|o| {
+            o.kind.is_none()
+                && (o.option_id.eq_ignore_ascii_case("reject")
+                    || o.option_id.eq_ignore_ascii_case("reject_once")
+                    || o.option_id.eq_ignore_ascii_case("deny")
+                    || o.name.eq_ignore_ascii_case("reject")
+                    || o.name.eq_ignore_ascii_case("reject once")
+                    || o.name.eq_ignore_ascii_case("deny"))
+        })
+        .map(|o| o.option_id.clone())
+}
+
+fn extract_shell_command(tool_call: Option<&Value>) -> Option<String> {
+    let tc = tool_call?;
+    let candidates = [
+        tc.get("rawInput").and_then(|r| r.get("CommandLine")),
+        tc.get("rawInput").and_then(|r| r.get("command")),
+        tc.get("rawInput").and_then(|r| r.get("cmd")),
+        tc.get("args").and_then(|r| r.get("CommandLine")),
+        tc.get("args").and_then(|r| r.get("command")),
+        tc.get("args").and_then(|r| r.get("cmd")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(s) = candidate.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn populate_shell_fields(view: &mut PendingPermissionView, raw_cmd: Option<&str>, cwd: &str) {
+    if view.tool_kind != "shell" {
+        return;
+    }
+    let Some(cmd) = raw_cmd else {
+        return;
+    };
+    let suggestion = cockpit_core::shell_policy::suggest_shell_rules(cmd, Some(cwd));
+    let redacted = redact_sensitive(&suggestion.display_command);
+    view.shell_command = Some(redacted);
+    view.shell_cwd_hint = suggestion.unwrapped_dir;
+    view.shell_tokens = suggestion
+        .tokens
+        .into_iter()
+        .map(|t| redact_sensitive(&t))
+        .collect();
+    view.default_prefix_len = suggestion.default_prefix_len;
+    view.suggested_rules = suggestion
+        .suggested_rules
+        .into_iter()
+        .map(|r| redact_sensitive(&r))
+        .collect();
+    view.shell_hard_blocked = suggestion.hard_blocked;
+}
+
+enum PermissionRuleDecision {
+    AutoApprove,
+    AutoReject { matched_rule: String },
+    Prompt,
+}
+
+fn evaluate_permission_rules(
+    tool_kind: &str,
+    shell_cmd: Option<&str>,
+    rules: &[String],
+    cwd: &str,
+) -> PermissionRuleDecision {
+    if tool_kind == "shell" {
+        if let Some(cmd) = shell_cmd {
+            return match cockpit_core::shell_policy::evaluate_shell_command(cmd, rules, Some(cwd)) {
+                cockpit_core::shell_policy::ShellEvalResult::AutoApprove => {
+                    PermissionRuleDecision::AutoApprove
+                }
+                cockpit_core::shell_policy::ShellEvalResult::AutoReject { matched_rule } => {
+                    PermissionRuleDecision::AutoReject { matched_rule }
+                }
+                cockpit_core::shell_policy::ShellEvalResult::Prompt => {
+                    PermissionRuleDecision::Prompt
+                }
+            };
+        }
+        let has_deny_or_ask = rules.iter().any(|r| {
+            matches!(
+                cockpit_core::shell_policy::parse_shell_rule(r).map(|p| p.decision),
+                Some(
+                    cockpit_core::shell_policy::ShellRuleDecision::Deny
+                        | cockpit_core::shell_policy::ShellRuleDecision::Ask
+                )
+            )
+        });
+        if has_deny_or_ask {
+            return PermissionRuleDecision::Prompt;
+        }
+        return if rules.iter().any(|r| r == "shell") {
+            PermissionRuleDecision::AutoApprove
+        } else {
+            PermissionRuleDecision::Prompt
+        };
+    }
+    if rules.iter().any(|r| r == tool_kind) {
+        PermissionRuleDecision::AutoApprove
+    } else {
+        PermissionRuleDecision::Prompt
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +505,7 @@ struct PendingPermission {
     rpc_id: Value,
     view: PendingPermissionView,
     allowed_option_ids: Vec<String>,
+    raw_shell_command: Option<String>,
 }
 
 struct SharedState {
@@ -512,9 +649,18 @@ impl SharedState {
         self.warnings = meta.warnings;
         self.auto_approve_tools = normalize_auto_approve_tools(meta.auto_approve_tools);
         self.pending_permissions.clear();
+        let cwd = self.cwd.clone();
         for mut item in meta.pending_permissions {
             if item.view.tool_kind.is_empty() {
                 item.view.tool_kind = classify_tool_kind(item.view.tool_call.as_ref()).to_owned();
+            }
+            let raw_cmd = item
+                .view
+                .shell_command
+                .clone()
+                .or_else(|| extract_shell_command(item.view.tool_call.as_ref()));
+            if item.view.tool_kind == "shell" && item.view.shell_tokens.is_empty() {
+                populate_shell_fields(&mut item.view, raw_cmd.as_deref(), &cwd);
             }
             self.pending_permissions.insert(
                 item.view.id,
@@ -522,6 +668,7 @@ impl SharedState {
                     rpc_id: item.rpc_id,
                     view: item.view,
                     allowed_option_ids: item.allowed_option_ids,
+                    raw_shell_command: raw_cmd,
                 },
             );
         }
@@ -1448,7 +1595,7 @@ impl AcpHandle {
 
     pub async fn set_auto_approve_tools_rev(&self, tools: Vec<String>, rev: u64) -> Vec<Uuid> {
         let normalized = normalize_auto_approve_tools(tools);
-        let drained: Vec<(Uuid, Value, String)> = {
+        let drained: Vec<(Uuid, Value, Value)> = {
             let mut guard = self.shared.lock().await;
             if rev > 0 {
                 if rev <= guard.auto_approve_rev {
@@ -1457,34 +1604,56 @@ impl AcpHandle {
                 guard.auto_approve_rev = rev;
             }
             guard.auto_approve_tools = normalized.clone();
-            let matching_ids: Vec<(Uuid, String)> = guard
+            let cwd = guard.cwd.clone();
+            let matching_ids: Vec<(Uuid, Value, bool, Option<String>)> = guard
                 .pending_permissions
                 .iter()
                 .filter_map(|(id, p)| {
-                    if normalized.contains(&p.view.tool_kind) {
-                        let opt = pick_auto_approve_option(&p.view.options)?;
-                        Some((*id, opt))
-                    } else {
-                        None
+                    let shell_cmd = p
+                        .raw_shell_command
+                        .as_deref()
+                        .or(p.view.shell_command.as_deref());
+                    match evaluate_permission_rules(&p.view.tool_kind, shell_cmd, &normalized, &cwd)
+                    {
+                        PermissionRuleDecision::AutoApprove => {
+                            let opt = pick_auto_approve_option(&p.view.options)?;
+                            Some((*id, permission_selected_result(&opt), true, Some(opt)))
+                        }
+                        PermissionRuleDecision::AutoReject { matched_rule } => {
+                            let payload = pick_auto_reject_option(&p.view.options)
+                                .map_or_else(permission_cancelled_result, |opt| {
+                                    permission_selected_result(&opt)
+                                });
+                            Some((*id, payload, false, Some(matched_rule)))
+                        }
+                        PermissionRuleDecision::Prompt => None,
                     }
                 })
                 .collect();
             let mut out = Vec::with_capacity(matching_ids.len());
-            for (id, option_id) in matching_ids {
+            for (id, payload, is_approve, detail) in matching_ids {
                 if let Some(removed) = guard.pending_permissions.remove(&id) {
                     {
                         let mut t_guard = self.transcript.lock().await;
-                        guard.push_event(
-                            "permission_resolved",
+                        let event_payload = if is_approve {
                             json!({
                                 "id": id,
-                                "outcome": { "auto_approved": option_id }
-                            }),
+                                "outcome": { "auto_approved": detail }
+                            })
+                        } else {
+                            json!({
+                                "id": id,
+                                "outcome": { "auto_rejected": detail }
+                            })
+                        };
+                        guard.push_event(
+                            "permission_resolved",
+                            event_payload,
                             &self.broadcast_tx,
                             &mut t_guard,
                         );
                     }
-                    out.push((id, removed.rpc_id, option_id));
+                    out.push((id, removed.rpc_id, payload));
                 }
             }
             if !out.is_empty() && !guard.closed {
@@ -1518,20 +1687,17 @@ impl AcpHandle {
 
         self.sync_shim_meta().await;
         let mut drained_ids = Vec::with_capacity(drained.len());
-        for (id, rpc_id, option_id) in drained {
+        for (id, rpc_id, response_payload) in drained {
             drained_ids.push(id);
             if let Err(err) = self
-                .write_json(&JsonRpcResponse::ok(
-                    rpc_id,
-                    permission_selected_result(&option_id),
-                ))
+                .write_json(&JsonRpcResponse::ok(rpc_id, response_payload))
                 .await
             {
                 tracing::warn!(
                     session_id = ?self.session_id,
                     permission_id = %id,
                     error = %err,
-                    "failed to write auto-approve permission response"
+                    "failed to write auto-policy permission response"
                 );
             }
         }
@@ -1542,8 +1708,9 @@ impl AcpHandle {
         &self,
         permission_id: Uuid,
         reply: PermissionReply,
-    ) -> Result<(String, bool), AcpError> {
-        let (rpc_id, response_payload, tool_kind, is_allow_option) = {
+        grant_rule: Option<&str>,
+    ) -> Result<(String, bool, Option<String>), AcpError> {
+        let (rpc_id, response_payload, tool_kind, is_allow_option, normalized_rule) = {
             let mut guard = self.shared.lock().await;
             let Some(pending) = guard.pending_permissions.get(&permission_id) else {
                 return Err(AcpError::PermissionNotFound);
@@ -1568,6 +1735,22 @@ impl AcpHandle {
                         });
                     (permission_selected_result(option_id), allow)
                 }
+            };
+            let normalized_grant = if let Some(raw_rule) = grant_rule {
+                let parsed = cockpit_core::shell_policy::parse_shell_rule(raw_rule)
+                    .ok_or(AcpError::InvalidPermissionOption)?;
+                match parsed.decision {
+                    cockpit_core::shell_policy::ShellRuleDecision::Allow if !is_allow => {
+                        return Err(AcpError::InvalidPermissionOption);
+                    }
+                    cockpit_core::shell_policy::ShellRuleDecision::Deny if is_allow => {
+                        return Err(AcpError::InvalidPermissionOption);
+                    }
+                    _ => {}
+                }
+                Some(parsed.canonical)
+            } else {
+                None
             };
             let Some(removed) = guard.pending_permissions.remove(&permission_id) else {
                 return Err(AcpError::PermissionNotFound);
@@ -1601,13 +1784,19 @@ impl AcpHandle {
                     signal: AcpLifecycleSignal::PermissionResolved { still_pending },
                 });
             }
-            (removed.rpc_id, result_val, removed.view.tool_kind, is_allow)
+            (
+                removed.rpc_id,
+                result_val,
+                removed.view.tool_kind,
+                is_allow,
+                normalized_grant,
+            )
         };
 
         self.sync_shim_meta().await;
         self.write_json(&JsonRpcResponse::ok(rpc_id, response_payload))
             .await?;
-        Ok((tool_kind, is_allow_option))
+        Ok((tool_kind, is_allow_option, normalized_rule))
     }
 
     pub async fn apply_config(&self, update: AcpConfigUpdate) -> Result<(), AcpError> {
@@ -2100,6 +2289,11 @@ impl AcpHandle {
         }
         let raw_tool_call = params.get("toolCall");
         let tool_kind = classify_tool_kind(raw_tool_call).to_owned();
+        let raw_shell_command = if tool_kind == "shell" {
+            extract_shell_command(raw_tool_call)
+        } else {
+            None
+        };
         let mut tool_call = raw_tool_call.cloned();
         if let Some(tc) = tool_call.as_mut() {
             redact_json_value(tc);
@@ -2142,106 +2336,151 @@ impl AcpHandle {
 
         let allowed_option_ids: Vec<String> = options.iter().map(|o| o.option_id.clone()).collect();
         let permission_id = Uuid::new_v4();
-        let view = PendingPermissionView {
+        let mut view = PendingPermissionView {
             id: permission_id,
             tool_kind: tool_kind.clone(),
             title: title.clone(),
             tool_call,
             options,
+            shell_command: None,
+            shell_cwd_hint: None,
+            shell_tokens: Vec::new(),
+            default_prefix_len: 0,
+            suggested_rules: Vec::new(),
+            shell_hard_blocked: false,
         };
 
         enum PermissionRequestOutcome {
             AutoApproved(String),
+            AutoRejected(Value),
             Pending,
             Rejected,
         }
 
         let outcome = {
             let mut guard = self.shared.lock().await;
+            let cwd = guard.cwd.clone();
+            populate_shell_fields(&mut view, raw_shell_command.as_deref(), &cwd);
             if guard.closed {
                 PermissionRequestOutcome::Rejected
-            } else if guard.auto_approve_tools.contains(&tool_kind) {
-                if let Some(opt_id) = pick_auto_approve_option(&view.options) {
-                    let mut t_guard = self.transcript.lock().await;
-                    guard.push_event(
-                        "permission_auto_approved",
-                        json!({
-                            "id": permission_id,
-                            "tool_kind": tool_kind,
-                            "title": title,
-                            "option_id": opt_id,
-                        }),
-                        &self.broadcast_tx,
-                        &mut t_guard,
-                    );
-                    PermissionRequestOutcome::AutoApproved(opt_id)
-                } else if guard.pending_permissions.len() >= MAX_PENDING_PERMISSIONS {
-                    PermissionRequestOutcome::Rejected
-                } else {
-                    guard.status = "needs_input".to_owned();
-                    guard.pending_permissions.insert(
-                        permission_id,
-                        PendingPermission {
-                            rpc_id: id.clone(),
-                            view: view.clone(),
-                            allowed_option_ids,
-                        },
-                    );
-                    {
+            } else {
+                match evaluate_permission_rules(
+                    &tool_kind,
+                    raw_shell_command.as_deref(),
+                    &guard.auto_approve_tools,
+                    &cwd,
+                ) {
+                    PermissionRuleDecision::AutoApprove => {
+                        if let Some(opt_id) = pick_auto_approve_option(&view.options) {
+                            let mut t_guard = self.transcript.lock().await;
+                            guard.push_event(
+                                "permission_auto_approved",
+                                json!({
+                                    "id": permission_id,
+                                    "tool_kind": tool_kind,
+                                    "title": title,
+                                    "option_id": opt_id,
+                                }),
+                                &self.broadcast_tx,
+                                &mut t_guard,
+                            );
+                            PermissionRequestOutcome::AutoApproved(opt_id)
+                        } else if guard.pending_permissions.len() >= MAX_PENDING_PERMISSIONS {
+                            PermissionRequestOutcome::Rejected
+                        } else {
+                            guard.status = "needs_input".to_owned();
+                            guard.pending_permissions.insert(
+                                permission_id,
+                                PendingPermission {
+                                    rpc_id: id.clone(),
+                                    view: view.clone(),
+                                    allowed_option_ids,
+                                    raw_shell_command,
+                                },
+                            );
+                            {
+                                let mut t_guard = self.transcript.lock().await;
+                                guard.push_event(
+                                    "permission_requested",
+                                    serde_json::to_value(&view).unwrap_or(Value::Null),
+                                    &self.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
+                            if let Some(cb) = &self.notify_cb {
+                                cb(AcpNotifyEvent::PermissionRequested {
+                                    session_id: self.session_id,
+                                    permission_id,
+                                    title: title
+                                        .unwrap_or_else(|| "Permission requested".to_owned()),
+                                });
+                                cb(AcpNotifyEvent::Lifecycle {
+                                    session_id: self.session_id,
+                                    signal: AcpLifecycleSignal::PermissionRequested,
+                                });
+                            }
+                            PermissionRequestOutcome::Pending
+                        }
+                    }
+                    PermissionRuleDecision::AutoReject { matched_rule } => {
+                        let reject_opt = pick_auto_reject_option(&view.options);
+                        let payload = reject_opt
+                            .as_deref()
+                            .map_or_else(permission_cancelled_result, permission_selected_result);
                         let mut t_guard = self.transcript.lock().await;
                         guard.push_event(
-                            "permission_requested",
-                            serde_json::to_value(&view).unwrap_or(Value::Null),
+                            "permission_auto_rejected",
+                            json!({
+                                "id": permission_id,
+                                "tool_kind": tool_kind,
+                                "title": title,
+                                "matched_rule": matched_rule,
+                                "option_id": reject_opt,
+                            }),
                             &self.broadcast_tx,
                             &mut t_guard,
                         );
+                        PermissionRequestOutcome::AutoRejected(payload)
                     }
-                    if let Some(cb) = &self.notify_cb {
-                        cb(AcpNotifyEvent::PermissionRequested {
-                            session_id: self.session_id,
-                            permission_id,
-                            title: title.unwrap_or_else(|| "Permission requested".to_owned()),
-                        });
-                        cb(AcpNotifyEvent::Lifecycle {
-                            session_id: self.session_id,
-                            signal: AcpLifecycleSignal::PermissionRequested,
-                        });
+                    PermissionRuleDecision::Prompt => {
+                        if guard.pending_permissions.len() >= MAX_PENDING_PERMISSIONS {
+                            PermissionRequestOutcome::Rejected
+                        } else {
+                            guard.status = "needs_input".to_owned();
+                            guard.pending_permissions.insert(
+                                permission_id,
+                                PendingPermission {
+                                    rpc_id: id.clone(),
+                                    view: view.clone(),
+                                    allowed_option_ids,
+                                    raw_shell_command,
+                                },
+                            );
+                            {
+                                let mut t_guard = self.transcript.lock().await;
+                                guard.push_event(
+                                    "permission_requested",
+                                    serde_json::to_value(&view).unwrap_or(Value::Null),
+                                    &self.broadcast_tx,
+                                    &mut t_guard,
+                                );
+                            }
+                            if let Some(cb) = &self.notify_cb {
+                                cb(AcpNotifyEvent::PermissionRequested {
+                                    session_id: self.session_id,
+                                    permission_id,
+                                    title: title
+                                        .unwrap_or_else(|| "Permission requested".to_owned()),
+                                });
+                                cb(AcpNotifyEvent::Lifecycle {
+                                    session_id: self.session_id,
+                                    signal: AcpLifecycleSignal::PermissionRequested,
+                                });
+                            }
+                            PermissionRequestOutcome::Pending
+                        }
                     }
-                    PermissionRequestOutcome::Pending
                 }
-            } else if guard.pending_permissions.len() >= MAX_PENDING_PERMISSIONS {
-                PermissionRequestOutcome::Rejected
-            } else {
-                guard.status = "needs_input".to_owned();
-                guard.pending_permissions.insert(
-                    permission_id,
-                    PendingPermission {
-                        rpc_id: id.clone(),
-                        view: view.clone(),
-                        allowed_option_ids,
-                    },
-                );
-                {
-                    let mut t_guard = self.transcript.lock().await;
-                    guard.push_event(
-                        "permission_requested",
-                        serde_json::to_value(&view).unwrap_or(Value::Null),
-                        &self.broadcast_tx,
-                        &mut t_guard,
-                    );
-                }
-                if let Some(cb) = &self.notify_cb {
-                    cb(AcpNotifyEvent::PermissionRequested {
-                        session_id: self.session_id,
-                        permission_id,
-                        title: title.unwrap_or_else(|| "Permission requested".to_owned()),
-                    });
-                    cb(AcpNotifyEvent::Lifecycle {
-                        session_id: self.session_id,
-                        signal: AcpLifecycleSignal::PermissionRequested,
-                    });
-                }
-                PermissionRequestOutcome::Pending
             }
         };
 
@@ -2259,6 +2498,16 @@ impl AcpHandle {
                         permission_id = %permission_id,
                         error = %err,
                         "failed to write auto-approved permission response"
+                    );
+                }
+            }
+            PermissionRequestOutcome::AutoRejected(payload) => {
+                if let Err(err) = self.write_json(&JsonRpcResponse::ok(id, payload)).await {
+                    tracing::warn!(
+                        session_id = ?self.session_id,
+                        permission_id = %permission_id,
+                        error = %err,
+                        "failed to write auto-rejected permission response"
                     );
                 }
             }
@@ -3665,6 +3914,12 @@ mod tests {
                     title: Some("run_command".to_owned()),
                     tool_call: Some(json!({ "kind": "execute", "title": "bash: ls" })),
                     options: Vec::new(),
+                    shell_command: None,
+                    shell_cwd_hint: None,
+                    shell_tokens: Vec::new(),
+                    default_prefix_len: 0,
+                    suggested_rules: Vec::new(),
+                    shell_hard_blocked: false,
                 },
                 allowed_option_ids: Vec::new(),
             }],

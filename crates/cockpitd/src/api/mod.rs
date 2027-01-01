@@ -26,8 +26,9 @@ use crate::state::{RuntimeTaskError, StateLockError, StateMutateError};
 pub use acp::{
     get_acp_events_sse, get_acp_permissions, get_acp_sessions, get_acp_snapshot,
     get_acp_transcript, post_acp_cancel, post_acp_config, post_acp_load, post_acp_permission,
-    post_acp_prompt, AcpEventsQuery, AcpLoadSessionRequest, AcpPromptRequest, AcpTranscriptQuery,
-    GlobalPendingPermissionView, GlobalPendingPermissionsResponse,
+    post_acp_policy_evaluate, post_acp_prompt, AcpEventsQuery, AcpLoadSessionRequest,
+    AcpPromptRequest, AcpTranscriptQuery, GlobalPendingPermissionView,
+    GlobalPendingPermissionsResponse, PolicyEvaluateRequest,
 };
 pub use archives::{
     delete_archived_session, list_archives, resume_archived_session, ArchiveSearchQuery,

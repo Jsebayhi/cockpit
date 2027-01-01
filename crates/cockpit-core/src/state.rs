@@ -1230,6 +1230,10 @@ impl CockpitState {
         let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
         if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
             for t in normalized {
+                if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
+                    meta.auto_approve_tools
+                        .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+                }
                 if !meta.auto_approve_tools.contains(&t) {
                     meta.auto_approve_tools.push(t);
                 }
@@ -1242,6 +1246,12 @@ impl CockpitState {
             .find(|s| s.session.id == session_id)
         {
             for t in normalized {
+                if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
+                    suspended
+                        .session
+                        .auto_approve_tools
+                        .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+                }
                 if !suspended.session.auto_approve_tools.contains(&t) {
                     suspended.session.auto_approve_tools.push(t);
                 }
@@ -1261,6 +1271,11 @@ impl CockpitState {
         let profile = self.profiles.iter_mut().find(|p| p.id == profile_id)?;
         let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
         for t in normalized {
+            if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
+                profile
+                    .auto_approve_tools
+                    .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+            }
             if !profile.auto_approve_tools.contains(&t) {
                 profile.auto_approve_tools.push(t);
             }

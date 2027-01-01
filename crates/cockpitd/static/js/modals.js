@@ -996,31 +996,200 @@ export function setProfileFormKind(kind) {
 }
 
 const AUTO_APPROVE_TOOL_KINDS = ["read", "edit", "search", "shell", "subagent", "other"];
+const ruleEditorState = new Map();
+
+function isShellRuleString(rule) {
+  const s = String(rule || "").trim().toLowerCase();
+  return s.startsWith("shell:") || s.startsWith("?shell:") || s.startsWith("!shell:");
+}
+
+function shellRuleDecision(rule) {
+  const s = String(rule || "").trim().toLowerCase();
+  if (s.startsWith("!shell:")) return "deny";
+  if (s.startsWith("?shell:")) return "ask";
+  return "allow";
+}
+
+function shellRulePrefixKey(rule) {
+  const s = String(rule || "").trim();
+  const lower = s.toLowerCase();
+  if (lower.startsWith("!shell:")) return s.slice(7).trim();
+  if (lower.startsWith("?shell:")) return s.slice(7).trim();
+  if (lower.startsWith("shell:")) return s.slice(6).trim();
+  return "";
+}
+
+function sortShellRulesByPrecedence(rules) {
+  const order = { deny: 0, ask: 1, allow: 2 };
+  return rules.slice().sort((a, b) => {
+    const da = order[shellRuleDecision(a)] ?? 2;
+    const db = order[shellRuleDecision(b)] ?? 2;
+    if (da !== db) return da - db;
+    return a.localeCompare(b);
+  });
+}
 
 function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
   const list = document.getElementById(containerId);
   if (!list) return;
-  list.innerHTML = "";
-  const selected = new Set(Array.isArray(selectedKinds) ? selectedKinds : []);
-  for (const kind of AUTO_APPROVE_TOOL_KINDS) {
-    const row = document.createElement("label");
-    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;min-height:36px;padding:4px 0";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = kind;
-    cb.checked = selected.has(kind);
-    const span = document.createElement("span");
-    span.textContent = kind;
-    row.appendChild(cb);
-    row.appendChild(span);
-    list.appendChild(row);
-  }
+  const incoming = Array.isArray(selectedKinds) ? selectedKinds : [];
+  const state = {
+    coarse: new Set(incoming.filter((r) => AUTO_APPROVE_TOOL_KINDS.includes(r))),
+    shellRules: sortShellRulesByPrecedence(incoming.filter(isShellRuleString)),
+  };
+  ruleEditorState.set(containerId, state);
+
+  const rerender = () => {
+    list.innerHTML = "";
+    const wrap = document.createElement("div");
+    wrap.className = "perm-rule-editor";
+
+    const coarseGrid = document.createElement("div");
+    coarseGrid.className = "perm-coarse-grid";
+    for (const kind of AUTO_APPROVE_TOOL_KINDS) {
+      const row = document.createElement("label");
+      row.className = "perm-coarse-item";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = kind;
+      cb.checked = state.coarse.has(kind);
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.coarse.add(kind);
+        else state.coarse.delete(kind);
+        rerender();
+      });
+      const span = document.createElement("span");
+      span.textContent = kind;
+      row.appendChild(cb);
+      row.appendChild(span);
+      coarseGrid.appendChild(row);
+    }
+    wrap.appendChild(coarseGrid);
+
+    if (state.coarse.has("shell") && state.shellRules.length > 0) {
+      const warn = document.createElement("div");
+      warn.className = "acp-perm-warn";
+      warn.textContent = "Coarse 'shell' is enabled — it overrides granular shell: allow rules (but !shell: and ?shell: still win).";
+      wrap.appendChild(warn);
+    }
+
+    const chips = document.createElement("div");
+    chips.className = "perm-rule-chips";
+    for (const rule of sortShellRulesByPrecedence(state.shellRules)) {
+      const dec = shellRuleDecision(rule);
+      const chip = document.createElement("span");
+      chip.className = `perm-rule-chip ${dec}`;
+      const label = document.createElement("span");
+      label.textContent = rule;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "perm-rule-chip-rm";
+      rm.textContent = "×";
+      rm.title = `Remove ${rule}`;
+      rm.addEventListener("click", () => {
+        state.shellRules = state.shellRules.filter((r) => r !== rule);
+        rerender();
+      });
+      chip.appendChild(label);
+      chip.appendChild(rm);
+      chips.appendChild(chip);
+    }
+    wrap.appendChild(chips);
+
+    const addRow = document.createElement("div");
+    addRow.className = "perm-rule-add-row";
+    const modeSel = document.createElement("select");
+    modeSel.className = "acp-perm-select";
+    [
+      { val: "shell:", lbl: "✓ Allow" },
+      { val: "?shell:", lbl: "? Ask" },
+      { val: "!shell:", lbl: "⊘ Deny" },
+    ].forEach((m) => {
+      const o = document.createElement("option");
+      o.value = m.val;
+      o.textContent = m.lbl;
+      modeSel.appendChild(o);
+    });
+    const addInp = document.createElement("input");
+    addInp.type = "text";
+    addInp.placeholder = "git status";
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "xs-btn";
+    addBtn.textContent = "+ Add";
+    const doAdd = () => {
+      const prefix = addInp.value.trim().replace(/\s+/g, " ");
+      if (!prefix) return;
+      const rule = `${modeSel.value}${prefix}`;
+      const key = shellRulePrefixKey(rule);
+      state.shellRules = state.shellRules.filter((r) => shellRulePrefixKey(r) !== key);
+      state.shellRules.push(rule);
+      state.shellRules = sortShellRulesByPrecedence(state.shellRules);
+      rerender();
+    };
+    addBtn.addEventListener("click", doAdd);
+    addInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doAdd();
+      }
+    });
+    addRow.appendChild(modeSel);
+    addRow.appendChild(addInp);
+    addRow.appendChild(addBtn);
+    wrap.appendChild(addRow);
+
+    const testRow = document.createElement("div");
+    testRow.className = "perm-rule-test-row";
+    const testInp = document.createElement("input");
+    testInp.type = "text";
+    testInp.placeholder = "Test command… (e.g. git push --force)";
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "xs-btn";
+    testBtn.textContent = "Test";
+    const testOut = document.createElement("div");
+    testOut.className = "perm-rule-test-result";
+    testOut.style.display = "none";
+    testBtn.addEventListener("click", async () => {
+      const cmd = testInp.value.trim();
+      if (!cmd) return;
+      try {
+        const res = await api("/api/v1/acp/policy/evaluate", {
+          method: "POST",
+          body: JSON.stringify({
+            command: cmd,
+            rules: collectAutoApproveToolsChecklist(containerId),
+          }),
+        });
+        testOut.style.display = "";
+        const kind = res?.decision?.kind || "prompt";
+        const matched = res?.matched_rule ? ` (${res.matched_rule})` : "";
+        const hb = res?.hard_blocked ? " [safety block]" : "";
+        testOut.textContent = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${hb}`;
+      } catch (err) {
+        testOut.style.display = "";
+        testOut.textContent = `Error: ${err.message || err}`;
+      }
+    });
+    testRow.appendChild(testInp);
+    testRow.appendChild(testBtn);
+    wrap.appendChild(testRow);
+    wrap.appendChild(testOut);
+
+    list.appendChild(wrap);
+  };
+  rerender();
 }
 
 function collectAutoApproveToolsChecklist(containerId) {
-  const list = document.getElementById(containerId);
-  if (!list) return [];
-  return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+  const state = ruleEditorState.get(containerId);
+  if (!state) {
+    const list = document.getElementById(containerId);
+    if (!list) return [];
+    return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+  }
+  return [...Array.from(state.coarse), ...state.shellRules];
 }
 
 function renderSpawnProfilesChecklist(containerId, selectedIds) {

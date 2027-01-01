@@ -481,9 +481,21 @@ pub const AUTO_APPROVE_TOOL_KINDS: &[&str] =
 pub fn normalize_auto_approve_tools(raw: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(raw.len());
     for item in raw {
-        let lower = item.trim().to_ascii_lowercase();
-        if AUTO_APPROVE_TOOL_KINDS.contains(&lower.as_str()) && !out.contains(&lower) {
-            out.push(lower);
+        let trimmed = item.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if AUTO_APPROVE_TOOL_KINDS.contains(&lower.as_str()) {
+            if !out.contains(&lower) {
+                out.push(lower);
+            }
+            continue;
+        }
+        if let Some(canonical) = crate::shell_policy::normalize_shell_rule(trimmed) {
+            if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&canonical) {
+                out.retain(|existing| {
+                    crate::shell_policy::shell_rule_prefix_key(existing) != Some(key)
+                });
+            }
+            out.push(canonical);
         }
     }
     out

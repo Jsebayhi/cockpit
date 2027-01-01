@@ -9,6 +9,7 @@ pub mod ids;
 pub mod navigation;
 pub mod plugin;
 pub mod session;
+pub mod shell_policy;
 pub mod state;
 pub mod viewport;
 pub mod workspace;
