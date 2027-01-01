@@ -209,24 +209,33 @@
     .ws-sess-row.active { background: #1f6feb26; color: var(--text); }
 
     /* Live Connection / VPN Reconnect Banner */
-    .conn-banner {
-      display: none;
+    .top-banner-stack {
       position: fixed;
       top: 0;
       left: 0;
       right: 0;
       z-index: 160;
+      display: flex;
+      flex-direction: column;
+      padding-top: env(safe-area-inset-top, 0px);
+      pointer-events: none;
+    }
+    .conn-banner {
+      display: none;
       align-items: center;
       gap: 8px;
-      padding: calc(5px + env(safe-area-inset-top, 0px)) 12px 5px 12px;
+      padding: 5px 12px;
       font-size: 12px;
       border-bottom: 1px solid var(--border);
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      pointer-events: auto;
     }
     .conn-banner.open { display: flex; }
     .conn-banner.warn { background: #261f12; color: #e3b341; border-bottom-color: #d2992266; }
     .conn-banner.err { background: #281416; color: #ff7b72; border-bottom-color: #f8514966; }
-    #conn-banner-text {
+    .conn-banner.info { background: #142235; color: #79c0ff; border-bottom-color: #388bfd66; }
+    #conn-banner-text,
+    #update-banner-text {
       flex: 1;
       min-width: 0;
       overflow: hidden;

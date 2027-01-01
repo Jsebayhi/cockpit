@@ -108,10 +108,18 @@
       <button type="button" id="mob-overflow-btn" class="mob-icon-btn" data-action="open-mobile-overflow-sheet" title="More actions">⋯</button>
     </div>
 
-    <div id="conn-banner" class="conn-banner" role="status" aria-live="polite">
-      <span id="conn-banner-dot" class="dot warn"></span>
-      <span id="conn-banner-text">Reconnecting to Cockpit…</span>
-      <button type="button" id="btn-conn-retry" class="xs-btn" data-action="retry-connection">↻ Retry</button>
+    <div class="top-banner-stack">
+      <div id="conn-banner" class="conn-banner" role="status" aria-live="polite">
+        <span id="conn-banner-dot" class="dot warn"></span>
+        <span id="conn-banner-text">Reconnecting to Cockpit…</span>
+        <button type="button" id="btn-conn-retry" class="xs-btn" data-action="retry-connection">↻ Retry</button>
+      </div>
+
+      <div id="update-available-banner" class="conn-banner info" role="status" aria-live="polite">
+        <span id="update-banner-text">A new version of Cockpit is available.</span>
+        <button type="button" id="btn-update-reload" class="xs-btn primary" data-action="reload-for-update">↻ Reload</button>
+        <button type="button" id="btn-update-dismiss" class="xs-btn" data-action="dismiss-update-banner">Dismiss</button>
+      </div>
     </div>
 
     <main>

@@ -1,6 +1,6 @@
 import { isMobileViewport, store } from "./state.js";
 import { initOverlayDismissal, registerMenuClosers } from "./menus.js";
-import { createNamedNavContext, refreshState, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
+import { createNamedNavContext, dismissUpdateBanner, refreshState, reloadForUpdate, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
 import {
   backToWhiteboardDraft,
   clearWhiteboardCanvas,
@@ -424,6 +424,7 @@ const CLICK_ACTIONS = {
   "discard-recovery-sessions": () => discardRecoverySessions(),
   "dismiss-external-reload": () => dismissExternalReload(),
   "dismiss-restore-warning": () => dismissActiveRestoreWarning(),
+  "dismiss-update-banner": () => dismissUpdateBanner(),
   "fit-and-resize": () => fitAndResize(true),
   "jump-terminal-to-live": () => jumpTerminalToLive(),
   "kill-active-session": () => killActiveSession(),
@@ -443,6 +444,7 @@ const CLICK_ACTIONS = {
   "open-session-settings": () => openSessionSettingsModal(),
   "open-session-settings-for": (el) => openSessionSettingsModalFor(el.dataset.arg, el.dataset.arg2 || "live", el.dataset.arg3 || "runtime"),
   "open-session-wizard": () => openSessionWizard(),
+  "reload-for-update": () => reloadForUpdate(),
   "session-settings-tab": (el) => setSessionSettingsTab(el.dataset.arg || "runtime"),
   "save-session-settings": () => saveSessionSettings(false),
   "save-and-apply-session-settings": () => saveSessionSettings(true),

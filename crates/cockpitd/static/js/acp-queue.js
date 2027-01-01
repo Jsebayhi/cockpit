@@ -17,6 +17,13 @@ export function getSessionQueue(sessionId) {
   return ensureQueue(sessionId);
 }
 
+export function hasAnyQueuedPrompts() {
+  for (const q of queuesBySession.values()) {
+    if (q.items.length > 0 || q.interruptPending !== null) return true;
+  }
+  return false;
+}
+
 export function enqueuePrompt(sessionId, text, attachments = []) {
   if (!sessionId) return null;
   const q = ensureQueue(sessionId);

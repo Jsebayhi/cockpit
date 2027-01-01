@@ -7,7 +7,8 @@ import { openSessionWizard, refreshPlugins } from "./modals.js";
 import { escapeHtml } from "./utils.js";
 import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSameSplitFile, loadFileIntoPane2 } from "./split-markdown.js";
 import { connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
-import { onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
+import { isWhiteboardOpen, onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
+import { hasAnyQueuedPrompts } from "./acp-queue.js";
 import { handleGlobalAcpPermissionEvent, onAcpSessionChanged } from "./acp.js";
 
 // --- API & State ---
@@ -412,6 +413,119 @@ export async function switchToSession(sessionId) {
   await refreshState();
 }
 
+const RELOADED_BUILD_STORAGE_KEY = "cockpit_reloaded_builds";
+const MAX_RELOADED_BUILD_HISTORY = 16;
+
+function readReloadedBuilds() {
+  try {
+    const raw = sessionStorage.getItem(RELOADED_BUILD_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch (_) {
+    return null;
+  }
+}
+
+function recordReloadedBuild(buildId) {
+  if (!buildId) return false;
+  const list = readReloadedBuilds();
+  if (list === null) return false;
+  const next = list.filter((id) => id !== buildId);
+  next.push(buildId);
+  const trimmed = next.slice(-MAX_RELOADED_BUILD_HISTORY);
+  try {
+    sessionStorage.setItem(RELOADED_BUILD_STORAGE_KEY, JSON.stringify(trimmed));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function hasDirtyEditorState() {
+  if (store.activeSketchCtx?.state?.dirty) return true;
+  if (
+    store.monacoEditor &&
+    store.openFileState &&
+    !store.openFileState.isBinary &&
+    !store.openFileState.previewMode &&
+    store.monacoEditor.getValue() !== store.openFileState.originalContent
+  ) {
+    return true;
+  }
+  if (
+    store.monacoEditor2 &&
+    store.pane2FileState &&
+    !store.pane2FileState.isBinary &&
+    !store.pane2FileState.previewMode &&
+    store.monacoEditor2.getValue() !== store.pane2FileState.originalContent
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isSafeToAutoReload() {
+  if (hasDirtyEditorState()) return false;
+  if (isWhiteboardOpen()) return false;
+  if (hasAnyQueuedPrompts()) return false;
+  const acpInput = document.getElementById("acp-composer-input");
+  if (acpInput && acpInput.value.trim().length > 0) return false;
+  if (document.querySelector(".modal-bg.open, #mob-sheet-backdrop.open")) return false;
+  return true;
+}
+
+function showUpdateAvailableBanner(version, gitSha, nextBuildId) {
+  store.pendingUpdateBuildId = nextBuildId;
+  const banner = document.getElementById("update-available-banner");
+  const textEl = document.getElementById("update-banner-text");
+  if (textEl) {
+    const label = gitSha ? `v${version} (${gitSha})` : `v${version}`;
+    textEl.textContent = `Cockpit updated to ${label}. Reload to apply.`;
+  }
+  if (banner) banner.classList.add("open");
+}
+
+function hideUpdateAvailableBanner() {
+  const banner = document.getElementById("update-available-banner");
+  if (banner) banner.classList.remove("open");
+}
+
+export function reloadForUpdate() {
+  if (store.pendingUpdateBuildId) {
+    recordReloadedBuild(store.pendingUpdateBuildId);
+  }
+  window.location.reload();
+}
+
+export function dismissUpdateBanner() {
+  store.dismissedUpdateBuildId = store.pendingUpdateBuildId;
+  hideUpdateAvailableBanner();
+}
+
+function checkBackendBuildUpdate(version, gitSha) {
+  if (!version) return;
+  const nextBuildId = `${version}:${gitSha || ""}`;
+  if (!store.bootBuildId) {
+    store.bootBuildId = nextBuildId;
+    return;
+  }
+  if (nextBuildId === store.bootBuildId) {
+    store.pendingUpdateBuildId = null;
+    hideUpdateAvailableBanner();
+    return;
+  }
+  if (store.dismissedUpdateBuildId === nextBuildId) return;
+  const reloadedBuilds = readReloadedBuilds();
+  if (reloadedBuilds !== null && !reloadedBuilds.includes(nextBuildId) && isSafeToAutoReload()) {
+    if (recordReloadedBuild(nextBuildId)) {
+      window.location.reload();
+      return;
+    }
+  }
+  showUpdateAvailableBanner(version, gitSha, nextBuildId);
+}
+
 export async function refreshState() {
   try {
     store.appState = await api("/api/v1/state");
@@ -419,6 +533,7 @@ export async function refreshState() {
       const vEl = document.getElementById("cockpit-version");
       vEl.textContent = `v${store.appState.version}`;
       vEl.title = store.appState.git_sha ? `Cockpit v${store.appState.version} (${store.appState.git_sha})` : `Cockpit v${store.appState.version}`;
+      checkBackendBuildUpdate(store.appState.version, store.appState.git_sha);
     }
     const lanDot = document.getElementById("lan-dot");
     if (lanDot) lanDot.className = "dot " + (store.appState.lan_enabled ? "ok" : "off");
