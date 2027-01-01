@@ -32,7 +32,6 @@ use crate::shim::{
 use crate::transcript::{TranscriptEntry, TranscriptStore};
 
 const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(90);
-const PERMISSION_TIMEOUT: Duration = Duration::from_secs(600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const STDIN_LOCK_TIMEOUT: Duration = Duration::from_millis(500);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -370,7 +369,6 @@ struct PendingPermission {
     rpc_id: Value,
     view: PendingPermissionView,
     allowed_option_ids: Vec<String>,
-    created_at: tokio::time::Instant,
 }
 
 struct SharedState {
@@ -524,7 +522,6 @@ impl SharedState {
                     rpc_id: item.rpc_id,
                     view: item.view,
                     allowed_option_ids: item.allowed_option_ids,
-                    created_at: tokio::time::Instant::now(),
                 },
             );
         }
@@ -2119,7 +2116,6 @@ impl AcpHandle {
                             rpc_id: id.clone(),
                             view: view.clone(),
                             allowed_option_ids,
-                            created_at: tokio::time::Instant::now(),
                         },
                     );
                     {
@@ -2154,7 +2150,6 @@ impl AcpHandle {
                         rpc_id: id.clone(),
                         view: view.clone(),
                         allowed_option_ids,
-                        created_at: tokio::time::Instant::now(),
                     },
                 );
                 {
@@ -2214,62 +2209,6 @@ impl AcpHandle {
             PermissionRequestOutcome::Pending => {
                 self.sync_shim_meta().await;
             }
-        }
-    }
-
-    async fn expire_stale_permissions(&self) {
-        let now = tokio::time::Instant::now();
-        let expired: Vec<(Uuid, Value)> = {
-            let mut guard = self.shared.lock().await;
-            let ids: Vec<Uuid> = guard
-                .pending_permissions
-                .iter()
-                .filter(|(_, p)| now.duration_since(p.created_at) >= PERMISSION_TIMEOUT)
-                .map(|(id, _)| *id)
-                .collect();
-            let removed: Vec<(Uuid, Value)> = ids
-                .into_iter()
-                .filter_map(|id| {
-                    guard
-                        .pending_permissions
-                        .remove(&id)
-                        .map(|p| (id, p.rpc_id))
-                })
-                .collect();
-            let drained_all = !removed.is_empty() && guard.pending_permissions.is_empty();
-            if drained_all && !guard.closed {
-                guard.status = if guard.prompt_in_flight {
-                    "working".to_owned()
-                } else {
-                    "idle".to_owned()
-                };
-                if let Some(cb) = &self.notify_cb {
-                    cb(AcpNotifyEvent::Lifecycle {
-                        session_id: self.session_id,
-                        signal: AcpLifecycleSignal::PermissionResolved {
-                            still_pending: false,
-                        },
-                    });
-                }
-            }
-            removed
-        };
-        let had_expired = !expired.is_empty();
-        for (perm_id, rpc_id) in expired {
-            let _ = self
-                .write_json(&JsonRpcResponse::ok(rpc_id, permission_cancelled_result()))
-                .await;
-            let mut guard = self.shared.lock().await;
-            let mut t_guard = self.transcript.lock().await;
-            guard.push_event(
-                "permission_resolved",
-                json!({ "id": perm_id, "outcome": "timeout" }),
-                &self.broadcast_tx,
-                &mut t_guard,
-            );
-        }
-        if had_expired {
-            self.sync_shim_meta().await;
         }
     }
 }
@@ -3090,15 +3029,11 @@ fn spawn_dispatcher(
     proc: DispatcherProcess,
 ) {
     tokio::spawn(async move {
-        let mut expiry_tick = tokio::time::interval(Duration::from_secs(15));
         let mut shim_exit_code: Option<Option<i32>> = None;
         let stop_mode = loop {
             tokio::select! {
                 mode = &mut shutdown_rx => {
                     break mode.unwrap_or(DispatcherStopMode::Terminate);
-                }
-                _ = expiry_tick.tick() => {
-                    handle.expire_stale_permissions().await;
                 }
                 maybe_msg = reader_rx.recv() => {
                     let Some(msg) = maybe_msg else {
