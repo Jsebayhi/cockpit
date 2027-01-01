@@ -594,3 +594,202 @@ fn redact_token_prefix(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use serde_json::json;
+    use tokio::io::BufReader;
+
+    use super::{
+        initialize_params, parse_incoming_line, permission_cancelled_result,
+        permission_selected_result, read_bounded_line, redact_json_value, redact_sensitive,
+        session_cancel_params, session_fork_params, session_list_params, session_load_params,
+        session_new_params, session_prompt_params, session_prompt_text_params,
+        session_set_config_option_params, session_set_mode_params, session_set_model_params,
+        AcpPromptImage, BoundedLine, IncomingMessage, JsonRpcNotification, JsonRpcRequest,
+        JsonRpcResponse,
+    };
+
+    #[tokio::test]
+    async fn read_bounded_line_handles_eof_line_and_too_long() -> std::io::Result<()> {
+        let mut buf = Vec::new();
+        let mut eof_reader = BufReader::new(Cursor::new(b""));
+        assert_eq!(
+            read_bounded_line(&mut eof_reader, &mut buf, 16).await?,
+            BoundedLine::Eof
+        );
+
+        let mut reader = BufReader::new(Cursor::new(b"short\n0123456789abcdef\ntail"));
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 16).await?,
+            BoundedLine::Line
+        );
+        assert_eq!(buf, b"short\n");
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 8).await?,
+            BoundedLine::TooLong
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 8).await?,
+            BoundedLine::Line
+        );
+        assert_eq!(buf, b"tail");
+        Ok(())
+    }
+
+    #[test]
+    fn parses_jsonrpc_frames_and_builds_params() {
+        let req = JsonRpcRequest::new(1, "initialize", Some(initialize_params()));
+        assert_eq!(req.jsonrpc, "2.0");
+        let notif = JsonRpcNotification::new("notify", None);
+        assert_eq!(notif.method, "notify");
+        let ok = JsonRpcResponse::ok(json!(1), json!({ "ok": true }));
+        assert!(ok.error.is_none());
+        let err = JsonRpcResponse::err(json!(1), -32000, "boom");
+        assert!(err.error.is_some());
+
+        assert!(matches!(
+            parse_incoming_line(r#"{"id":1,"result":{"ok":true}}"#),
+            Ok(IncomingMessage::Response { id: 1, .. })
+        ));
+        assert!(matches!(
+            parse_incoming_line(r#"{"id":"abc","method":"perm","params":{}}"#),
+            Ok(IncomingMessage::ServerRequest { .. })
+        ));
+        assert!(matches!(
+            parse_incoming_line(r#"{"method":"update","params":{}}"#),
+            Ok(IncomingMessage::Notification { .. })
+        ));
+        assert!(parse_incoming_line(r#"{"id":true,"method":"bad"}"#).is_err());
+        assert!(parse_incoming_line(r#"{"id":"not-num","result":{}}"#).is_err());
+        assert!(parse_incoming_line(r#"{}"#).is_err());
+        assert!(parse_incoming_line("not json").is_err());
+
+        assert_eq!(
+            session_new_params("/w").get("cwd").and_then(|v| v.as_str()),
+            Some("/w")
+        );
+        assert_eq!(
+            session_load_params("s", "/w")
+                .get("sessionId")
+                .and_then(|v| v.as_str()),
+            Some("s")
+        );
+        assert_eq!(
+            session_list_params("/w")
+                .get("cwd")
+                .and_then(|v| v.as_str()),
+            Some("/w")
+        );
+        assert_eq!(
+            session_prompt_text_params("s", "hi")
+                .get("sessionId")
+                .and_then(|v| v.as_str()),
+            Some("s")
+        );
+        assert_eq!(
+            session_cancel_params("s")
+                .get("sessionId")
+                .and_then(|v| v.as_str()),
+            Some("s")
+        );
+        assert_eq!(
+            session_fork_params("s", "/w")
+                .get("sessionId")
+                .and_then(|v| v.as_str()),
+            Some("s")
+        );
+        assert_eq!(
+            session_set_model_params("s", "m")
+                .get("modelId")
+                .and_then(|v| v.as_str()),
+            Some("m")
+        );
+        assert_eq!(
+            session_set_mode_params("s", "code")
+                .get("modeId")
+                .and_then(|v| v.as_str()),
+            Some("code")
+        );
+        assert_eq!(
+            session_set_config_option_params("s", "k", "v")
+                .get("configId")
+                .and_then(|v| v.as_str()),
+            Some("k")
+        );
+        assert_eq!(
+            permission_cancelled_result()
+                .get("outcome")
+                .and_then(|o| o.get("outcome"))
+                .and_then(|v| v.as_str()),
+            Some("cancelled")
+        );
+        assert_eq!(
+            permission_selected_result("opt1")
+                .get("outcome")
+                .and_then(|o| o.get("optionId"))
+                .and_then(|v| v.as_str()),
+            Some("opt1")
+        );
+    }
+
+    #[test]
+    fn prompt_params_and_redaction_cover_edge_cases() {
+        assert!(session_prompt_params("s", "", &[], false).is_err());
+        let img = AcpPromptImage {
+            mime_type: "image/png".to_owned(),
+            data_base64: "AAAA".to_owned(),
+            label: Some("shot".to_owned()),
+            path_fallback: Some("/tmp/shot.png".to_owned()),
+        };
+        assert!(session_prompt_params("s", "look", std::slice::from_ref(&img), true).is_ok());
+        assert!(session_prompt_params("s", "look", &[img], false).is_ok());
+        let no_fallback = AcpPromptImage {
+            mime_type: "image/png".to_owned(),
+            data_base64: "AAAA".to_owned(),
+            label: None,
+            path_fallback: None,
+        };
+        assert!(session_prompt_params("s", "look", &[no_fallback], false).is_err());
+
+        let pem =
+            "before -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- after";
+        assert_eq!(redact_sensitive(pem), "before [REDACTED_PRIVATE_KEY] after");
+        let open_pem = "-----BEGIN PRIVATE KEY-----\nabc";
+        assert_eq!(redact_sensitive(open_pem), "[REDACTED_PRIVATE_KEY]");
+        let non_key = "-----BEGIN CERTIFICATE-----\nabc";
+        assert_eq!(redact_sensitive(non_key), non_key);
+        assert_eq!(
+            redact_sensitive("https://user:pass@example.com/path"),
+            "https://[REDACTED]@example.com/path"
+        );
+        assert_eq!(
+            redact_sensitive("Bearer abcdefghijklmnop"),
+            "Bearer [REDACTED]"
+        );
+        assert_eq!(
+            redact_sensitive("token=ghp_1234567890"),
+            "token=ghp_[REDACTED]"
+        );
+        assert_eq!(redact_sensitive("myghp_1234567890"), "myghp_1234567890");
+
+        let mut val = json!({
+            "msg": "glpat-secret123",
+            "arr": ["sk-abc123", 42, true, null]
+        });
+        redact_json_value(&mut val);
+        assert_eq!(
+            val.get("msg").and_then(|v| v.as_str()),
+            Some("glpat-[REDACTED]")
+        );
+        assert_eq!(
+            val.get("arr")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str()),
+            Some("sk-[REDACTED]")
+        );
+    }
+}

@@ -357,3 +357,92 @@ impl AcpRuntime {
         .await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    use cockpit_core::{AcpProfileConfig, SessionId};
+
+    use super::{AcpRuntime, AcpSessionLaunch};
+    use crate::actor::AcpError;
+
+    fn dummy_launch(session_id: SessionId, fork_id: Option<String>) -> AcpSessionLaunch {
+        AcpSessionLaunch {
+            session_id,
+            config: AcpProfileConfig {
+                command: "nonexistent-acp-bin".to_owned(),
+                args: Vec::new(),
+                default_model: None,
+                default_mode: None,
+                default_thought_level: None,
+            },
+            cwd: std::env::temp_dir(),
+            env: HashMap::new(),
+            resume_acp_session_id: None,
+            fork_acp_session_id: fork_id,
+            auto_approve_tools: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_basic_methods_and_error_paths() {
+        let dir = std::env::temp_dir().join(format!("cockpit-acp-mgr-{}", uuid::Uuid::new_v4()));
+        let rt = AcpRuntime::new(dir.clone(), None);
+        let sid = SessionId::new();
+
+        assert_eq!(rt.transcripts_dir(), &dir);
+        assert!(!rt.is_shim_enabled());
+        assert!(rt.shim_socket_path(sid).is_none());
+        assert!(rt.can_spawn_live().await);
+        assert!(rt.live_session_ids().await.is_empty());
+        assert!(rt.get(sid).await.is_none());
+        assert!(!rt.terminate_session(sid).await);
+        rt.set_notify_callback(None);
+        rt.detach_all().await;
+        rt.shutdown_all().await;
+        rt.sweep_stale_shim_sockets(&HashSet::new()).await;
+
+        assert!(matches!(
+            rt.reattach_session(sid, "cmd".to_owned(), dir.clone())
+                .await,
+            Err(AcpError::UnsupportedCapability(_))
+        ));
+        assert!(matches!(
+            rt.fork_session(dummy_launch(sid, Some("   ".to_owned())))
+                .await,
+            Err(AcpError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            rt.fork_session(dummy_launch(sid, Some("bad\nid".to_owned())))
+                .await,
+            Err(AcpError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            rt.fork_session(dummy_launch(sid, None)).await,
+            Err(AcpError::InvalidConfig(_))
+        ));
+
+        let shim_dir = dir.join("shims");
+        let _ = std::fs::create_dir_all(&shim_dir);
+        let stale_sock = shim_dir.join(format!("{}.sock", SessionId::new().0));
+        let listener = tokio::net::UnixListener::bind(&stale_sock);
+        drop(listener);
+        rt.set_shim(shim_dir.clone(), PathBuf::from("/nonexistent-shim"));
+        assert!(rt.is_shim_enabled());
+        assert_eq!(
+            rt.shim_socket_path(sid),
+            Some(shim_dir.join(format!("{}.sock", sid.0)))
+        );
+        assert!(matches!(
+            rt.reattach_session(sid, "cmd".to_owned(), dir.clone())
+                .await,
+            Err(AcpError::NotFound)
+        ));
+        rt.sweep_stale_shim_sockets(&HashSet::new()).await;
+        assert!(!stale_sock.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

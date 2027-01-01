@@ -4018,4 +4018,145 @@ mod tests {
             Some(3)
         );
     }
+
+    #[test]
+    fn helper_functions_cover_permission_metadata_and_validation() {
+        let reject_once = PermissionOptionView {
+            option_id: "ro".to_owned(),
+            name: "Reject once".to_owned(),
+            kind: Some("reject_once".to_owned()),
+        };
+        let reject_always = PermissionOptionView {
+            option_id: "ra".to_owned(),
+            name: "Reject always".to_owned(),
+            kind: Some("reject_always".to_owned()),
+        };
+        let untyped_deny = PermissionOptionView {
+            option_id: "deny".to_owned(),
+            name: "Deny".to_owned(),
+            kind: None,
+        };
+        let allow_only = PermissionOptionView {
+            option_id: "allow".to_owned(),
+            name: "Allow".to_owned(),
+            kind: Some("allow_once".to_owned()),
+        };
+        assert_eq!(
+            super::pick_auto_reject_option(&[reject_always.clone(), reject_once]).as_deref(),
+            Some("ro")
+        );
+        assert_eq!(
+            super::pick_auto_reject_option(&[reject_always]).as_deref(),
+            Some("ra")
+        );
+        assert_eq!(
+            super::pick_auto_reject_option(&[untyped_deny]).as_deref(),
+            Some("deny")
+        );
+        assert_eq!(super::pick_auto_reject_option(&[allow_only]), None);
+
+        assert_eq!(super::extract_shell_command(None), None);
+        assert_eq!(
+            super::extract_shell_command(Some(
+                &json!({ "rawInput": { "CommandLine": " ls -la " } })
+            ))
+            .as_deref(),
+            Some("ls -la")
+        );
+        assert_eq!(
+            super::extract_shell_command(Some(&json!({ "args": { "cmd": "cargo test" } })))
+                .as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            super::extract_shell_command(Some(&json!({ "rawInput": { "command": "   " } }))),
+            None
+        );
+
+        let mut view = PendingPermissionView {
+            id: Uuid::new_v4(),
+            tool_kind: "read".to_owned(),
+            title: None,
+            tool_call: None,
+            options: Vec::new(),
+            shell_command: None,
+            shell_cwd_hint: None,
+            shell_tokens: Vec::new(),
+            default_prefix_len: 0,
+            suggested_rules: Vec::new(),
+        };
+        super::populate_shell_fields(&mut view, Some("git status"), "/tmp");
+        assert!(view.shell_command.is_none());
+        view.tool_kind = "shell".to_owned();
+        super::populate_shell_fields(&mut view, None, "/tmp");
+        assert!(view.shell_command.is_none());
+        super::populate_shell_fields(&mut view, Some("git status"), "/tmp");
+        assert_eq!(view.shell_command.as_deref(), Some("git status"));
+        assert!(!view.suggested_rules.is_empty());
+
+        let mut usage = TokenUsage::default();
+        super::apply_usage_fields(
+            &mut usage,
+            &json!({ "inputTokens": 10, "outputTokens": 20, "used": 30, "size": 100 }),
+        );
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(20));
+        assert_eq!(usage.total_tokens, Some(30));
+        assert_eq!(usage.context_limit, Some(100));
+
+        assert_eq!(super::cap_metadata_string("short"), "short");
+        let long_utf8 = "é".repeat(200);
+        let capped = super::cap_metadata_string(&long_utf8);
+        assert!(capped.len() <= 256);
+        assert!(long_utf8.starts_with(&capped));
+
+        let mut state = SharedState::new(
+            SessionId(Uuid::new_v4()),
+            "cmd".to_owned(),
+            "/tmp".to_owned(),
+            0,
+            Vec::new(),
+        );
+        let opts = vec![
+            json!({ "id": "thought_level", "currentValue": "high" }),
+            json!({ "id": "model", "category": "model", "currentValue": "m-next" }),
+            json!({ "id": "mode", "category": "mode", "currentValue": "code" }),
+        ];
+        let applied = super::apply_config_options(&mut state, &opts);
+        assert_eq!(applied.len(), 3);
+        assert_eq!(state.current_thought_level.as_deref(), Some("high"));
+        assert_eq!(state.current_model.as_deref(), Some("m-next"));
+        assert_eq!(state.current_mode.as_deref(), Some("code"));
+
+        assert_eq!(
+            super::validate_acp_session_id("  abc-123  ").as_deref(),
+            Some("abc-123")
+        );
+        assert_eq!(super::validate_acp_session_id("   "), None);
+        assert_eq!(super::validate_acp_session_id("bad\nid"), None);
+        assert_eq!(super::validate_acp_session_id(&"a".repeat(257)), None);
+
+        assert!(matches!(
+            super::evaluate_permission_rules(
+                "shell",
+                Some("git status"),
+                &["shell:git status".to_owned()],
+                "/tmp"
+            ),
+            super::PermissionRuleDecision::AutoApprove
+        ));
+        assert!(matches!(
+            super::evaluate_permission_rules(
+                "shell",
+                Some("git push"),
+                &["!shell:git push".to_owned()],
+                "/tmp"
+            ),
+            super::PermissionRuleDecision::AutoReject { .. }
+        ));
+        assert!(matches!(
+            super::evaluate_permission_rules("shell", Some("ls"), &[], "/tmp"),
+            super::PermissionRuleDecision::Prompt
+        ));
+    }
 }

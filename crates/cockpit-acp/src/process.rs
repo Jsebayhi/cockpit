@@ -311,4 +311,83 @@ mod tests {
         assert!(!envs.contains_key(OsStr::new("NORMAL_VAR")));
         assert!(!envs.contains_key(OsStr::new("PATH")));
     }
+
+    #[test]
+    fn env_key_denylist_and_program_resolution() {
+        assert!(is_denied_env_key("PATH"));
+        assert!(is_denied_env_key("path"));
+        assert!(is_denied_env_key("LD_PRELOAD"));
+        assert!(is_denied_env_key("pythonpath"));
+        assert!(is_denied_env_key("GIT_DIR"));
+        assert!(is_denied_env_key("XDG_RUNTIME_DIR"));
+        assert!(!is_denied_env_key("MY_CUSTOM_VAR"));
+
+        assert_eq!(resolve_program_path("/bin/sh"), "/bin/sh");
+        let resolved_sh = resolve_program_path("sh");
+        assert!(resolved_sh.ends_with("/sh") || resolved_sh == "sh");
+        assert_eq!(
+            resolve_program_path("definitely-nonexistent-cockpit-bin-xyz"),
+            "definitely-nonexistent-cockpit-bin-xyz"
+        );
+    }
+
+    #[test]
+    fn builds_acp_and_shim_commands_with_cwd_and_env() {
+        let mut env = HashMap::new();
+        env.insert("SAFE_VAR".to_owned(), "ok".to_owned());
+        env.insert("LD_PRELOAD".to_owned(), "/bad.so".to_owned());
+        let args = vec!["--flag".to_owned()];
+        let cwd = Path::new("/tmp");
+
+        let cmd = build_acp_command("/bin/true", &args, Some(cwd), &env);
+        let envs: HashMap<&OsStr, Option<&OsStr>> = cmd.as_std().get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("SAFE_VAR")).copied().flatten(),
+            Some(OsStr::new("ok"))
+        );
+        assert!(!envs.contains_key(OsStr::new("LD_PRELOAD")));
+        assert_eq!(cmd.as_std().get_current_dir(), Some(cwd));
+
+        let shim_cmd = build_acp_shim_command(
+            Path::new("/bin/true"),
+            Path::new("/tmp/shim.sock"),
+            cwd,
+            "/bin/true",
+            &args,
+            &env,
+        );
+        assert_eq!(shim_cmd.as_std().get_current_dir(), Some(cwd));
+    }
+
+    #[tokio::test]
+    async fn child_process_captures_stderr_and_terminates() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "printf 'Bearer secret-token-1234567890\\n' >&2; head -c 20000 /dev/zero | tr '\\0' 'a' >&2; printf '\\n' >&2",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        let (mut proc, _stdin, _stdout) = AcpChildProcess::spawn(cmd)?;
+        proc.terminate_gracefully().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ring = proc.stderr_ring.lock().await;
+        assert!(ring
+            .iter()
+            .any(|line| line.contains("[REDACTED]") || line.contains("Bearer")));
+        assert!(ring.iter().any(|line| line == "[stderr line truncated]"));
+
+        let mut slow_cmd = Command::new("sleep");
+        slow_cmd
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let (mut slow_proc, _s_in, _s_out) = AcpChildProcess::spawn(slow_cmd)?;
+        slow_proc.terminate_gracefully().await;
+        Ok(())
+    }
 }

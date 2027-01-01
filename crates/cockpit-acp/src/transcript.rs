@@ -589,4 +589,109 @@ mod tests {
         assert!(read_transcript_tail(&dir.0, sid, 0)?.is_empty());
         Ok(())
     }
+
+    #[test]
+    fn store_coalesces_chunks_paginates_forks_and_sweeps() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = TestDir::new("full")?;
+        let sid = SessionId(uuid::Uuid::new_v4());
+        let fork_sid = SessionId(uuid::Uuid::new_v4());
+        let orphan_sid = SessionId(uuid::Uuid::new_v4());
+
+        let mut store = TranscriptStore::open(&dir.0, sid)?;
+        assert_eq!(store.last_seq(), 0);
+        assert!(store.path().ends_with(format!("{}.jsonl", sid.0)));
+
+        store.append(TranscriptEntry {
+            seq: 1,
+            ts_ms: 10,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "text": "hello " } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 2,
+            ts_ms: 20,
+            kind: "agent_message_chunk".to_owned(),
+            payload: json!({ "content": { "text": "world" } }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 3,
+            ts_ms: 30,
+            kind: "agent_thought_chunk".to_owned(),
+            payload: json!({ "text": "think " }),
+        })?;
+        store.append(TranscriptEntry {
+            seq: 4,
+            ts_ms: 40,
+            kind: "agent_thought_chunk".to_owned(),
+            payload: json!({ "text": "deep" }),
+        })?;
+        store.append(make_entry(5, "Bearer secret-token-123"))?;
+        store.flush()?;
+        assert_eq!(store.last_seq(), 5);
+
+        let page1 = read_transcript_page(&dir.0, sid, None, 2)?;
+        assert!(page1.has_more);
+        assert_eq!(page1.entries.len(), 2);
+        let page2 = read_transcript_page(&dir.0, sid, page1.next_before_seq, 10)?;
+        assert!(!page2.has_more);
+        assert_eq!(page2.entries.len(), 1);
+        assert_eq!(
+            page2
+                .entries
+                .first()
+                .and_then(|e| e.payload.get("content"))
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str),
+            Some("hello world")
+        );
+
+        let missing_page = read_transcript_page(&dir.0, orphan_sid, None, 10)?;
+        assert!(missing_page.entries.is_empty());
+        assert!(!missing_page.has_more);
+
+        let marker_seq = copy_transcript_with_fork_marker(&dir.0, sid, fork_sid, "src\nname")?;
+        assert_eq!(marker_seq, 6);
+        let fork_tail = read_transcript_tail(&dir.0, fork_sid, 2)?;
+        assert_eq!(
+            fork_tail.last().map(|e| e.kind.as_str()),
+            Some("system_note")
+        );
+
+        let mut orphan_store = TranscriptStore::open(&dir.0, orphan_sid)?;
+        orphan_store.append(make_entry(1, "orphan"))?;
+        orphan_store.mark_deleted();
+        orphan_store.append(make_entry(2, "ignored"))?;
+        orphan_store.flush()?;
+
+        let mut keep = HashSet::new();
+        keep.insert(sid);
+        keep.insert(fork_sid);
+        let removed = sweep_orphan_transcripts(&dir.0, &keep)?;
+        assert_eq!(removed, 1);
+
+        delete_transcript(&dir.0, fork_sid)?;
+        delete_transcript(&dir.0, fork_sid)?;
+        assert!(!transcript_path(&dir.0, fork_sid).exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_transcript_paths() -> io::Result<()> {
+        let dir = TestDir::new("symlink")?;
+        let sid = SessionId(uuid::Uuid::new_v4());
+        let target = dir.0.join("real.jsonl");
+        fs::write(&target, b"")?;
+        let link_dir = dir.0.join("link_dir");
+        std::os::unix::fs::symlink(&dir.0, &link_dir)?;
+        assert!(ensure_transcript_dir(&link_dir).is_err());
+
+        let path = transcript_path(&dir.0, sid);
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert!(TranscriptStore::open(&dir.0, sid).is_err());
+        assert!(read_transcript_page(&dir.0, sid, None, 10).is_err());
+        assert!(read_transcript_tail(&dir.0, sid, 10).is_err());
+        Ok(())
+    }
 }

@@ -675,3 +675,157 @@ where
         .map_err(|e| e.to_string())?;
     writer.flush().await.map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+    use uuid::Uuid;
+
+    #[test]
+    fn shim_state_ring_overflow_and_snapshot_gap() {
+        let mut state = ShimState::new(42);
+        let (empty_msg, empty_replay) = state.build_attach_snapshot(None);
+        assert!(empty_replay.is_empty());
+        assert!(matches!(
+            empty_msg,
+            ShimServerMsg::Attached {
+                pid: 42,
+                gap: false,
+                last_seq: 0,
+                ..
+            }
+        ));
+
+        for i in 0..=MAX_SHIM_RING_FRAMES {
+            let _ = state.push_stdout(format!("line-{i}"));
+        }
+        let (snap_gap, replay_gap) = state.build_attach_snapshot(Some(0));
+        assert!(matches!(
+            snap_gap,
+            ShimServerMsg::Attached { gap: true, .. }
+        ));
+        assert_eq!(replay_gap.len(), MAX_SHIM_RING_FRAMES);
+
+        state.meta = Some(serde_json::json!({ "last_shim_seq": MAX_SHIM_RING_FRAMES as u64 }));
+        assert_eq!(state.meta_last_shim_seq(), MAX_SHIM_RING_FRAMES as u64);
+        let (snap_tail, replay_tail) = state.build_attach_snapshot(None);
+        assert!(matches!(
+            snap_tail,
+            ShimServerMsg::Attached { gap: false, .. }
+        ));
+        assert_eq!(replay_tail.len(), 1);
+
+        for i in 0..=MAX_SHIM_STDERR_LINES {
+            let _ = state.push_stderr(format!("err-{i}"));
+        }
+        assert_eq!(state.stderr_ring.len(), MAX_SHIM_STDERR_LINES);
+    }
+
+    #[tokio::test]
+    async fn run_acp_shim_validates_config_and_roundtrips_socket(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut buf = Vec::new();
+        write_shim_msg(&mut buf, &ShimClientMsg::Terminate).await?;
+        let written = String::from_utf8(buf)?;
+        assert!(written.contains("terminate") && written.ends_with('\n'));
+
+        let dir = std::env::temp_dir().join(format!("cockpit-shim-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let sock = dir.join("shim.sock");
+
+        let bad_empty = AcpShimConfig {
+            socket_path: sock.clone(),
+            cwd: dir.clone(),
+            command: "   ".to_owned(),
+            args: vec![],
+        };
+        assert!(run_acp_shim(bad_empty).await.is_err());
+
+        let bad_nul = AcpShimConfig {
+            socket_path: sock.clone(),
+            cwd: dir.clone(),
+            command: "sh".to_owned(),
+            args: vec!["a\0b".to_owned()],
+        };
+        assert!(run_acp_shim(bad_nul).await.is_err());
+
+        let cfg = AcpShimConfig {
+            socket_path: sock.clone(),
+            cwd: dir.clone(),
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "echo stderr-line >&2; cat".to_owned()],
+        };
+        let shim_task = tokio::spawn(run_acp_shim(cfg));
+
+        let mut connected = None;
+        for _ in 0..50 {
+            if let Ok(stream) = UnixStream::connect(&sock).await {
+                connected = Some(stream);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stream = connected.ok_or("failed to connect to acp shim socket")?;
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let mut line_buf = Vec::new();
+
+        write_shim_msg(&mut write_half, &ShimClientMsg::Attach { after_seq: None }).await?;
+        let status =
+            read_bounded_line(&mut reader, &mut line_buf, MAX_SHIM_SERVER_LINE_BYTES).await?;
+        assert!(matches!(status, BoundedLine::Line));
+        let attached: ShimServerMsg = serde_json::from_slice(&line_buf)?;
+        assert!(matches!(attached, ShimServerMsg::Attached { .. }));
+        let mut saw_stderr = matches!(
+            &attached,
+            ShimServerMsg::Attached { stderr_tail, .. }
+                if stderr_tail.iter().any(|l| l == "stderr-line")
+        );
+
+        write_shim_msg(
+            &mut write_half,
+            &ShimClientMsg::SetMeta {
+                meta: serde_json::json!({ "last_shim_seq": 0 }),
+            },
+        )
+        .await?;
+        write_shim_msg(
+            &mut write_half,
+            &ShimClientMsg::Stdin {
+                line: "hello-shim".to_owned(),
+            },
+        )
+        .await?;
+        write_half.flush().await?;
+
+        let mut saw_stdout = false;
+        for _ in 0..10 {
+            let st = tokio::time::timeout(
+                Duration::from_secs(2),
+                read_bounded_line(&mut reader, &mut line_buf, MAX_SHIM_SERVER_LINE_BYTES),
+            )
+            .await??;
+            if !matches!(st, BoundedLine::Line) {
+                break;
+            }
+            let msg: ShimServerMsg = serde_json::from_slice(&line_buf)?;
+            match msg {
+                ShimServerMsg::Stdout { line, .. } if line == "hello-shim" => saw_stdout = true,
+                ShimServerMsg::Stderr { line } if line == "stderr-line" => saw_stderr = true,
+                _ => {}
+            }
+            if saw_stdout && saw_stderr {
+                break;
+            }
+        }
+        assert!(saw_stdout);
+        assert!(saw_stderr);
+
+        write_shim_msg(&mut write_half, &ShimClientMsg::Terminate).await?;
+        let shim_res = tokio::time::timeout(Duration::from_secs(5), shim_task).await??;
+        assert!(shim_res.is_ok(), "unexpected shim error: {shim_res:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
