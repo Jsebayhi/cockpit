@@ -342,11 +342,15 @@ fn flag_matches(token: &str, flags: &[&str]) -> bool {
     })
 }
 
-fn has_tar_short_exec_cluster(token: &str) -> bool {
+fn has_short_flag_cluster(token: &str, flags: &[char]) -> bool {
     token
         .strip_prefix('-')
         .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))
-        .is_some_and(|rest| rest.chars().any(|c| c == 'I' || c == 'F'))
+        .is_some_and(|rest| rest.chars().any(|c| flags.contains(&c)))
+}
+
+fn has_tar_short_exec_cluster(token: &str) -> bool {
+    has_short_flag_cluster(token, &['I', 'F'])
 }
 
 fn has_git_subcommand_exec(args: &[String]) -> bool {
@@ -355,7 +359,9 @@ fn has_git_subcommand_exec(args: &[String]) -> bool {
         .find(|t| !t.starts_with('-'))
         .map(String::as_str);
     match sub {
-        Some("rebase") => args.iter().any(|t| flag_matches(t, &["-x", "--exec"])),
+        Some("rebase") => args
+            .iter()
+            .any(|t| has_short_flag_cluster(t, &['x']) || flag_matches(t, &["-x", "--exec"])),
         Some("bisect") => args.iter().any(|t| t == "run"),
         Some("submodule") => args.iter().any(|t| t == "foreach"),
         Some("difftool") => args.iter().any(|t| flag_matches(t, &["--extcmd"])),
@@ -379,6 +385,9 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
                             "--template",
                             "--git-dir",
                             "--work-tree",
+                            "--namespace",
+                            "--attr-source",
+                            "--super-prefix",
                             "--ext-diff",
                             "--extcmd",
                             "--exec",
@@ -394,21 +403,22 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
             .iter()
             .any(|t| flag_matches(t, &["--pre", "--pre-glob"])),
         "just" => args.iter().any(|t| {
-            flag_matches(
-                t,
-                &[
-                    "-f",
-                    "-E",
-                    "--justfile",
-                    "--dotenv-path",
-                    "--dotenv-filename",
-                    "--shell",
-                    "--shell-arg",
-                    "-d",
-                    "--working-directory",
-                    "--chooser",
-                ],
-            )
+            has_short_flag_cluster(t, &['E', 'f', 'd'])
+                || flag_matches(
+                    t,
+                    &[
+                        "-f",
+                        "-E",
+                        "--justfile",
+                        "--dotenv-path",
+                        "--dotenv-filename",
+                        "--shell",
+                        "--shell-arg",
+                        "-d",
+                        "--working-directory",
+                        "--chooser",
+                    ],
+                )
         }),
         "find" => args.iter().any(|t| {
             matches!(
@@ -424,23 +434,30 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
                     | "-fls"
             )
         }),
-        "tar" => args.iter().any(|t| {
-            has_tar_short_exec_cluster(t)
-                || flag_matches(
-                    t,
-                    &[
-                        "-I",
-                        "-F",
-                        "--use-compress-program",
-                        "--info-script",
-                        "--new-volume-script",
-                        "--checkpoint-action",
-                        "--to-command",
-                        "--rsh-command",
-                        "--rmt-command",
-                    ],
-                )
-        }),
+        "tar" => {
+            let bare_old_style = args
+                .first()
+                .filter(|t| !t.starts_with('-'))
+                .is_some_and(|t| t.chars().any(|c| c == 'I' || c == 'F'));
+            bare_old_style
+                || args.iter().any(|t| {
+                    has_tar_short_exec_cluster(t)
+                        || flag_matches(
+                            t,
+                            &[
+                                "-I",
+                                "-F",
+                                "--use-compress-program",
+                                "--info-script",
+                                "--new-volume-script",
+                                "--checkpoint-action",
+                                "--to-command",
+                                "--rsh-command",
+                                "--rmt-command",
+                            ],
+                        )
+                })
+        }
         _ => false,
     }
 }
@@ -1254,5 +1271,26 @@ mod tests {
 
         let trace = trace_shell_command("cd subdir | cat", &[], Some("/repo"));
         assert_eq!(trace.unwrapped_dir, None);
+
+        assert_eq!(
+            evaluate_shell_command("git rebase -qx 'sh -c id' main", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git --namespace ns bisect run sh -c id", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("git --attr-source HEAD rebase -x id main", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("tar xIf sh a.tar", &tar_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("just -qE /tmp/evil.env build", &just_rules, None),
+            ShellEvalResult::Prompt
+        );
     }
 }

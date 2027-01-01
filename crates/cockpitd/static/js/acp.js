@@ -1008,10 +1008,13 @@ function computeSaveButtonMeta(perm, draft, allowOpt) {
     };
   }
   if (draft.mode === "ask") {
+    const denyOpt = findDenyOption(perm.options || []);
     return {
       cls: "ask",
       label: perm.shell_hard_blocked
-        ? "Deny once & save Ask"
+        ? denyOpt
+          ? "Deny once & save Ask"
+          : "Cancel & save Ask"
         : allowOpt
           ? "Allow once & save Ask"
           : "Cancel & save Ask",
