@@ -65,7 +65,10 @@ jobs:
           cargo fmt --check
           cargo deny check
           cargo llvm-cov nextest --workspace --no-report
-          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session|cockpit-acp)/' --fail-under-lines 95
+          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-acp|cockpit-session)/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
+          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-session|cockpitd)/' --fail-under-lines 80
+          cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-acp|cockpitd)/' --fail-under-lines 80
           cargo llvm-cov report --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
       - name: Mutation test gate (${{ inputs.mutants_mode }})

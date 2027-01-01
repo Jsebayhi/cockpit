@@ -87,10 +87,13 @@ fix: dev-up
 # Fast-gate verification pipeline (check, lint, cargo-deny, nextest)
 verify: check lint deny test
 
-# Line coverage gates: >= 95% on cockpit-core/cockpit-ingress, >= 80% across all production crates
+# Line coverage gates: >= 95% on cockpit-core/cockpit-ingress, >= 80% per crate and across all production crates
 coverage: dev-up
     docker exec "{{container}}" cargo llvm-cov nextest --workspace --no-report
-    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session)/' --fail-under-lines 95
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpitd|cockpit-session|cockpit-acp)/' --fail-under-lines 95
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-acp|cockpit-session)/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-session|cockpitd)/' --fail-under-lines 80
+    docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/(cockpit-testing|cockpit-core|cockpit-ingress|cockpit-acp|cockpitd)/' --fail-under-lines 80
     docker exec "{{container}}" cargo llvm-cov report --ignore-filename-regex 'crates/cockpit-testing/|crates/cockpitd/src/main\.rs' --fail-under-lines 80
 
 # Full mutation sweep on cockpit-core & cockpit-ingress (isolated per-worker target dirs)
