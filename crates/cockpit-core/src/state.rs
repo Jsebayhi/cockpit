@@ -2191,4 +2191,265 @@ mod permission_role_tests {
             vec!["shell:git".to_owned(), "?shell:git".to_owned()]
         );
     }
+
+    fn make_test_profile(id: ProfileId, name: &str) -> SessionProfile {
+        SessionProfile {
+            id,
+            name: name.to_owned(),
+            icon: "terminal".to_owned(),
+            kind: SessionKind::Tmux,
+            acp: None,
+            command: "sh".to_owned(),
+            args: Vec::new(),
+            default_dir: None,
+            env: HashMap::new(),
+            mouse_mode: true,
+            supports_image_paste: false,
+            image_paste_mode: crate::ImagePasteMode::Auto,
+            agent: crate::AgentBehavior::default(),
+            notify_on: default_notify_on(),
+            allowed_spawn_profiles: Vec::new(),
+            auto_approve_tools: Vec::new(),
+            permission_role_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn session_mutators_cover_live_suspended_and_missing_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = CockpitState::new();
+        let workspace = Workspace::new("ws", "/tmp")?;
+        let ws = workspace.id();
+        state.add_workspace(workspace)?;
+
+        let live_id = SessionId::new();
+        let susp_id = SessionId::new();
+        let missing_id = SessionId::new();
+        let pid = ProfileId::new();
+        let role_id = RoleId::new();
+        let missing_role_id = RoleId::new();
+
+        state.add_profile(make_test_profile(pid, "dev"));
+        state.create_permission_role(PermissionRole {
+            id: role_id,
+            name: "Dev".to_owned(),
+            description: None,
+            rules: vec!["shell:cargo".to_owned()],
+        })?;
+        let _nav = state.register_session(live_id, ws, "live", "sh")?;
+        let _nav2 = state.register_session(susp_id, ws, "susp", "sh")?;
+        state.suspend_session(susp_id, 100)?;
+
+        assert!(matches!(
+            state.set_session_permission_role_ids(live_id, vec![missing_role_id]),
+            Err(DomainError::PermissionRoleNotFound { role }) if role == missing_role_id
+        ));
+        assert_eq!(
+            state.set_session_permission_role_ids(susp_id, vec![role_id, role_id])?,
+            vec![role_id]
+        );
+        assert!(matches!(
+            state.set_session_permission_role_ids(missing_id, vec![role_id]),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        assert!(state
+            .effective_session_auto_approve_tools(susp_id)
+            .is_some_and(|r| r.contains(&"shell:cargo".to_owned())));
+        assert!(state
+            .effective_session_auto_approve_tools(missing_id)
+            .is_none());
+
+        let profile_ref = state
+            .profiles()
+            .iter()
+            .find(|p| p.id == pid)
+            .ok_or("missing profile")?
+            .clone();
+        assert!(state
+            .effective_profile_auto_approve_tools(&profile_ref)
+            .is_empty());
+
+        assert!(matches!(
+            state.set_session_image_paste(missing_id, true, crate::ImagePasteMode::AtPath),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        state.set_session_image_paste(live_id, true, crate::ImagePasteMode::AtPath)?;
+
+        assert!(matches!(
+            state.update_session_acp_config(missing_id, Some("m".to_owned()), None, None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        assert!(matches!(
+            state.update_session_acp_config(live_id, Some("m".to_owned()), None, None),
+            Err(DomainError::SessionNotFound { session }) if session == live_id
+        ));
+
+        assert!(matches!(
+            state.set_session_agent_behavior(missing_id, crate::AgentBehavior::default()),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        state.set_session_agent_behavior(live_id, crate::AgentBehavior::agy())?;
+
+        assert!(matches!(
+            state.set_session_notify_on(missing_id, vec![AttentionState::NeedsInput]),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        state.set_session_notify_on(
+            live_id,
+            vec![AttentionState::NeedsInput, AttentionState::NeedsInput],
+        )?;
+
+        state.set_session_allowed_spawn_profiles(live_id, vec![pid, pid])?;
+        state.set_session_allowed_spawn_profiles(susp_id, vec![pid, pid])?;
+        assert!(matches!(
+            state.set_session_allowed_spawn_profiles(missing_id, vec![pid]),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        state.set_session_profile_id(live_id, Some(pid))?;
+        state.set_session_profile_id(susp_id, Some(pid))?;
+        assert!(matches!(
+            state.set_session_profile_id(missing_id, Some(pid)),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        state.set_session_auto_approve_tools(live_id, vec!["shell:ls".to_owned()])?;
+        state.set_session_auto_approve_tools(susp_id, vec!["shell:ls".to_owned()])?;
+        assert!(matches!(
+            state.set_session_auto_approve_tools(missing_id, Vec::new()),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        state.set_session_resume_id(live_id, Some("  abc  ".to_owned()))?;
+        state.set_session_resume_id(susp_id, Some("   ".to_owned()))?;
+        assert!(matches!(
+            state.set_session_resume_id(missing_id, None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        let live_rules = state.add_session_auto_approve_tool(live_id, "?shell:ls")?;
+        assert!(live_rules.contains(&"?shell:ls".to_owned()));
+        let susp_rules = state.add_session_auto_approve_tool(susp_id, "!shell:ls")?;
+        assert!(susp_rules.contains(&"!shell:ls".to_owned()));
+        assert!(matches!(
+            state.add_session_auto_approve_tool(missing_id, "shell:ls"),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        assert!(state
+            .add_profile_auto_approve_tool(pid, "shell:git")
+            .is_some_and(|r| r.contains(&"shell:git".to_owned())));
+        assert!(state
+            .add_profile_auto_approve_tool(pid, "?shell:git")
+            .is_some_and(
+                |r| r.contains(&"?shell:git".to_owned()) && !r.contains(&"shell:git".to_owned())
+            ));
+        assert!(state
+            .add_profile_auto_approve_tool(ProfileId::new(), "shell:git")
+            .is_none());
+
+        state.set_session_spawn_lineage(
+            live_id,
+            None,
+            1,
+            Some(crate::SpawnState::Starting),
+            Some("cap".to_owned()),
+            Some(60),
+        )?;
+        assert!(matches!(
+            state.set_session_spawn_lineage(missing_id, None, 0, None, None, None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        state.set_session_spawn_state(live_id, Some(crate::SpawnState::Ready))?;
+        assert!(matches!(
+            state.set_session_spawn_state(missing_id, None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        let settings = crate::SessionRuntimeSettings {
+            supports_image_paste: true,
+            image_paste_mode: crate::ImagePasteMode::BracketedPath,
+            resume_argv: vec!["--resume".to_owned()],
+            detect_fd_globs: Vec::new(),
+            needs_input_title_cues: Vec::new(),
+            working_title_cues: Vec::new(),
+            ready_title_cues: Vec::new(),
+            bell_action: None,
+            detect_pane_activity: true,
+            detect_idle_silence: false,
+            exit_policy: crate::ExitCodePolicy::default(),
+            notify_on: vec![AttentionState::NeedsInput, AttentionState::NeedsInput],
+        };
+        state.update_session_runtime_settings(live_id, settings.clone())?;
+        state.update_session_runtime_settings(susp_id, settings.clone())?;
+        assert!(matches!(
+            state.update_session_runtime_settings(missing_id, settings),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        let mut env = HashMap::new();
+        env.insert("KEY".to_owned(), "VAL".to_owned());
+        state.set_session_env(live_id, env.clone())?;
+        state.set_session_env(susp_id, env.clone())?;
+        assert!(matches!(
+            state.set_session_env(missing_id, env),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        state.set_session_launch_metadata(
+            live_id,
+            vec!["sh".to_owned()],
+            Some("  ".to_owned()),
+            HashMap::new(),
+            Some("  ".to_owned()),
+        )?;
+        assert!(matches!(
+            state.set_session_launch_metadata(missing_id, Vec::new(), None, HashMap::new(), None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        assert!(state.update_session_runtime_tracking(
+            live_id,
+            Some("/tmp/a".to_owned()),
+            Some("rid-1".to_owned())
+        )?);
+        assert!(!state.update_session_runtime_tracking(
+            live_id,
+            Some("/tmp/a".to_owned()),
+            Some("rid-1".to_owned())
+        )?);
+        assert!(matches!(
+            state.update_session_runtime_tracking(missing_id, None, None),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        assert_eq!(
+            state.set_session_attention(live_id, AttentionState::NeedsInput)?,
+            Some(AttentionState::Idle)
+        );
+        assert_eq!(
+            state.set_session_attention(live_id, AttentionState::NeedsInput)?,
+            None
+        );
+        assert!(matches!(
+            state.set_session_attention(missing_id, AttentionState::Idle),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+
+        assert!(matches!(
+            state.rename_session(live_id, "   "),
+            Err(DomainError::EmptySessionName)
+        ));
+        assert!(matches!(
+            state.rename_session(missing_id, "ok"),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        state.rename_session(live_id, "renamed")?;
+
+        assert!(matches!(
+            state.remove_session(missing_id),
+            Err(DomainError::SessionNotFound { session }) if session == missing_id
+        ));
+        Ok(())
+    }
 }

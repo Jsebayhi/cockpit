@@ -881,4 +881,153 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn is_shell_rule_and_forbidden_chars_cover_edge_cases() {
+        assert!(is_shell_rule("shell:ls"));
+        assert!(is_shell_rule(" ?shell:ls "));
+        assert!(is_shell_rule("!shell:rm"));
+        assert!(!is_shell_rule("shell"));
+        assert!(!is_shell_rule("edit"));
+        assert_eq!(normalize_shell_rule("shell:\x07ls"), None);
+        assert_eq!(normalize_shell_rule("shell:ls\u{00a0}-l"), None);
+        assert_eq!(normalize_shell_rule("shell:ls\n-l"), None);
+        assert_eq!(
+            normalize_shell_rule(&format!("shell:{}", "a".repeat(600))),
+            None
+        );
+    }
+
+    #[test]
+    fn tokenizer_handles_quotes_escapes_and_rejects_bad_syntax() {
+        let rules = vec!["shell:echo".to_owned(), "shell:head".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("echo \"hello world\"", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("echo \"escaped \\\"quote\\\"\"", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("echo foo\\ bar", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok|head", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok&&head", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("   ", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok || head", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok||head", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok & head", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok&head", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo \"$(id)\"", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo \"`id`\"", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo \"unterminated", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo 'unterminated", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok\u{00a0}now", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok |", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("| echo ok", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok 2>/dev/null | head", &rules, None),
+            ShellEvalResult::AutoApprove
+        );
+        assert_eq!(
+            evaluate_shell_command("echo 2>&1foo", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo ok\\", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("echo \"ok\\", &rules, None),
+            ShellEvalResult::Prompt
+        );
+    }
+
+    #[test]
+    fn env_assignment_cd_unwrap_and_suggest_edge_cases() {
+        assert_eq!(
+            parse_shell_pipeline("1VAR=val ls", None).map(|(s, _)| s.len()),
+            Some(1)
+        );
+        assert_eq!(
+            parse_shell_pipeline("=val ls", None).map(|(s, _)| s.len()),
+            Some(1)
+        );
+        assert_eq!(parse_shell_pipeline("cd - && ls", Some("/repo")), None);
+        assert_eq!(parse_shell_pipeline("cd ~/sub && ls", Some("/repo")), None);
+        assert_eq!(
+            parse_shell_pipeline("cd /repo/./sub && ls", Some("/repo")).and_then(|(_, d)| d),
+            Some("/repo/sub".to_owned())
+        );
+        assert_eq!(
+            parse_shell_pipeline("cd /repo && ls", Some("/repo")).and_then(|(_, d)| d),
+            Some("/repo".to_owned())
+        );
+        assert_eq!(parse_shell_pipeline("cd /repo && ls", Some("")), None);
+        assert_eq!(parse_shell_pipeline("cd / && ls", Some("/repo")), None);
+        assert_eq!(
+            parse_shell_pipeline("cd /repo/a/../.. && ls", Some("/repo")),
+            None
+        );
+        assert_eq!(
+            parse_shell_pipeline("cd /repo_other && ls", Some("/repo")),
+            None
+        );
+        assert_eq!(default_prefix_len_for_tokens(&[]), 0);
+        let unparseable = suggest_shell_rules("echo ok; ls", None);
+        assert!(unparseable.tokens.is_empty());
+        assert_eq!(unparseable.default_prefix_len, 0);
+        assert!(unparseable.suggested_rules.is_empty());
+        let piped = suggest_shell_rules("git status | head", None);
+        assert!(piped.suggested_rules.is_empty());
+        assert_eq!(piped.tokens, vec!["git", "status"]);
+    }
 }
