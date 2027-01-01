@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cockpit_core::{normalize_auto_approve_tools, AcpLifecycleSignal, SessionId};
+use cockpit_core::{normalize_effective_rules, AcpLifecycleSignal, SessionId};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -644,7 +644,7 @@ impl SharedState {
         self.in_flight_prompt_rpc_id = meta.in_flight_prompt_rpc_id;
         self.last_shim_seq = meta.last_shim_seq;
         self.warnings = meta.warnings;
-        self.auto_approve_tools = normalize_auto_approve_tools(meta.auto_approve_tools);
+        self.auto_approve_tools = normalize_effective_rules(meta.auto_approve_tools);
         self.pending_permissions.clear();
         let cwd = self.cwd.clone();
         for mut item in meta.pending_permissions {
@@ -896,8 +896,7 @@ impl AcpHandle {
             start_seq,
             Vec::new(),
         );
-        init_state.auto_approve_tools =
-            normalize_auto_approve_tools(args.auto_approve_tools.clone());
+        init_state.auto_approve_tools = normalize_effective_rules(args.auto_approve_tools.clone());
         let shared = Arc::new(Mutex::new(init_state));
         let transcript = Arc::new(Mutex::new(Some(store)));
         let writer_arc = Arc::new(Mutex::new(Some(AcpTransportWriter::Direct(stdin))));
@@ -1021,8 +1020,7 @@ impl AcpHandle {
             start_seq,
             Vec::new(),
         );
-        init_state.auto_approve_tools =
-            normalize_auto_approve_tools(args.auto_approve_tools.clone());
+        init_state.auto_approve_tools = normalize_effective_rules(args.auto_approve_tools.clone());
         let shared = Arc::new(Mutex::new(init_state));
         let transcript = Arc::new(Mutex::new(Some(store)));
         let stderr_ring = Arc::new(Mutex::new(VecDeque::from(stderr_tail)));
@@ -1591,7 +1589,7 @@ impl AcpHandle {
     }
 
     pub async fn set_auto_approve_tools_rev(&self, tools: Vec<String>, rev: u64) -> Vec<Uuid> {
-        let normalized = normalize_auto_approve_tools(tools);
+        let normalized = normalize_effective_rules(tools);
         let drained: Vec<(Uuid, Value, Value)> = {
             let mut guard = self.shared.lock().await;
             if rev > 0 {

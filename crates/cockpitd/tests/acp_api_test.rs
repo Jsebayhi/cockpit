@@ -442,6 +442,7 @@ async fn archived_acp_transcript_reads_and_deletes_with_archive(
             notify_on: Vec::new(),
             allowed_spawn_profiles: Vec::new(),
             auto_approve_tools: Vec::new(),
+            permission_role_ids: Vec::new(),
             profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
@@ -2023,6 +2024,329 @@ done
         .await
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(profile_rules, Some(vec!["shell:git status".to_owned()]));
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_roles_crud_propagation_and_policy_evaluate(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("roles-crud-prop", AuthConfig::default())?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/permission-roles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "name": "CI Helper",
+                "description": "Allow cargo test",
+                "rules": ["shell:cargo test"]
+            })
+            .to_string(),
+        ))?;
+    let create_resp = h.router.clone().oneshot(create_req).await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await?)?;
+    let role_id = Uuid::parse_str(
+        created_json
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("missing role id")?,
+    )?;
+
+    let attach_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "permission_role_ids": [role_id]
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(attach_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        handle.snapshot().await.auto_approve_tools,
+        vec!["shell:cargo test".to_owned()]
+    );
+
+    let list_req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/permission-roles")
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let list_resp = h.router.clone().oneshot(list_req).await?;
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(list_resp.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(
+        list_json
+            .get(0)
+            .and_then(|v| v.get("usage"))
+            .and_then(|v| v.get("live_sessions"))
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+
+    let patch_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/permission-roles/{role_id}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "name": "CI Helper",
+                "rules": ["shell:cargo test", "!shell:cargo publish"]
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(patch_req).await?.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        handle.snapshot().await.auto_approve_tools,
+        vec![
+            "shell:cargo test".to_owned(),
+            "!shell:cargo publish".to_owned()
+        ]
+    );
+
+    let eval_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/acp/policy/evaluate")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "command": "cargo publish",
+                "role_ids": [role_id],
+                "rules": ["shell:cargo"]
+            })
+            .to_string(),
+        ))?;
+    let eval_resp = h.router.clone().oneshot(eval_req).await?;
+    assert_eq!(eval_resp.status(), StatusCode::OK);
+    let eval_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(eval_resp.into_body(), 1024 * 1024).await?)?;
+    assert_eq!(
+        eval_json
+            .get("decision")
+            .and_then(|v| v.get("kind"))
+            .and_then(serde_json::Value::as_str),
+        Some("auto_reject")
+    );
+    assert_eq!(
+        eval_json
+            .get("matched_source")
+            .and_then(serde_json::Value::as_str),
+        Some("Role: CI Helper")
+    );
+
+    let del_req = Request::builder()
+        .method("DELETE")
+        .uri(format!("/api/v1/permission-roles/{role_id}"))
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    assert_eq!(
+        h.router.clone().oneshot(del_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(handle.snapshot().await.auto_approve_tools.is_empty());
+
+    handle.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_grant_scope_role_validates_and_propagates(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("perm-role-grant", AuthConfig::default())?;
+    let script_path = h.workspace_root.join("mock_acp_role_shell.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-1","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"Model One"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":902,"method":"session/request_permission","params":{"toolCall":{"title":"Run git diff","kind":"execute","rawInput":{"command":"git diff"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}\n'
+      ;;
+    *'"id":902'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "999"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let args = AcpSpawnArgs {
+        session_id: h.session_id,
+        command: "agy".to_owned(),
+        cwd: h.workspace_root.clone(),
+        env: HashMap::new(),
+        args: vec!["acp".to_owned()],
+        transcripts_dir: h.app.transcripts_dir.clone(),
+        resume_acp_session_id: None,
+        fork_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        auto_approve_tools: Vec::new(),
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    h.app.acp.register_handle(handle.clone()).await;
+
+    let create_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/permission-roles")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "name": "Shell Role",
+                "rules": []
+            })
+            .to_string(),
+        ))?;
+    let create_resp = h.router.clone().oneshot(create_req).await?;
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(create_resp.into_body(), 1024 * 1024).await?)?;
+    let role_id = Uuid::parse_str(
+        created_json
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("missing role id")?,
+    )?;
+
+    let prompt_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "check status" }).to_string()))?;
+    assert_eq!(
+        h.router.clone().oneshot(prompt_req).await?.status(),
+        StatusCode::ACCEPTED
+    );
+
+    let mut pid = None;
+    for _ in 0..40 {
+        let snap = handle.snapshot().await;
+        if let Some(p) = snap.pending_permissions.first() {
+            pid = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = pid.ok_or("expected pending shell permission")?;
+
+    let missing_role_id_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "role"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router
+            .clone()
+            .oneshot(missing_role_id_req)
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let unknown_role_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "role",
+                "grant_role_id": Uuid::new_v4()
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(unknown_role_req).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let grant_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "role",
+                "grant_role_id": role_id,
+                "grant_rule": "shell:git diff"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(grant_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let saved_role_rules = h
+        .app
+        .read_state_async(move |g| {
+            g.permission_role(cockpit_core::RoleId(role_id))
+                .map(|r| r.rules.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(saved_role_rules, Some(vec!["shell:git diff".to_owned()]));
+    assert_eq!(
+        handle.snapshot().await.auto_approve_tools,
+        vec!["shell:git diff".to_owned()]
+    );
 
     handle.shutdown().await;
     Ok(())

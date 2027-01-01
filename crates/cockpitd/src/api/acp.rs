@@ -415,6 +415,8 @@ pub struct PermissionReplyRequest {
     pub grant_rule: Option<String>,
     #[serde(default)]
     pub grant_profile_id: Option<Uuid>,
+    #[serde(default)]
+    pub grant_role_id: Option<Uuid>,
 }
 
 pub async fn post_acp_permission(
@@ -428,15 +430,17 @@ pub async fn post_acp_permission(
         None | Some("") => None,
         Some("session") => Some("session".to_owned()),
         Some("profile") => Some("profile".to_owned()),
+        Some("role") => Some("role".to_owned()),
         Some(_) => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "invalid grant_scope; expected 'session' or 'profile'",
+                "invalid grant_scope; expected 'session', 'profile', or 'role'",
             ));
         }
     };
     let mut target_profile_id: Option<cockpit_core::ProfileId> = None;
-    if grant_scope.as_deref() == Some("profile") {
+    let mut target_role_id: Option<cockpit_core::RoleId> = None;
+    if grant_scope.as_deref() == Some("profile") || grant_scope.as_deref() == Some("role") {
         let guard = app
             .state
             .lock()
@@ -447,23 +451,39 @@ pub async fn post_acp_permission(
         if session_meta.parent_session_id.is_some() {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
-                "sub-agent sessions cannot grant profile-level auto-approve",
+                "sub-agent sessions cannot grant profile-level or role-level auto-approve",
             ));
         }
-        let pid = req
-            .grant_profile_id
-            .map(cockpit_core::ProfileId)
-            .or(session_meta.profile_id)
-            .ok_or_else(|| {
+        if grant_scope.as_deref() == Some("profile") {
+            let pid = req
+                .grant_profile_id
+                .map(cockpit_core::ProfileId)
+                .or(session_meta.profile_id)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "grant_profile_id is required when granting a profile-level rule",
+                    )
+                })?;
+            if !guard.profiles().iter().any(|p| p.id == pid) {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+            }
+            target_profile_id = Some(pid);
+        } else {
+            let rid = req.grant_role_id.map(cockpit_core::RoleId).ok_or_else(|| {
                 ApiError::new(
                     StatusCode::BAD_REQUEST,
-                    "grant_profile_id is required when granting a profile-level rule",
+                    "grant_role_id is required when granting a role-level rule",
                 )
             })?;
-        if !guard.profiles().iter().any(|p| p.id == pid) {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
+            if guard.permission_role(rid).is_none() {
+                return Err(ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    "permission role not found",
+                ));
+            }
+            target_role_id = Some(rid);
         }
-        target_profile_id = Some(pid);
     }
     let grant_rule_raw = req
         .grant_rule
@@ -483,38 +503,81 @@ pub async fn post_acp_permission(
     };
     if let (Some(scope), Some(rule)) = (grant_scope, rule_to_persist) {
         let rev_counter = app.auto_approve_rev.clone();
-        let (next_tools, rev) = app
-            .mutate_and_save_async(move |guard| -> Result<(Vec<String>, u64), ApiError> {
-                if scope == "profile" {
-                    if let Some(pid) = target_profile_id {
-                        if !guard.profiles().iter().any(|p| p.id == pid) {
-                            return Err(ApiError::new(
-                                StatusCode::CONFLICT,
-                                "target profile was deleted before rule could be persisted",
-                            ));
-                        }
-                    }
-                }
-                let tools = guard.add_session_auto_approve_tool(session_id, &rule)?;
-                if scope == "profile" {
-                    if let Some(pid) = target_profile_id {
-                        guard
-                            .add_profile_auto_approve_tool(pid, &rule)
-                            .ok_or_else(|| {
-                                ApiError::new(
+        let updates = app
+            .mutate_and_save_async(
+                move |guard| -> Result<Vec<(SessionId, Vec<String>, u64)>, ApiError> {
+                    let mut affected_sessions: Vec<SessionId> = vec![session_id];
+                    if scope == "profile" {
+                        if let Some(pid) = target_profile_id {
+                            if !guard.profiles().iter().any(|p| p.id == pid) {
+                                return Err(ApiError::new(
                                     StatusCode::CONFLICT,
                                     "target profile was deleted before rule could be persisted",
+                                ));
+                            }
+                        }
+                        guard.add_session_auto_approve_tool(session_id, &rule)?;
+                        if let Some(pid) = target_profile_id {
+                            guard
+                                .add_profile_auto_approve_tool(pid, &rule)
+                                .ok_or_else(|| {
+                                    ApiError::new(
+                                        StatusCode::CONFLICT,
+                                        "target profile was deleted before rule could be persisted",
+                                    )
+                                })?;
+                        }
+                    } else if scope == "role" {
+                        let rid = target_role_id.ok_or_else(|| {
+                            ApiError::new(
+                                StatusCode::BAD_REQUEST,
+                                "grant_role_id is required when granting a role-level rule",
+                            )
+                        })?;
+                        if guard.permission_role(rid).is_none() {
+                            return Err(ApiError::new(
+                                StatusCode::CONFLICT,
+                                "target permission role was deleted before rule could be persisted",
+                            ));
+                        }
+                        let (_, role_affected) = guard
+                            .add_role_auto_approve_tool(rid, &rule)
+                            .map_err(|_| {
+                                ApiError::new(
+                                    StatusCode::CONFLICT,
+                                    "target permission role was deleted before rule could be persisted",
                                 )
                             })?;
+                        let session_has_role = guard
+                            .sessions()
+                            .iter()
+                            .find(|s| s.id == session_id)
+                            .is_some_and(|s| s.permission_role_ids.contains(&rid));
+                        if !session_has_role {
+                            guard.add_session_auto_approve_tool(session_id, &rule)?;
+                        }
+                        for sid in role_affected {
+                            if !affected_sessions.contains(&sid) {
+                                affected_sessions.push(sid);
+                            }
+                        }
+                    } else {
+                        guard.add_session_auto_approve_tool(session_id, &rule)?;
                     }
-                }
-                let rev = rev_counter
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    .saturating_add(1);
-                Ok((tools, rev))
-            })
+                    let mut updates = Vec::with_capacity(affected_sessions.len());
+                    for sid in affected_sessions {
+                        if let Some(effective) = guard.effective_session_auto_approve_tools(sid) {
+                            let rev = rev_counter
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                .saturating_add(1);
+                            updates.push((sid, effective, rev));
+                        }
+                    }
+                    Ok(updates)
+                },
+            )
             .await?;
-        let _ = handle.set_auto_approve_tools_rev(next_tools, rev).await;
+        super::roles::propagate_effective_rules(&app, updates).await;
         app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
     }
     Ok(StatusCode::NO_CONTENT)
@@ -526,18 +589,70 @@ pub struct PolicyEvaluateRequest {
     #[serde(default)]
     pub rules: Vec<String>,
     #[serde(default)]
+    pub role_ids: Vec<Uuid>,
+    #[serde(default)]
     pub session_cwd: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+pub struct PolicyEvaluateResponse {
+    #[serde(flatten)]
+    pub trace: cockpit_core::shell_policy::ShellEvalTrace,
+    pub matched_source: Option<String>,
+}
+
 pub async fn post_acp_policy_evaluate(
+    State(app): State<Arc<AppState>>,
     Json(req): Json<PolicyEvaluateRequest>,
-) -> Json<cockpit_core::shell_policy::ShellEvalTrace> {
+) -> Result<Json<PolicyEvaluateResponse>, ApiError> {
+    let role_ids =
+        cockpit_core::dedup_role_ids(req.role_ids.into_iter().map(cockpit_core::RoleId).collect());
+    let direct_rules = req.rules;
+    let (effective_rules, rule_sources) = app
+        .read_state_async(move |guard| {
+            let mut sources: Vec<(String, String)> = Vec::new();
+            let mut role_rule_lists: Vec<Vec<String>> = Vec::with_capacity(role_ids.len());
+            for rid in &role_ids {
+                if let Some(role) = guard.permission_role(*rid) {
+                    let label = format!("Role: {}", role.name);
+                    for r in cockpit_core::normalize_effective_rules(role.rules.clone()) {
+                        sources.push((r.clone(), label.clone()));
+                    }
+                    role_rule_lists.push(role.rules.clone());
+                }
+            }
+            for r in cockpit_core::normalize_effective_rules(direct_rules.clone()) {
+                sources.push((r, "Direct rule".to_owned()));
+            }
+            let mut all_slices: Vec<&[String]> =
+                role_rule_lists.iter().map(Vec::as_slice).collect();
+            all_slices.push(direct_rules.as_slice());
+            let effective = cockpit_core::merge_effective_rules(&all_slices);
+            (effective, sources)
+        })
+        .await?;
     let trace = cockpit_core::shell_policy::trace_shell_command(
         &req.command,
-        &req.rules,
+        &effective_rules,
         req.session_cwd.as_deref(),
     );
-    Json(trace)
+    let matched_source = trace.matched_rule.as_deref().and_then(|matched| {
+        let mut labels: Vec<String> = Vec::new();
+        for (rule, label) in &rule_sources {
+            if rule == matched && !labels.contains(label) {
+                labels.push(label.clone());
+            }
+        }
+        if labels.is_empty() {
+            None
+        } else {
+            Some(labels.join(", "))
+        }
+    });
+    Ok(Json(PolicyEvaluateResponse {
+        trace,
+        matched_source,
+    }))
 }
 
 pub async fn post_acp_config(

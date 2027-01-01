@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{NavigationContextId, ProfileId, SessionId, WorkspaceId};
+use crate::{NavigationContextId, ProfileId, RoleId, SessionId, WorkspaceId};
 
 fn default_profile_icon() -> String {
     "⚡".to_owned()
@@ -440,6 +440,17 @@ pub enum SpawnState {
     Exited,
 }
 
+/// Named reusable bundle of permission rules attached to profiles and sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRole {
+    pub id: RoleId,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<String>,
+}
+
 /// Reusable session launch preset (command, args, optional default dir, env vars, mouse mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionProfile {
@@ -472,10 +483,58 @@ pub struct SessionProfile {
     pub allowed_spawn_profiles: Vec<ProfileId>,
     #[serde(default)]
     pub auto_approve_tools: Vec<String>,
+    #[serde(default)]
+    pub permission_role_ids: Vec<RoleId>,
 }
 
 pub const AUTO_APPROVE_TOOL_KINDS: &[&str] =
     &["read", "edit", "search", "shell", "subagent", "other"];
+
+#[must_use]
+pub fn dedup_role_ids(ids: Vec<RoleId>) -> Vec<RoleId> {
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn merge_effective_rules(rule_lists: &[&[String]]) -> Vec<String> {
+    let mut out = Vec::new();
+    for list in rule_lists {
+        for rule in *list {
+            let trimmed = rule.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn normalize_effective_rules(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let trimmed = item.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if AUTO_APPROVE_TOOL_KINDS.contains(&lower.as_str()) {
+            if !out.contains(&lower) {
+                out.push(lower);
+            }
+            continue;
+        }
+        if let Some(canonical) = crate::shell_policy::normalize_shell_rule(trimmed) {
+            if !out.contains(&canonical) {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
 
 #[must_use]
 pub fn normalize_auto_approve_tools(raw: Vec<String>) -> Vec<String> {
@@ -569,6 +628,8 @@ pub struct SessionMetadata {
     pub allowed_spawn_profiles: Vec<ProfileId>,
     #[serde(default)]
     pub auto_approve_tools: Vec<String>,
+    #[serde(default)]
+    pub permission_role_ids: Vec<RoleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<ProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -619,6 +680,8 @@ pub struct RecoverableSession {
     pub allowed_spawn_profiles: Vec<ProfileId>,
     #[serde(default)]
     pub auto_approve_tools: Vec<String>,
+    #[serde(default)]
+    pub permission_role_ids: Vec<RoleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<ProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -655,6 +718,7 @@ impl From<&SessionMetadata> for RecoverableSession {
             notify_on: meta.notify_on.clone(),
             allowed_spawn_profiles: meta.allowed_spawn_profiles.clone(),
             auto_approve_tools: meta.auto_approve_tools.clone(),
+            permission_role_ids: meta.permission_role_ids.clone(),
             profile_id: meta.profile_id,
             parent_session_id: meta.parent_session_id,
             spawn_depth: meta.spawn_depth,

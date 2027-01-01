@@ -160,6 +160,8 @@ pub struct CreateSessionRequest {
     #[serde(default)]
     pub auto_approve_tools: Vec<String>,
     #[serde(default)]
+    pub permission_role_ids: Vec<cockpit_core::RoleId>,
+    #[serde(default)]
     pub profile_id: Option<cockpit_core::ProfileId>,
     pub mouse_mode: Option<bool>,
     pub supports_image_paste: Option<bool>,
@@ -201,32 +203,47 @@ pub async fn create_session(
         }
     }
     let auto_approve_tools = cockpit_core::normalize_auto_approve_tools(req.auto_approve_tools);
+    let permission_role_ids = cockpit_core::dedup_role_ids(req.permission_role_ids);
+    let role_ids_for_check = permission_role_ids.clone();
+    let direct_rules_for_check = auto_approve_tools.clone();
     let profile_id_for_save = req.profile_id;
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
     let clone_from_ctx_id = req.clone_from_context_id.map(NavigationContextId);
-    let workspace_root = app
-        .read_state_async(move |guard| -> Result<std::path::PathBuf, ApiError> {
-            let ws = guard
-                .find_workspace(workspace_id)
-                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
-            for check_ctx_id in [requested_ctx_id, clone_from_ctx_id].into_iter().flatten() {
-                let Some(ctx) = guard.navigation_context(check_ctx_id) else {
-                    return Err(ApiError::new(
-                        StatusCode::NOT_FOUND,
-                        "navigation context not found",
-                    ));
-                };
-                if ctx.workspace_id() != workspace_id {
-                    return Err(ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "navigation context belongs to a different workspace",
-                    ));
+    let (workspace_root, effective_auto_approve) = app
+        .read_state_async(
+            move |guard| -> Result<(std::path::PathBuf, Vec<String>), ApiError> {
+                let ws = guard
+                    .find_workspace(workspace_id)
+                    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+                for check_ctx_id in [requested_ctx_id, clone_from_ctx_id].into_iter().flatten() {
+                    let Some(ctx) = guard.navigation_context(check_ctx_id) else {
+                        return Err(ApiError::new(
+                            StatusCode::NOT_FOUND,
+                            "navigation context not found",
+                        ));
+                    };
+                    if ctx.workspace_id() != workspace_id {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "navigation context belongs to a different workspace",
+                        ));
+                    }
                 }
-            }
-            Ok(std::path::PathBuf::from(ws.root_path()))
-        })
+                for rid in &role_ids_for_check {
+                    if guard.permission_role(*rid).is_none() {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            format!("unknown permission role: {}", rid.0),
+                        ));
+                    }
+                }
+                let effective = guard
+                    .effective_rules_for_role_ids(&role_ids_for_check, &direct_rules_for_check);
+                Ok((std::path::PathBuf::from(ws.root_path()), effective))
+            },
+        )
         .await??;
 
     let workspace_dir = match req.working_dir.as_deref().map(str::trim) {
@@ -291,7 +308,7 @@ pub async fn create_session(
                 env: env_for_launch,
                 resume_acp_session_id: None,
                 fork_acp_session_id: None,
-                auto_approve_tools: auto_approve_tools.clone(),
+                auto_approve_tools: effective_auto_approve,
             })
             .await
         {
@@ -344,6 +361,7 @@ pub async fn create_session(
                 )?;
                 staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
                 staged.set_session_auto_approve_tools(session_id, auto_approve_tools)?;
+                staged.set_session_permission_role_ids(session_id, permission_role_ids)?;
                 staged.set_session_profile_id(session_id, profile_id_for_save)?;
                 Ok(())
             })
@@ -585,6 +603,8 @@ pub struct SessionRuntimeSettingsRequest {
     #[serde(default)]
     pub auto_approve_tools: Option<Vec<String>>,
     #[serde(default)]
+    pub permission_role_ids: Option<Vec<cockpit_core::RoleId>>,
+    #[serde(default)]
     pub resume_id: Option<String>,
 }
 
@@ -621,6 +641,10 @@ pub async fn update_session_settings(
         .auto_approve_tools
         .clone()
         .map(cockpit_core::normalize_auto_approve_tools);
+    let permission_roles_req = req
+        .permission_role_ids
+        .clone()
+        .map(cockpit_core::dedup_role_ids);
     let resume_id_req = if let Some(ref raw) = req.resume_id {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -665,6 +689,7 @@ pub async fn update_session_settings(
     let notify_state = notify_on_req.clone();
     let allowed_state = allowed_spawn_req.clone();
     let auto_approve_state = auto_approve_req.clone();
+    let permission_roles_state = permission_roles_req.clone();
     let resume_id_state = resume_id_req.clone();
     let rev_counter = app.auto_approve_rev.clone();
     struct LiveRuntimeUpdate {
@@ -732,12 +757,32 @@ pub async fn update_session_settings(
                 } else {
                     current_allowed
                 };
-                let applied_auto_approve = if let Some(next_tools) = auto_approve_state {
-                    guard.set_session_auto_approve_tools(session_id, next_tools.clone())?;
-                    let rev = rev_counter
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        .saturating_add(1);
-                    Some((next_tools, rev))
+                let mut rules_changed = false;
+                if let Some(next_tools) = auto_approve_state {
+                    guard.set_session_auto_approve_tools(session_id, next_tools)?;
+                    rules_changed = true;
+                }
+                if let Some(next_roles) = permission_roles_state {
+                    for rid in &next_roles {
+                        if guard.permission_role(*rid).is_none() {
+                            return Err(ApiError::new(
+                                StatusCode::BAD_REQUEST,
+                                format!("unknown permission role: {}", rid.0),
+                            ));
+                        }
+                    }
+                    guard.set_session_permission_role_ids(session_id, next_roles)?;
+                    rules_changed = true;
+                }
+                let applied_auto_approve = if rules_changed {
+                    guard
+                        .effective_session_auto_approve_tools(session_id)
+                        .map(|effective| {
+                            let rev = rev_counter
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                .saturating_add(1);
+                            (effective, rev)
+                        })
                 } else {
                     None
                 };
@@ -824,6 +869,11 @@ pub async fn update_session_settings(
         if let Some(next_tools) = auto_approve_req {
             guard
                 .update_auto_approve_tools(session_id, next_tools)
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+        }
+        if let Some(next_roles) = permission_roles_req {
+            guard
+                .update_permission_role_ids(session_id, next_roles)
                 .map_err(|e| ApiError::internal(e.to_string()))?;
         }
         if let Some(next_resume_id) = resume_id_req {
@@ -1110,6 +1160,13 @@ pub(crate) async fn launch_and_register_recoverable(
         } else {
             None
         };
+        let roles_for_eval = rec.permission_role_ids.clone();
+        let direct_for_eval = rec.auto_approve_tools.clone();
+        let effective_auto_approve = app
+            .read_state_async(move |guard| {
+                guard.effective_rules_for_role_ids(&roles_for_eval, &direct_for_eval)
+            })
+            .await?;
         let start = match app
             .acp
             .resume_session(cockpit_acp::AcpSessionLaunch {
@@ -1119,7 +1176,7 @@ pub(crate) async fn launch_and_register_recoverable(
                 env: env_for_launch,
                 resume_acp_session_id: rec.resume_id.clone(),
                 fork_acp_session_id: None,
-                auto_approve_tools: rec.auto_approve_tools.clone(),
+                auto_approve_tools: effective_auto_approve,
             })
             .await
         {
@@ -1174,6 +1231,7 @@ pub(crate) async fn launch_and_register_recoverable(
                 )?;
                 staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
                 staged.set_session_auto_approve_tools(sid, rec.auto_approve_tools)?;
+                staged.set_session_permission_role_ids(sid, rec.permission_role_ids)?;
                 staged.set_session_profile_id(sid, rec.profile_id)?;
                 if set_active {
                     let _ = staged.switch_session(sid);
@@ -1585,6 +1643,8 @@ struct ForkSourceSnapshot {
     resume_id: Option<String>,
     allowed_spawn_profiles: Vec<cockpit_core::ProfileId>,
     auto_approve_tools: Vec<String>,
+    permission_role_ids: Vec<cockpit_core::RoleId>,
+    effective_auto_approve_tools: Vec<String>,
     profile_id: Option<cockpit_core::ProfileId>,
 }
 
@@ -1615,6 +1675,7 @@ pub async fn fork_session(
                 resume_id,
                 allowed_spawn_profiles,
                 auto_approve_tools,
+                permission_role_ids,
                 profile_id,
             ) = if let Some(live) = guard.sessions().iter().find(|s| s.id == source_id) {
                 (
@@ -1632,6 +1693,7 @@ pub async fn fork_session(
                     live.resume_id.clone(),
                     live.allowed_spawn_profiles.clone(),
                     live.auto_approve_tools.clone(),
+                    live.permission_role_ids.clone(),
                     live.profile_id,
                 )
             } else if let Some(susp) = guard
@@ -1655,6 +1717,7 @@ pub async fn fork_session(
                     s.resume_id.clone(),
                     s.allowed_spawn_profiles.clone(),
                     s.auto_approve_tools.clone(),
+                    s.permission_role_ids.clone(),
                     s.profile_id,
                 )
             } else {
@@ -1682,6 +1745,8 @@ pub async fn fork_session(
                     .map(NavigationContext::id)
                     .ok_or_else(|| ApiError::internal("workspace has no navigation context"))?
             };
+            let effective_auto_approve_tools =
+                guard.effective_rules_for_role_ids(&permission_role_ids, &auto_approve_tools);
             Ok(ForkSourceSnapshot {
                 is_live,
                 workspace_id,
@@ -1697,6 +1762,8 @@ pub async fn fork_session(
                 resume_id,
                 allowed_spawn_profiles,
                 auto_approve_tools,
+                permission_role_ids,
+                effective_auto_approve_tools,
                 profile_id,
             })
         })
@@ -1879,7 +1946,7 @@ pub async fn fork_session(
             env: env_for_launch,
             resume_acp_session_id: None,
             fork_acp_session_id: Some(source_acp_session_id),
-            auto_approve_tools: src.auto_approve_tools.clone(),
+            auto_approve_tools: src.effective_auto_approve_tools,
         })
         .await
     {
@@ -1903,6 +1970,7 @@ pub async fn fork_session(
     crate::cap::strip_cockpit_env_keys(&mut env_for_save);
     let allowed_for_save = src.allowed_spawn_profiles;
     let auto_approve_for_save = src.auto_approve_tools;
+    let permission_role_ids_for_save = src.permission_role_ids;
     let profile_id_for_save = src.profile_id;
     let workspace_id = src.workspace_id;
     let nav_id = src.navigation_context_id;
@@ -1926,6 +1994,7 @@ pub async fn fork_session(
             )?;
             staged.set_session_allowed_spawn_profiles(new_session_id, allowed_for_save)?;
             staged.set_session_auto_approve_tools(new_session_id, auto_approve_for_save)?;
+            staged.set_session_permission_role_ids(new_session_id, permission_role_ids_for_save)?;
             staged.set_session_profile_id(new_session_id, profile_id_for_save)?;
             staged.set_session_spawn_lineage(new_session_id, None, 0, None, None, None)?;
             Ok(())

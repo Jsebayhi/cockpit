@@ -9,9 +9,9 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
-    BrowsingContext, BrowsingContextId, DomainError, NavigationContext, RecoverableSession,
-    ResumeReadiness, SessionId, SessionMetadata, SessionProfile, TabId, TabKind, Workspace,
-    WorkspaceId,
+    BrowsingContext, BrowsingContextId, DomainError, NavigationContext, PermissionRole,
+    RecoverableSession, ResumeReadiness, SessionId, SessionMetadata, SessionProfile, TabId,
+    TabKind, Workspace, WorkspaceId,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -60,6 +60,7 @@ pub struct StateSnapshotResponse {
     pub sessions: Vec<SessionStatusView>,
     pub active_session: Option<SessionId>,
     pub profiles: Vec<SessionProfile>,
+    pub permission_roles: Vec<PermissionRole>,
     pub navigation_contexts: Vec<NavigationContext>,
     pub browsing_contexts: Vec<BrowsingContext>,
     pub recoverable_sessions: Vec<RecoverableSessionView>,
@@ -91,6 +92,7 @@ pub async fn get_state(
     let (
         workspaces,
         profiles,
+        permission_roles,
         navigation_contexts,
         browsing_contexts,
         active_session,
@@ -194,6 +196,7 @@ pub async fn get_state(
             (
                 guard.workspaces().to_vec(),
                 guard.profiles().to_vec(),
+                guard.permission_roles().to_vec(),
                 guard.navigation_contexts().to_vec(),
                 guard.browsing_contexts().to_vec(),
                 guard.registry().active_session(),
@@ -217,6 +220,7 @@ pub async fn get_state(
         sessions,
         active_session,
         profiles,
+        permission_roles,
         navigation_contexts,
         browsing_contexts,
         recoverable_sessions,

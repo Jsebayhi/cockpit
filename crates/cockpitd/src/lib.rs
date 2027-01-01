@@ -137,6 +137,14 @@ pub fn build_router(app_state: Arc<AppState>) -> Router {
             "/api/v1/profiles/{id}",
             put(api::update_profile).delete(api::delete_profile),
         )
+        .route(
+            "/api/v1/permission-roles",
+            get(api::list_permission_roles).post(api::create_permission_role),
+        )
+        .route(
+            "/api/v1/permission-roles/{id}",
+            patch(api::update_permission_role).delete(api::delete_permission_role),
+        )
         .route("/api/v1/sessions", post(api::create_session))
         .route("/api/v1/sessions/{id}/switch", post(api::switch_session))
         .route(

@@ -7,8 +7,8 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::Json;
 use cockpit_core::{
-    default_notify_on, AcpProfileConfig, AgentBehavior, AttentionState, ImagePasteMode, ProfileId,
-    SessionKind, SessionProfile,
+    dedup_role_ids, default_notify_on, AcpProfileConfig, AgentBehavior, AttentionState,
+    DomainError, ImagePasteMode, ProfileId, RoleId, SessionKind, SessionProfile,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -40,6 +40,8 @@ pub struct ProfilePayloadRequest {
     pub allowed_spawn_profiles: Vec<ProfileId>,
     #[serde(default)]
     pub auto_approve_tools: Vec<String>,
+    #[serde(default)]
+    pub permission_role_ids: Vec<RoleId>,
 }
 
 fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
@@ -101,6 +103,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         }
     }
     let auto_approve_tools = cockpit_core::normalize_auto_approve_tools(req.auto_approve_tools);
+    let permission_role_ids = dedup_role_ids(req.permission_role_ids);
     Ok(SessionProfile {
         id,
         name: trimmed.to_owned(),
@@ -118,6 +121,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         notify_on,
         allowed_spawn_profiles,
         auto_approve_tools,
+        permission_role_ids,
     })
 }
 
@@ -128,6 +132,11 @@ pub async fn create_profile(
     let profile = build_profile(ProfileId::new(), req)?;
     let saved = profile.clone();
     app.mutate_and_save_async(move |guard| -> Result<(), ApiError> {
+        for rid in &saved.permission_role_ids {
+            if guard.permission_role(*rid).is_none() {
+                return Err(DomainError::PermissionRoleNotFound { role: *rid }.into());
+            }
+        }
         guard.add_profile(saved);
         Ok(())
     })
@@ -142,7 +151,12 @@ pub async fn update_profile(
 ) -> Result<Json<SessionProfile>, ApiError> {
     let profile = build_profile(ProfileId(raw_id), req)?;
     let saved = profile.clone();
-    app.mutate_and_save_async(move |guard| {
+    app.mutate_and_save_async(move |guard| -> Result<(), ApiError> {
+        for rid in &saved.permission_role_ids {
+            if guard.permission_role(*rid).is_none() {
+                return Err(DomainError::PermissionRoleNotFound { role: *rid }.into());
+            }
+        }
         if !guard.update_profile(saved) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "profile not found"));
         }

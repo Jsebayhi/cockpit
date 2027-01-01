@@ -2,7 +2,9 @@
 
 use thiserror::Error;
 
-use crate::{BrowsingContextId, ClientId, NavigationContextId, SessionId, TabId, WorkspaceId};
+use crate::{
+    BrowsingContextId, ClientId, NavigationContextId, RoleId, SessionId, TabId, WorkspaceId,
+};
 
 /// Domain errors returned by pure state transitions and validated deserialization.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -95,4 +97,13 @@ pub enum DomainError {
 
     #[error("unsupported state schema version {0}")]
     UnsupportedSchemaVersion(u32),
+
+    #[error("permission role {role:?} was not found")]
+    PermissionRoleNotFound { role: RoleId },
+
+    #[error("permission role {role:?} already exists")]
+    DuplicatePermissionRoleId { role: RoleId },
+
+    #[error("permission role name must not be empty")]
+    EmptyPermissionRoleName,
 }

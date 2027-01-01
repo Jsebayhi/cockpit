@@ -817,9 +817,16 @@
       </div>
       <input type="hidden" id="sess-profile-id" />
       <div id="sess-auto-approve-tools-section" class="field">
-        <label>Auto-Approved Tool Kinds (ACP)</label>
+        <label>Attached Permission Roles (ACP)</label>
+        <div id="sess-permission-roles-list" class="spawn-profiles-checklist"></div>
+        <div class="hint">Pre-filled from the selected profile. Role edits propagate live to all attached sessions.</div>
+        <label style="margin-top:6px">Direct Auto-Approve Rules (ACP)</label>
         <div id="sess-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
         <div class="hint">Pre-filled from the selected profile. Checked tool kinds run without permission prompts in this session.</div>
+        <details id="sess-effective-preview" class="perm-effective-details">
+          <summary>Effective Permissions Preview</summary>
+          <div id="sess-effective-preview-body" class="perm-effective-body"></div>
+        </details>
       </div>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" data-change-action="save-profile-toggle" />
@@ -839,15 +846,21 @@
 
   <!-- Manage Profiles Modal (Full CRUD) -->
   <div id="profiles-modal" class="modal-bg">
-    <div class="modal">
+    <div class="modal profiles-modal-dialog">
       <div class="modal-hdr">
-        <span>Manage Profiles</span>
+        <span id="profiles-modal-title">Manage Profiles</span>
         <div style="display:flex;gap:6px;align-items:center">
           <button id="btn-new-profile" class="primary xs-btn" data-action="open-profile-form">+ New Profile</button>
+          <button id="btn-new-role" class="primary xs-btn" data-action="open-role-form" style="display:none">+ New Role</button>
           <button class="icon-btn" data-action="close-modals">✕</button>
         </div>
       </div>
+      <div class="settings-tabs" id="profiles-modal-tabs">
+        <button type="button" class="settings-tab active" data-action="profiles-modal-tab" data-arg="profiles">Profiles</button>
+        <button type="button" class="settings-tab" data-action="profiles-modal-tab" data-arg="roles">Permission Roles</button>
+      </div>
 
+      <div id="profiles-tab-pane" class="settings-tab-pane active">
       <div id="profile-form-card" class="profile-form-card">
         <strong id="profile-form-title">Create New Profile</strong>
         <input type="hidden" id="prof-edit-id" />
@@ -887,9 +900,16 @@
           <div style="font-size:11px;color:var(--muted)">Default-deny: leave empty to disable sub-agent spawning for this profile.</div>
         </div>
         <div class="field" id="prof-auto-approve-tools-section">
-          <label>Auto-Approved Tool Kinds (ACP)</label>
+          <label>Attached Permission Roles (ACP)</label>
+          <div id="prof-permission-roles-list" class="spawn-profiles-checklist"></div>
+          <div style="font-size:11px;color:var(--muted)">Reusable bundles of rules. Edits to a role propagate live to every attached session.</div>
+          <label style="margin-top:6px">Direct Auto-Approve Rules (ACP)</label>
           <div id="prof-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
           <div style="font-size:11px;color:var(--muted)">Checked tool kinds run automatically without permission prompts for sessions using this profile.</div>
+          <details id="prof-effective-preview" class="perm-effective-details">
+            <summary>Effective Permissions Preview</summary>
+            <div id="prof-effective-preview-body" class="perm-effective-body"></div>
+          </details>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="prof-mouse" checked />
@@ -953,6 +973,26 @@
       </div>
 
       <div id="profiles-grid" class="profiles-grid"></div>
+      </div>
+
+      <div id="roles-tab-pane" class="settings-tab-pane">
+        <div id="role-blast-confirm" class="role-blast-bar" style="display:none"></div>
+        <div id="role-form-card" class="profile-form-card">
+          <strong id="role-form-title">Create Permission Role</strong>
+          <input type="hidden" id="role-edit-id" />
+          <div class="field"><label>Role Name</label><input id="role-name" maxlength="80" placeholder="e.g. Safe Git Reader" /></div>
+          <div class="field"><label>Description (optional)</label><input id="role-desc" maxlength="280" placeholder="e.g. Allows read-only git commands" /></div>
+          <div class="field">
+            <label>Rules</label>
+            <div id="role-rules-list" class="spawn-profiles-checklist"></div>
+          </div>
+          <div class="modal-ftr">
+            <button type="button" data-action="close-role-form">Cancel</button>
+            <button type="button" id="btn-save-role" class="primary" data-action="save-role-form">Save Role</button>
+          </div>
+        </div>
+        <div id="roles-grid" class="profiles-grid"></div>
+      </div>
     </div>
   </div>
 
@@ -1037,9 +1077,16 @@
           <div class="hint">Changes take effect immediately on live sessions (sessions launched before this upgrade require one restart/resume to receive <code>COCKPIT_CAP_SOCKET</code>).</div>
         </div>
         <div id="live-sess-auto-approve-tools-section" class="field" style="display:none">
-          <label>Auto-Approved Tool Kinds (ACP)</label>
+          <label>Attached Permission Roles (ACP)</label>
+          <div id="live-sess-permission-roles-list" class="spawn-profiles-checklist"></div>
+          <div class="hint">Changes take effect immediately on this live session.</div>
+          <label style="margin-top:6px">Direct Auto-Approve Rules (ACP)</label>
           <div id="live-sess-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
           <div class="hint">Checked tool kinds are approved immediately without waiting for prompts.</div>
+          <details id="live-sess-effective-preview" class="perm-effective-details">
+            <summary>Effective Permissions Preview</summary>
+            <div id="live-sess-effective-preview-body" class="perm-effective-body"></div>
+          </details>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="live-sess-image-paste" />

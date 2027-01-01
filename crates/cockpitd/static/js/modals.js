@@ -359,7 +359,12 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
     writeAgentBehaviorFields("sess-agent", null);
     renderNotifyTriggerChips("sess-notify-chips", DEFAULT_NOTIFY_ON);
     renderSpawnProfilesChecklist("sess-spawn-profiles-list", []);
-    renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", []);
+    renderPermissionRolesChecklist("sess-permission-roles-list", [], () => syncSessionWizardEffectivePreview());
+    renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", [], {
+      getRoleIds: () => collectPermissionRolesChecklist("sess-permission-roles-list"),
+      onRulesChange: () => syncSessionWizardEffectivePreview(),
+    });
+    syncSessionWizardEffectivePreview();
     const profIdEl = document.getElementById("sess-profile-id");
     if (profIdEl) profIdEl.value = "";
     const acpModel = document.getElementById("sess-acp-model");
@@ -548,7 +553,12 @@ export function applyPreset(preset) {
   writeAgentBehaviorFields("sess-agent", preset.agent);
   renderNotifyTriggerChips("sess-notify-chips", preset.notify_on || DEFAULT_NOTIFY_ON);
   renderSpawnProfilesChecklist("sess-spawn-profiles-list", preset.allowed_spawn_profiles || []);
-  renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", preset.auto_approve_tools || []);
+  renderPermissionRolesChecklist("sess-permission-roles-list", preset.permission_role_ids || [], () => syncSessionWizardEffectivePreview());
+  renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", preset.auto_approve_tools || [], {
+    getRoleIds: () => collectPermissionRolesChecklist("sess-permission-roles-list"),
+    onRulesChange: () => syncSessionWizardEffectivePreview(),
+  });
+  syncSessionWizardEffectivePreview();
   const profIdEl = document.getElementById("sess-profile-id");
   if (profIdEl) profIdEl.value = preset.id || "";
   if (preset.default_dir) {
@@ -927,9 +937,367 @@ export function renderPluginPills() {
   }
 }
 
+let roleViewsCache = [];
+
+export function setProfilesModalTab(tab) {
+  const active = tab === "roles" ? "roles" : "profiles";
+  const tabs = document.querySelectorAll("#profiles-modal-tabs .settings-tab");
+  tabs.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.arg === active);
+  });
+  const profPane = document.getElementById("profiles-tab-pane");
+  const rolesPane = document.getElementById("roles-tab-pane");
+  if (profPane) profPane.classList.toggle("active", active === "profiles");
+  if (rolesPane) rolesPane.classList.toggle("active", active === "roles");
+  const newProfBtn = document.getElementById("btn-new-profile");
+  const newRoleBtn = document.getElementById("btn-new-role");
+  if (newProfBtn) newProfBtn.style.display = active === "profiles" ? "" : "none";
+  if (newRoleBtn) newRoleBtn.style.display = active === "roles" ? "" : "none";
+  const titleEl = document.getElementById("profiles-modal-title");
+  if (titleEl) titleEl.textContent = active === "roles" ? "Permission Roles" : "Manage Profiles";
+  clearRoleBlastConfirm();
+  if (active === "roles") {
+    closeRoleForm();
+    refreshRolesList();
+  }
+}
+
+function clearRoleBlastConfirm() {
+  const bar = document.getElementById("role-blast-confirm");
+  if (!bar) return;
+  bar.style.display = "none";
+  bar.textContent = "";
+}
+
+function showRoleBlastConfirm(message, confirmLabel, onConfirm) {
+  const bar = document.getElementById("role-blast-confirm");
+  if (!bar) {
+    onConfirm();
+    return;
+  }
+  bar.textContent = "";
+  const msg = document.createElement("span");
+  msg.textContent = message;
+  const actions = document.createElement("div");
+  actions.className = "role-blast-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "xs-btn";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.addEventListener("click", clearRoleBlastConfirm);
+  const okBtn = document.createElement("button");
+  okBtn.type = "button";
+  okBtn.className = "xs-btn danger";
+  okBtn.textContent = confirmLabel;
+  okBtn.addEventListener("click", async () => {
+    clearRoleBlastConfirm();
+    await onConfirm();
+  });
+  actions.appendChild(cancelBtn);
+  actions.appendChild(okBtn);
+  bar.appendChild(msg);
+  bar.appendChild(actions);
+  bar.style.display = "flex";
+}
+
+function roleUsageCountsFor(roleId) {
+  const view = roleViewsCache.find((r) => r.id === roleId);
+  if (view && view.usage) return view.usage;
+  const profiles = (store.appState?.profiles || []).filter((p) => (p.permission_role_ids || []).includes(roleId)).length;
+  const liveSessions = (store.appState?.sessions || []).filter((s) => (s.permission_role_ids || []).includes(roleId)).length;
+  return { profiles, live_sessions: liveSessions, suspended_sessions: 0 };
+}
+
+async function refreshRolesList() {
+  try {
+    const list = await api("/api/v1/permission-roles");
+    roleViewsCache = Array.isArray(list) ? list : [];
+  } catch {
+    roleViewsCache = (store.appState?.permission_roles || []).map((r) => ({
+      ...r,
+      usage: roleUsageCountsFor(r.id),
+    }));
+  }
+  renderRolesGrid();
+}
+
+function renderRolesGrid() {
+  const grid = document.getElementById("roles-grid");
+  if (!grid) return;
+  grid.textContent = "";
+  const roles = roleViewsCache.length > 0 ? roleViewsCache : (store.appState?.permission_roles || []);
+  if (roles.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "padding:12px;color:var(--muted);font-size:12.5px";
+    empty.textContent = 'No permission roles yet. Click "+ New Role" to create a reusable bundle.';
+    grid.appendChild(empty);
+    return;
+  }
+  for (const role of roles) {
+    const usage = role.usage || roleUsageCountsFor(role.id);
+    const card = document.createElement("div");
+    card.className = "profile-card";
+    card.dataset.roleId = role.id;
+
+    const info = document.createElement("div");
+    info.className = "profile-card-info";
+    const title = document.createElement("div");
+    title.className = "profile-card-title";
+    const nameEl = document.createElement("span");
+    nameEl.textContent = role.name;
+    const badge = document.createElement("span");
+    badge.className = "role-usage-badge";
+    badge.textContent = `${usage.profiles || 0} profiles · ${usage.live_sessions || 0} live`;
+    title.appendChild(nameEl);
+    title.appendChild(badge);
+    const sub = document.createElement("div");
+    sub.className = "profile-card-cmd";
+    const ruleCount = Array.isArray(role.rules) ? role.rules.length : 0;
+    sub.textContent = `${ruleCount} rule${ruleCount === 1 ? "" : "s"}${role.description ? " • " + role.description : ""}`;
+    info.appendChild(title);
+    info.appendChild(sub);
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:6px;flex-shrink:0";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "xs-btn";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openRoleForm(role));
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "xs-btn danger";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => {
+      const execDelete = async () => {
+        await api(`/api/v1/permission-roles/${role.id}`, { method: "DELETE" });
+        store.appState = await api("/api/v1/state");
+        await refreshRolesList();
+      };
+      if ((usage.live_sessions || 0) > 0 || (usage.profiles || 0) > 0) {
+        showRoleBlastConfirm(
+          `Deleting "${role.name}" detaches it from ${usage.live_sessions || 0} live session(s) and ${usage.profiles || 0} profile(s).`,
+          "Delete Role",
+          execDelete
+        );
+      } else {
+        execDelete();
+      }
+    });
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    card.appendChild(info);
+    card.appendChild(actions);
+    grid.appendChild(card);
+  }
+}
+
+export function openRoleForm(role) {
+  clearRoleBlastConfirm();
+  const form = document.getElementById("role-form-card");
+  if (!form) return;
+  form.classList.add("open");
+  const editIdEl = document.getElementById("role-edit-id");
+  const titleEl = document.getElementById("role-form-title");
+  const nameEl = document.getElementById("role-name");
+  const descEl = document.getElementById("role-desc");
+  if (role) {
+    if (titleEl) titleEl.textContent = `Edit Role: ${role.name}`;
+    if (editIdEl) editIdEl.value = role.id;
+    if (nameEl) nameEl.value = role.name || "";
+    if (descEl) descEl.value = role.description || "";
+    renderAutoApproveToolsChecklist("role-rules-list", role.rules || []);
+  } else {
+    if (titleEl) titleEl.textContent = "Create Permission Role";
+    if (editIdEl) editIdEl.value = "";
+    if (nameEl) nameEl.value = "";
+    if (descEl) descEl.value = "";
+    renderAutoApproveToolsChecklist("role-rules-list", []);
+  }
+}
+
+export function closeRoleForm() {
+  clearRoleBlastConfirm();
+  const form = document.getElementById("role-form-card");
+  if (form) form.classList.remove("open");
+}
+
+export async function saveRoleForm() {
+  const editId = document.getElementById("role-edit-id")?.value.trim() || "";
+  const name = document.getElementById("role-name")?.value.trim() || "";
+  const description = document.getElementById("role-desc")?.value.trim() || null;
+  const rules = collectAutoApproveToolsChecklist("role-rules-list");
+  if (!name) {
+    alert("Role name is required.");
+    return;
+  }
+  const execSave = async () => {
+    const payload = { name, description, rules };
+    if (editId) {
+      await api(`/api/v1/permission-roles/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
+    } else {
+      await api("/api/v1/permission-roles", { method: "POST", body: JSON.stringify(payload) });
+    }
+    store.appState = await api("/api/v1/state");
+    closeRoleForm();
+    await refreshRolesList();
+  };
+  if (editId) {
+    const usage = roleUsageCountsFor(editId);
+    if ((usage.live_sessions || 0) > 0 || (usage.profiles || 0) > 0) {
+      showRoleBlastConfirm(
+        `Saving "${name}" updates ${usage.live_sessions || 0} live session(s) and ${usage.profiles || 0} profile(s) immediately.`,
+        "Save & Propagate",
+        execSave
+      );
+      return;
+    }
+  }
+  await execSave();
+}
+
+function renderPermissionRolesChecklist(containerId, selectedIds, onChange) {
+  const list = document.getElementById(containerId);
+  if (!list) return;
+  list.textContent = "";
+  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const roles = store.appState?.permission_roles || [];
+  if (roles.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:11.5px;color:var(--muted)";
+    empty.textContent = "No permission roles yet. Create one in Profiles → Permission Roles.";
+    list.appendChild(empty);
+    return;
+  }
+  for (const r of roles) {
+    const row = document.createElement("label");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;min-height:36px;padding:4px 0";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = r.id;
+    cb.checked = selected.has(r.id);
+    if (typeof onChange === "function") cb.addEventListener("change", onChange);
+    const span = document.createElement("span");
+    const count = Array.isArray(r.rules) ? r.rules.length : 0;
+    span.textContent = `${r.name} (${count} rule${count === 1 ? "" : "s"})`;
+    row.appendChild(cb);
+    row.appendChild(span);
+    list.appendChild(row);
+  }
+}
+
+function collectPermissionRolesChecklist(containerId) {
+  const list = document.getElementById(containerId);
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+}
+
+function ruleShadowReason(entry, allEntries) {
+  const r = entry.rule;
+  if (isShellRuleString(r)) {
+    const mode = shellRuleDecision(r);
+    const key = shellRulePrefixKey(r);
+    if (mode !== "deny" && allEntries.some((e) => e.rule !== r && isShellRuleString(e.rule) && shellRuleDecision(e.rule) === "deny" && shellRulePrefixKey(e.rule) === key)) {
+      return "Shadowed by deny";
+    }
+    if (mode === "allow" && allEntries.some((e) => e.rule !== r && isShellRuleString(e.rule) && shellRuleDecision(e.rule) === "ask" && shellRulePrefixKey(e.rule) === key)) {
+      return "Shadowed by ask";
+    }
+    if (mode === "allow" && allEntries.some((e) => e.rule === "shell")) {
+      return "Covered by shell";
+    }
+  }
+  return "";
+}
+
+function renderEffectivePermissionsPreview(containerId, roleIds, directRules) {
+  const body = document.getElementById(containerId);
+  if (!body) return;
+  body.textContent = "";
+  const rolesById = new Map((store.appState?.permission_roles || []).map((r) => [r.id, r]));
+  const entries = [];
+  for (const rid of roleIds) {
+    const role = rolesById.get(rid);
+    if (!role) continue;
+    for (const rule of role.rules || []) {
+      entries.push({ rule, source: `Role: ${role.name}`, direct: false });
+    }
+  }
+  for (const rule of directRules) {
+    entries.push({ rule, source: "Direct", direct: true });
+  }
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.style.cssText = "font-size:11.5px;color:var(--muted)";
+    empty.textContent = "No effective rules. Every tool request will prompt.";
+    body.appendChild(empty);
+    return;
+  }
+  const seen = new Map();
+  for (const entry of entries) {
+    const prev = seen.get(entry.rule);
+    if (prev) {
+      if (!prev.sources.includes(entry.source)) prev.sources.push(entry.source);
+      if (entry.direct) prev.direct = true;
+    } else {
+      seen.set(entry.rule, { rule: entry.rule, sources: [entry.source], direct: entry.direct });
+    }
+  }
+  const unique = Array.from(seen.values());
+  unique.sort((a, b) => {
+    const as = isShellRuleString(a.rule);
+    const bs = isShellRuleString(b.rule);
+    if (as !== bs) return as ? 1 : -1;
+    if (as && bs) return sortShellRulesByPrecedence([a.rule, b.rule])[0] === a.rule ? -1 : 1;
+    return a.rule.localeCompare(b.rule);
+  });
+  for (const item of unique) {
+    const shadow = ruleShadowReason(item, unique);
+    const row = document.createElement("div");
+    row.className = `perm-effective-row${shadow ? " shadowed" : ""}`;
+    const ruleEl = document.createElement("span");
+    ruleEl.className = "perm-effective-rule";
+    ruleEl.textContent = item.rule;
+    if (shadow) ruleEl.title = shadow;
+    const pill = document.createElement("span");
+    pill.className = `perm-source-pill${item.direct ? " direct" : ""}`;
+    pill.textContent = shadow ? `${item.sources.join(", ")} · ${shadow}` : item.sources.join(", ");
+    row.appendChild(ruleEl);
+    row.appendChild(pill);
+    body.appendChild(row);
+  }
+}
+
+function syncProfileEffectivePreview() {
+  renderEffectivePermissionsPreview(
+    "prof-effective-preview-body",
+    collectPermissionRolesChecklist("prof-permission-roles-list"),
+    collectAutoApproveToolsChecklist("prof-auto-approve-tools-list")
+  );
+}
+
+function syncSessionWizardEffectivePreview() {
+  renderEffectivePermissionsPreview(
+    "sess-effective-preview-body",
+    collectPermissionRolesChecklist("sess-permission-roles-list"),
+    collectAutoApproveToolsChecklist("sess-auto-approve-tools-list")
+  );
+}
+
+function syncLiveSessionEffectivePreview() {
+  renderEffectivePermissionsPreview(
+    "live-sess-effective-preview-body",
+    collectPermissionRolesChecklist("live-sess-permission-roles-list"),
+    collectAutoApproveToolsChecklist("live-sess-auto-approve-tools-list")
+  );
+}
+
 // --- Manage Profiles Modal (Full CRUD) ---
 export function openProfilesModal() {
   closeProfileForm();
+  closeRoleForm();
+  setProfilesModalTab("profiles");
   renderProfilesGrid();
   document.getElementById("profiles-modal").classList.add("open");
 }
@@ -1033,10 +1401,12 @@ function sortShellRulesByPrecedence(rules) {
   });
 }
 
-function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
+function renderAutoApproveToolsChecklist(containerId, selectedKinds, opts) {
   const list = document.getElementById(containerId);
   if (!list) return;
   const incoming = Array.isArray(selectedKinds) ? selectedKinds : [];
+  const getRoleIds = opts && typeof opts.getRoleIds === "function" ? opts.getRoleIds : () => [];
+  const onRulesChange = opts && typeof opts.onRulesChange === "function" ? opts.onRulesChange : null;
   const state = {
     coarse: new Set(incoming.filter((r) => AUTO_APPROVE_TOOL_KINDS.includes(r))),
     shellRules: sortShellRulesByPrecedence(incoming.filter(isShellRuleString)),
@@ -1067,6 +1437,7 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
         if (cb.checked) state.coarse.add(kind);
         else state.coarse.delete(kind);
         rerender();
+        if (onRulesChange) onRulesChange();
       });
       const span = document.createElement("span");
       span.textContent = kind;
@@ -1099,6 +1470,7 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
       rm.addEventListener("click", () => {
         state.shellRules = state.shellRules.filter((r) => r !== rule);
         rerender();
+        if (onRulesChange) onRulesChange();
       });
       chip.appendChild(label);
       chip.appendChild(rm);
@@ -1145,6 +1517,7 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
       state.shellRules = sortShellRulesByPrecedence(state.shellRules);
       state.draftAdd = "";
       rerender();
+      if (onRulesChange) onRulesChange();
     };
     addBtn.addEventListener("click", doAdd);
     addInp.addEventListener("keydown", (e) => {
@@ -1197,12 +1570,14 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
           body: JSON.stringify({
             command: cmd,
             rules: collectAutoApproveToolsChecklist(containerId),
+            role_ids: getRoleIds(),
           }),
         });
         if (seq !== state.testSeq) return;
         const kind = res?.decision?.kind || "prompt";
         const matched = res?.matched_rule ? ` (${res.matched_rule})` : "";
-        state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}`;
+        const source = res?.matched_source ? ` · ${res.matched_source}` : "";
+        state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${source}`;
         if (state.testOutEl?.isConnected) {
           state.testOutEl.style.display = "";
           state.testOutEl.textContent = state.draftTestResult;
@@ -1315,7 +1690,12 @@ export function openProfileForm(profile) {
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
     renderSpawnProfilesChecklist("prof-spawn-profiles-list", profile.allowed_spawn_profiles || []);
-    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", profile.auto_approve_tools || []);
+    renderPermissionRolesChecklist("prof-permission-roles-list", profile.permission_role_ids || [], () => syncProfileEffectivePreview());
+    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", profile.auto_approve_tools || [], {
+      getRoleIds: () => collectPermissionRolesChecklist("prof-permission-roles-list"),
+      onRulesChange: () => syncProfileEffectivePreview(),
+    });
+    syncProfileEffectivePreview();
     setProfileFormKind(kind);
   } else {
     editIdEl.dataset.acp = "";
@@ -1338,7 +1718,12 @@ export function openProfileForm(profile) {
     writeAgentBehaviorFields("prof-agent", null);
     renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
     renderSpawnProfilesChecklist("prof-spawn-profiles-list", []);
-    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", []);
+    renderPermissionRolesChecklist("prof-permission-roles-list", [], () => syncProfileEffectivePreview());
+    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", [], {
+      getRoleIds: () => collectPermissionRolesChecklist("prof-permission-roles-list"),
+      onRulesChange: () => syncProfileEffectivePreview(),
+    });
+    syncProfileEffectivePreview();
     setProfileFormKind("tmux");
   }
 }
@@ -1383,6 +1768,7 @@ export async function saveProfileForm() {
     notify_on: readNotifyTriggerChips("prof-notify-chips"),
     allowed_spawn_profiles: collectSpawnProfilesChecklist("prof-spawn-profiles-list"),
     auto_approve_tools: collectAutoApproveToolsChecklist("prof-auto-approve-tools-list"),
+    permission_role_ids: collectPermissionRolesChecklist("prof-permission-roles-list"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -1466,6 +1852,7 @@ export async function submitSession() {
   const topArgs = kind === "acp" ? [] : args;
   const allowed_spawn_profiles = collectSpawnProfilesChecklist("sess-spawn-profiles-list");
   const auto_approve_tools = collectAutoApproveToolsChecklist("sess-auto-approve-tools-list");
+  const permission_role_ids = collectPermissionRolesChecklist("sess-permission-roles-list");
   const profile_id = document.getElementById("sess-profile-id")?.value.trim() || null;
 
   sessionSubmitInFlight = true;
@@ -1480,13 +1867,13 @@ export async function submitSession() {
       const pname = document.getElementById("save-profile-name").value.trim() || name;
       await api("/api/v1/profiles", {
         method: "POST",
-        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, allowed_spawn_profiles, auto_approve_tools }),
+        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, allowed_spawn_profiles, auto_approve_tools, permission_role_ids }),
       });
     }
     const created = await api("/api/v1/sessions", {
       method: "POST",
       timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
-      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id, allowed_spawn_profiles, auto_approve_tools, profile_id }),
+      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id, allowed_spawn_profiles, auto_approve_tools, permission_role_ids, profile_id }),
     });
     if (created && created.session_id) {
       setClientSession(created.session_id);
@@ -1588,7 +1975,12 @@ export async function openSessionSettingsModalFor(sessionId, kind = "live", init
     autoApproveSection.style.display = isAcpSessForTools ? "" : "none";
   }
   if (isAcpSessForTools) {
-    renderAutoApproveToolsChecklist("live-sess-auto-approve-tools-list", sess.auto_approve_tools || []);
+    renderPermissionRolesChecklist("live-sess-permission-roles-list", sess.permission_role_ids || [], () => syncLiveSessionEffectivePreview());
+    renderAutoApproveToolsChecklist("live-sess-auto-approve-tools-list", sess.auto_approve_tools || [], {
+      getRoleIds: () => collectPermissionRolesChecklist("live-sess-permission-roles-list"),
+      onRulesChange: () => syncLiveSessionEffectivePreview(),
+    });
+    syncLiveSessionEffectivePreview();
   }
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
@@ -1779,6 +2171,7 @@ export async function saveSessionSettings(applyAction = false) {
   const autoApproveSection = document.getElementById("live-sess-auto-approve-tools-section");
   if (autoApproveSection && autoApproveSection.style.display !== "none") {
     patchBody.auto_approve_tools = collectAutoApproveToolsChecklist("live-sess-auto-approve-tools-list");
+    patchBody.permission_role_ids = collectPermissionRolesChecklist("live-sess-permission-roles-list");
   }
   const resumeIdInput = document.getElementById("live-sess-resume-id");
   if (resumeIdInput) {

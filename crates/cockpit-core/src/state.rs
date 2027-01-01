@@ -5,11 +5,18 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    default_notify_on, AcpProfileConfig, AttentionState, BrowsingContext, BrowsingContextId,
-    DomainError, NavigationContext, NavigationContextId, ProfileId, RecoverableSession, SessionId,
-    SessionKind, SessionMetadata, SessionProfile, SessionRegistry, SuspendedSession, Tab, TabId,
-    Workspace, WorkspaceId,
+    dedup_role_ids, default_notify_on, merge_effective_rules, AcpProfileConfig, AttentionState,
+    BrowsingContext, BrowsingContextId, DomainError, NavigationContext, NavigationContextId,
+    PermissionRole, ProfileId, RecoverableSession, RoleId, SessionId, SessionKind, SessionMetadata,
+    SessionProfile, SessionRegistry, SuspendedSession, Tab, TabId, Workspace, WorkspaceId,
 };
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleUsageCounts {
+    pub live_sessions: usize,
+    pub suspended_sessions: usize,
+    pub profiles: usize,
+}
 
 /// Current schema version for persisted `CockpitState`.
 pub const STATE_SCHEMA_VERSION: u32 = 2;
@@ -22,6 +29,8 @@ struct RawCockpitState {
     registry: SessionRegistry,
     #[serde(default)]
     profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    permission_roles: Vec<PermissionRole>,
     #[serde(default)]
     profiles_seeded: bool,
     #[serde(default)]
@@ -46,6 +55,8 @@ pub struct CockpitState {
     registry: SessionRegistry,
     #[serde(default)]
     profiles: Vec<SessionProfile>,
+    #[serde(default)]
+    permission_roles: Vec<PermissionRole>,
     #[serde(default)]
     profiles_seeded: bool,
     #[serde(default)]
@@ -79,6 +90,12 @@ impl TryFrom<RawCockpitState> for CockpitState {
                 return Err(DomainError::DuplicateBrowsingContextId {
                     context: bc.id.clone(),
                 });
+            }
+        }
+        let mut seen_roles = HashSet::with_capacity(raw.permission_roles.len());
+        for role in &raw.permission_roles {
+            if !seen_roles.insert(role.id) {
+                return Err(DomainError::DuplicatePermissionRoleId { role: role.id });
             }
         }
         let mut seen_ws = HashSet::with_capacity(raw.workspaces.len());
@@ -172,6 +189,7 @@ impl TryFrom<RawCockpitState> for CockpitState {
             sessions: raw.sessions,
             registry: raw.registry,
             profiles: raw.profiles,
+            permission_roles: raw.permission_roles,
             profiles_seeded: raw.profiles_seeded,
             navigation_contexts,
             browsing_contexts: raw.browsing_contexts,
@@ -191,6 +209,7 @@ impl CockpitState {
             sessions: Vec::new(),
             registry: SessionRegistry::new(),
             profiles: Vec::new(),
+            permission_roles: Vec::new(),
             profiles_seeded: false,
             navigation_contexts: Vec::new(),
             browsing_contexts: Vec::new(),
@@ -477,6 +496,7 @@ impl CockpitState {
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
                     auto_approve_tools: Vec::new(),
+                    permission_role_ids: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -498,6 +518,7 @@ impl CockpitState {
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
                     auto_approve_tools: Vec::new(),
+                    permission_role_ids: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -516,6 +537,7 @@ impl CockpitState {
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
                     auto_approve_tools: Vec::new(),
+                    permission_role_ids: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -541,6 +563,7 @@ impl CockpitState {
                     ],
                     allowed_spawn_profiles: Vec::new(),
                     auto_approve_tools: Vec::new(),
+                    permission_role_ids: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -563,6 +586,7 @@ impl CockpitState {
                     ],
                     allowed_spawn_profiles: Vec::new(),
                     auto_approve_tools: Vec::new(),
+                    permission_role_ids: Vec::new(),
                 },
             ]);
         }
@@ -598,6 +622,7 @@ impl CockpitState {
                 ],
                 allowed_spawn_profiles: Vec::new(),
                 auto_approve_tools: Vec::new(),
+                permission_role_ids: Vec::new(),
             },
             SessionProfile {
                 id: ProfileId::new(),
@@ -620,6 +645,7 @@ impl CockpitState {
                 ],
                 allowed_spawn_profiles: Vec::new(),
                 auto_approve_tools: Vec::new(),
+                permission_role_ids: Vec::new(),
             },
         ]);
         true
@@ -630,10 +656,224 @@ impl CockpitState {
         &self.profiles
     }
 
+    #[must_use]
+    pub fn permission_roles(&self) -> &[PermissionRole] {
+        &self.permission_roles
+    }
+
+    #[must_use]
+    pub fn permission_role(&self, id: RoleId) -> Option<&PermissionRole> {
+        self.permission_roles.iter().find(|r| r.id == id)
+    }
+
+    pub fn create_permission_role(
+        &mut self,
+        mut role: PermissionRole,
+    ) -> Result<RoleId, DomainError> {
+        let trimmed = role.name.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyPermissionRoleName);
+        }
+        if self.permission_roles.iter().any(|r| r.id == role.id) {
+            return Err(DomainError::DuplicatePermissionRoleId { role: role.id });
+        }
+        role.name = trimmed;
+        role.description = role.description.and_then(|d| {
+            let t = d.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        role.rules = crate::normalize_auto_approve_tools(role.rules);
+        let id = role.id;
+        self.permission_roles.push(role);
+        Ok(id)
+    }
+
+    pub fn update_permission_role(
+        &mut self,
+        mut role: PermissionRole,
+    ) -> Result<Vec<SessionId>, DomainError> {
+        let trimmed = role.name.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyPermissionRoleName);
+        }
+        let Some(existing) = self.permission_roles.iter_mut().find(|r| r.id == role.id) else {
+            return Err(DomainError::PermissionRoleNotFound { role: role.id });
+        };
+        role.name = trimmed;
+        role.description = role.description.and_then(|d| {
+            let t = d.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        role.rules = crate::normalize_auto_approve_tools(role.rules);
+        let role_id = role.id;
+        *existing = role;
+        Ok(self.live_sessions_referencing_role(role_id))
+    }
+
+    pub fn delete_permission_role(&mut self, id: RoleId) -> Result<Vec<SessionId>, DomainError> {
+        let Some(pos) = self.permission_roles.iter().position(|r| r.id == id) else {
+            return Err(DomainError::PermissionRoleNotFound { role: id });
+        };
+        let affected = self.live_sessions_referencing_role(id);
+        self.permission_roles.remove(pos);
+        for profile in &mut self.profiles {
+            profile.permission_role_ids.retain(|rid| *rid != id);
+        }
+        for session in &mut self.sessions {
+            session.permission_role_ids.retain(|rid| *rid != id);
+        }
+        for suspended in &mut self.suspended_sessions {
+            suspended
+                .session
+                .permission_role_ids
+                .retain(|rid| *rid != id);
+        }
+        for recoverable in &mut self.recoverable_sessions {
+            recoverable.permission_role_ids.retain(|rid| *rid != id);
+        }
+        Ok(affected)
+    }
+
+    pub fn add_role_auto_approve_tool(
+        &mut self,
+        role_id: RoleId,
+        tool_kind: &str,
+    ) -> Result<(Vec<String>, Vec<SessionId>), DomainError> {
+        let Some(role) = self.permission_roles.iter_mut().find(|r| r.id == role_id) else {
+            return Err(DomainError::PermissionRoleNotFound { role: role_id });
+        };
+        let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
+        for t in normalized {
+            if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
+                role.rules.retain(|e| {
+                    crate::shell_policy::shell_rule_prefix_key(e).as_deref() != Some(key.as_str())
+                });
+            }
+            if !role.rules.contains(&t) {
+                role.rules.push(t);
+            }
+        }
+        let updated = role.rules.clone();
+        let affected = self.live_sessions_referencing_role(role_id);
+        Ok((updated, affected))
+    }
+
+    pub fn set_session_permission_role_ids(
+        &mut self,
+        session_id: SessionId,
+        role_ids: Vec<RoleId>,
+    ) -> Result<Vec<RoleId>, DomainError> {
+        let deduped = dedup_role_ids(role_ids);
+        for rid in &deduped {
+            if !self.permission_roles.iter().any(|r| r.id == *rid) {
+                return Err(DomainError::PermissionRoleNotFound { role: *rid });
+            }
+        }
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.permission_role_ids.clone_from(&deduped);
+            return Ok(deduped);
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.permission_role_ids.clone_from(&deduped);
+            return Ok(deduped);
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
+    #[must_use]
+    pub fn effective_rules_for_role_ids(
+        &self,
+        role_ids: &[RoleId],
+        direct_rules: &[String],
+    ) -> Vec<String> {
+        let mut lists: Vec<&[String]> = Vec::with_capacity(role_ids.len().saturating_add(1));
+        for rid in role_ids {
+            if let Some(role) = self.permission_role(*rid) {
+                lists.push(&role.rules);
+            }
+        }
+        lists.push(direct_rules);
+        merge_effective_rules(&lists)
+    }
+
+    #[must_use]
+    pub fn effective_profile_auto_approve_tools(&self, profile: &SessionProfile) -> Vec<String> {
+        self.effective_rules_for_role_ids(&profile.permission_role_ids, &profile.auto_approve_tools)
+    }
+
+    #[must_use]
+    pub fn effective_session_auto_approve_tools(
+        &self,
+        session_id: SessionId,
+    ) -> Option<Vec<String>> {
+        if let Some(meta) = self.sessions.iter().find(|s| s.id == session_id) {
+            return Some(self.effective_rules_for_role_ids(
+                &meta.permission_role_ids,
+                &meta.auto_approve_tools,
+            ));
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter()
+            .find(|s| s.session.id == session_id)
+        {
+            return Some(self.effective_rules_for_role_ids(
+                &suspended.session.permission_role_ids,
+                &suspended.session.auto_approve_tools,
+            ));
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn live_sessions_referencing_role(&self, role_id: RoleId) -> Vec<SessionId> {
+        self.sessions
+            .iter()
+            .filter(|s| s.permission_role_ids.contains(&role_id))
+            .map(|s| s.id)
+            .collect()
+    }
+
+    #[must_use]
+    pub fn role_usage_counts(&self, role_id: RoleId) -> RoleUsageCounts {
+        RoleUsageCounts {
+            live_sessions: self
+                .sessions
+                .iter()
+                .filter(|s| s.permission_role_ids.contains(&role_id))
+                .count(),
+            suspended_sessions: self
+                .suspended_sessions
+                .iter()
+                .filter(|s| s.session.permission_role_ids.contains(&role_id))
+                .count(),
+            profiles: self
+                .profiles
+                .iter()
+                .filter(|p| p.permission_role_ids.contains(&role_id))
+                .count(),
+        }
+    }
+
     pub fn add_profile(&mut self, mut profile: SessionProfile) {
         profile.notify_on = dedup_attention_states(profile.notify_on);
         profile.auto_approve_tools =
             crate::normalize_auto_approve_tools(profile.auto_approve_tools);
+        profile.permission_role_ids = dedup_role_ids(profile.permission_role_ids);
         self.profiles.push(profile);
     }
 
@@ -644,6 +884,7 @@ impl CockpitState {
         profile.notify_on = dedup_attention_states(profile.notify_on);
         profile.auto_approve_tools =
             crate::normalize_auto_approve_tools(profile.auto_approve_tools);
+        profile.permission_role_ids = dedup_role_ids(profile.permission_role_ids);
         *existing = profile;
         true
     }
@@ -893,6 +1134,7 @@ impl CockpitState {
             notify_on: default_notify_on(),
             allowed_spawn_profiles: Vec::new(),
             auto_approve_tools: Vec::new(),
+            permission_role_ids: Vec::new(),
             profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
@@ -992,6 +1234,7 @@ impl CockpitState {
             ],
             allowed_spawn_profiles: Vec::new(),
             auto_approve_tools: Vec::new(),
+            permission_role_ids: Vec::new(),
             profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
@@ -1758,4 +2001,194 @@ pub fn dedup_attention_states(states: Vec<AttentionState>) -> Vec<AttentionState
         }
     }
     out
+}
+
+#[cfg(test)]
+mod permission_role_tests {
+    use super::*;
+    use crate::shell_policy::{evaluate_shell_command, ShellEvalResult};
+    use crate::{merge_effective_rules, normalize_effective_rules};
+
+    #[test]
+    fn role_crud_validation_and_cascade_delete() -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = CockpitState::new();
+        let workspace = Workspace::new("ws", "/tmp")?;
+        let ws = workspace.id();
+        state.add_workspace(workspace)?;
+        let sid = SessionId::new();
+        let susp_id = SessionId::new();
+        let rec_id = SessionId::new();
+        let _nav = state.register_session(sid, ws, "live", "sh")?;
+        let _nav2 = state.register_session(susp_id, ws, "susp", "sh")?;
+        state.suspend_session(susp_id, 100)?;
+        let _nav3 = state.register_session(rec_id, ws, "rec", "sh")?;
+
+        let role_id = RoleId::new();
+        let err_empty = state.create_permission_role(PermissionRole {
+            id: RoleId::new(),
+            name: "   ".to_owned(),
+            description: None,
+            rules: Vec::new(),
+        });
+        assert!(matches!(
+            err_empty,
+            Err(DomainError::EmptyPermissionRoleName)
+        ));
+
+        let created = state.create_permission_role(PermissionRole {
+            id: role_id,
+            name: "Rust Dev".to_owned(),
+            description: Some("Cargo and git".to_owned()),
+            rules: vec!["shell:cargo".to_owned(), "shell:git status".to_owned()],
+        })?;
+        assert_eq!(created, role_id);
+
+        let err_dup = state.create_permission_role(PermissionRole {
+            id: role_id,
+            name: "Dup".to_owned(),
+            description: None,
+            rules: Vec::new(),
+        });
+        assert!(matches!(
+            err_dup,
+            Err(DomainError::DuplicatePermissionRoleId { role }) if role == role_id
+        ));
+
+        let pid = ProfileId::new();
+        state.add_profile(SessionProfile {
+            id: pid,
+            name: "dev".to_owned(),
+            icon: "terminal".to_owned(),
+            kind: SessionKind::Tmux,
+            acp: None,
+            command: "sh".to_owned(),
+            args: Vec::new(),
+            default_dir: None,
+            env: HashMap::new(),
+            mouse_mode: true,
+            supports_image_paste: false,
+            image_paste_mode: crate::ImagePasteMode::Auto,
+            agent: crate::AgentBehavior::default(),
+            notify_on: default_notify_on(),
+            allowed_spawn_profiles: Vec::new(),
+            auto_approve_tools: Vec::new(),
+            permission_role_ids: vec![role_id, role_id],
+        });
+        assert_eq!(
+            state
+                .profiles()
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.permission_role_ids.clone()),
+            Some(vec![role_id])
+        );
+
+        state.set_session_permission_role_ids(sid, vec![role_id, role_id])?;
+        if let Some(s) = state
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == susp_id)
+        {
+            s.session.permission_role_ids = vec![role_id];
+        }
+        let mut rec = RecoverableSession::from(
+            state
+                .sessions()
+                .iter()
+                .find(|s| s.id == rec_id)
+                .ok_or("missing rec session")?,
+        );
+        rec.permission_role_ids = vec![role_id];
+        state.remove_session(rec_id)?;
+        state.recoverable_sessions.push(rec);
+
+        let counts = state.role_usage_counts(role_id);
+        assert_eq!(counts.live_sessions, 1);
+        assert_eq!(counts.suspended_sessions, 1);
+        assert_eq!(counts.profiles, 1);
+
+        let (updated_rules, affected) =
+            state.add_role_auto_approve_tool(role_id, "?shell:cargo")?;
+        assert_eq!(affected, vec![sid]);
+        assert!(updated_rules.contains(&"?shell:cargo".to_owned()));
+        assert!(!updated_rules.contains(&"shell:cargo".to_owned()));
+
+        let affected_update = state.update_permission_role(PermissionRole {
+            id: role_id,
+            name: "Rust Dev Updated".to_owned(),
+            description: None,
+            rules: vec!["shell:cargo test".to_owned()],
+        })?;
+        assert_eq!(affected_update, vec![sid]);
+        assert_eq!(
+            state.permission_role(role_id).map(|r| r.name.as_str()),
+            Some("Rust Dev Updated")
+        );
+
+        let affected_del = state.delete_permission_role(role_id)?;
+        assert_eq!(affected_del, vec![sid]);
+        assert!(state.permission_role(role_id).is_none());
+        assert!(state
+            .profiles()
+            .iter()
+            .find(|p| p.id == pid)
+            .is_some_and(|p| p.permission_role_ids.is_empty()));
+        assert!(state
+            .sessions()
+            .iter()
+            .find(|s| s.id == sid)
+            .is_some_and(|s| s.permission_role_ids.is_empty()));
+        assert!(state
+            .suspended_sessions()
+            .iter()
+            .find(|s| s.session.id == susp_id)
+            .is_some_and(|s| s.session.permission_role_ids.is_empty()));
+        assert!(state
+            .recoverable_sessions()
+            .iter()
+            .find(|r| r.id == rec_id)
+            .is_some_and(|r| r.permission_role_ids.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_effective_rules_preserves_conflicting_modes_and_precedence() {
+        let role_allow = vec!["shell:git".to_owned(), "shell:cargo".to_owned()];
+        let role_ask = vec!["?shell:git".to_owned()];
+        let direct_deny = vec!["!shell:git".to_owned()];
+
+        let merged = merge_effective_rules(&[
+            role_allow.as_slice(),
+            role_ask.as_slice(),
+            direct_deny.as_slice(),
+        ]);
+        assert!(merged.contains(&"shell:git".to_owned()));
+        assert!(merged.contains(&"?shell:git".to_owned()));
+        assert!(merged.contains(&"!shell:git".to_owned()));
+        assert!(merged.contains(&"shell:cargo".to_owned()));
+
+        assert_eq!(
+            evaluate_shell_command("git status", &merged, None),
+            ShellEvalResult::AutoReject {
+                matched_rule: "!shell:git".to_owned()
+            }
+        );
+
+        let ask_over_allow = merge_effective_rules(&[role_allow.as_slice(), role_ask.as_slice()]);
+        assert_eq!(
+            evaluate_shell_command("git status", &ask_over_allow, None),
+            ShellEvalResult::Prompt
+        );
+
+        let deduped = normalize_effective_rules(vec![
+            "shell:git".to_owned(),
+            "SHELL:git".to_owned(),
+            "?shell:git".to_owned(),
+            "shell:git".to_owned(),
+        ]);
+        assert_eq!(
+            deduped,
+            vec!["shell:git".to_owned(), "?shell:git".to_owned()]
+        );
+    }
 }

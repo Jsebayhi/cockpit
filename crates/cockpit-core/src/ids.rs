@@ -50,6 +50,10 @@ uuid_id!(
     /// Unique identifier for a reusable Session Profile preset.
     ProfileId
 );
+uuid_id!(
+    /// Unique identifier for a composable Permission Role.
+    RoleId
+);
 
 impl SessionId {
     /// Deterministic tmux session name safe for private-socket targeting.

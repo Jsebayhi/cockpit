@@ -832,7 +832,11 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
                                 .map(|w| PathBuf::from(w.root_path()))
                         })
                         .unwrap_or_else(|| PathBuf::from("."));
-                    (s.id, s.command.clone(), cwd, s.auto_approve_tools.clone())
+                    let effective_rules = guard.effective_rules_for_role_ids(
+                        &s.permission_role_ids,
+                        &s.auto_approve_tools,
+                    );
+                    (s.id, s.command.clone(), cwd, effective_rules)
                 })
                 .collect()
         })

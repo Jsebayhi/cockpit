@@ -931,11 +931,24 @@ function getValidatedProfileId(rawId, profiles) {
   return profiles.some((p) => p.id === rawId) ? rawId : "";
 }
 
+function getValidatedRoleId(roleId, roles) {
+  if (!roleId) return "";
+  return roles.some((r) => r.id === roleId) ? roleId : "";
+}
+
+function getRoleUsageSummary(roleId) {
+  const profiles = (store.appState?.profiles || []).filter((p) => (p.permission_role_ids || []).includes(roleId)).length;
+  const liveSessions = (store.appState?.sessions || []).filter((s) => (s.permission_role_ids || []).includes(roleId)).length;
+  return { profiles, liveSessions };
+}
+
 function getPermDraft(perm, activeSess) {
   const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
+  const roles = Array.isArray(store.appState?.permission_roles) ? store.appState.permission_roles : [];
   const existing = permRuleDrafts.get(perm.id);
   if (existing) {
     existing.profileId = getValidatedProfileId(existing.profileId, profiles);
+    existing.roleId = getValidatedRoleId(existing.roleId, roles);
     return existing;
   }
   const tokens = Array.isArray(perm.shell_tokens) ? perm.shell_tokens : [];
@@ -945,6 +958,8 @@ function getPermDraft(perm, activeSess) {
   const launchProfId = activeSess && activeSess.profile_id
     ? getValidatedProfileId(activeSess.profile_id, profiles)
     : "";
+  const attachedRoleIds = activeSess && Array.isArray(activeSess.permission_role_ids) ? activeSess.permission_role_ids : [];
+  const defaultRoleId = attachedRoleIds.find((rid) => roles.some((r) => r.id === rid)) || (roles[0]?.id || "");
   const draft = {
     mode: "allow",
     prefixLen: defaultLen,
@@ -952,6 +967,7 @@ function getPermDraft(perm, activeSess) {
     customPrefix: tokens.slice(0, defaultLen).join(" "),
     scope: "session",
     profileId: launchProfId,
+    roleId: defaultRoleId,
     broadConfirmed: false,
     error: "",
   };
@@ -1146,12 +1162,13 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
   }
 
   const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
+  const roles = Array.isArray(store.appState?.permission_roles) ? store.appState.permission_roles : [];
   const isSubagent = Boolean(activeSess && activeSess.parent_session_id);
   const scopeSeg = el("div", "acp-perm-seg");
-  const scopes = isSubagent || profiles.length === 0
-    ? [{ id: "session", label: "Session" }]
-    : [{ id: "session", label: "Session" }, { id: "profile", label: "Profile" }];
-  if (isSubagent || profiles.length === 0) draft.scope = "session";
+  const scopes = [{ id: "session", label: "Session" }];
+  if (!isSubagent && roles.length > 0) scopes.push({ id: "role", label: "Role" });
+  if (!isSubagent && profiles.length > 0) scopes.push({ id: "profile", label: "Profile" });
+  if (!scopes.some((s) => s.id === draft.scope)) draft.scope = "session";
   for (const s of scopes) {
     const b = el("button", `acp-perm-seg-btn${draft.scope === s.id ? " active" : ""}`, s.label);
     b.type = "button";
@@ -1163,6 +1180,50 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
     scopeSeg.appendChild(b);
   }
   bar.appendChild(scopeSeg);
+
+  const roleNoticeEl = el("div", "acp-perm-role-notice");
+  roleNoticeEl.style.display = "none";
+  const syncRoleNotice = () => {
+    if (draft.scope === "role" && draft.roleId && !isSubagent) {
+      const { profiles: pCount, liveSessions: sCount } = getRoleUsageSummary(draft.roleId);
+      roleNoticeEl.textContent = `Updates ${sCount} live session${sCount === 1 ? "" : "s"} & ${pCount} profile${pCount === 1 ? "" : "s"}`;
+      roleNoticeEl.style.display = "";
+    } else {
+      roleNoticeEl.textContent = "";
+      roleNoticeEl.style.display = "none";
+    }
+  };
+
+  if (draft.scope === "role" && roles.length > 0 && !isSubagent) {
+    const sel = document.createElement("select");
+    sel.className = "acp-perm-select";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select role…";
+    if (!draft.roleId) placeholder.selected = true;
+    sel.appendChild(placeholder);
+    const attachedSet = new Set(Array.isArray(activeSess?.permission_role_ids) ? activeSess.permission_role_ids : []);
+    const sortedRoles = roles.slice().sort((a, b) => {
+      const aa = attachedSet.has(a.id) ? 0 : 1;
+      const ba = attachedSet.has(b.id) ? 0 : 1;
+      if (aa !== ba) return aa - ba;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+    for (const r of sortedRoles) {
+      const o = document.createElement("option");
+      o.value = r.id;
+      o.textContent = r.name + (attachedSet.has(r.id) ? " (attached)" : "");
+      if (r.id === draft.roleId) o.selected = true;
+      sel.appendChild(o);
+    }
+    sel.addEventListener("change", () => {
+      draft.roleId = sel.value;
+      draft.error = "";
+      syncRoleNotice();
+      syncInlineFeedback();
+    });
+    bar.appendChild(sel);
+  }
 
   if (draft.scope === "profile" && profiles.length > 0 && !isSubagent) {
     const sel = document.createElement("select");
@@ -1188,8 +1249,10 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
   }
 
   wrap.appendChild(bar);
+  wrap.appendChild(roleNoticeEl);
   wrap.appendChild(warnEl);
   wrap.appendChild(errEl);
+  syncRoleNotice();
   syncInlineFeedback();
   return wrap;
 }
@@ -1200,10 +1263,19 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   const denyOpt = findDenyOption(options);
   const isShell = perm.tool_kind === "shell";
   const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
+  const roles = Array.isArray(store.appState?.permission_roles) ? store.appState.permission_roles : [];
   if (draft.scope === "profile") {
     draft.profileId = getValidatedProfileId(draft.profileId, profiles);
     if (!draft.profileId) {
       draft.error = "Select a target profile before saving a profile-level rule.";
+      onReRender();
+      return;
+    }
+  }
+  if (draft.scope === "role") {
+    draft.roleId = getValidatedRoleId(draft.roleId, roles);
+    if (!draft.roleId) {
+      draft.error = "Select a target role before saving a role-level rule.";
       onReRender();
       return;
     }
@@ -1230,6 +1302,9 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   };
   if (draft.scope === "profile" && draft.profileId) {
     payload.grant_profile_id = draft.profileId;
+  }
+  if (draft.scope === "role" && draft.roleId) {
+    payload.grant_role_id = draft.roleId;
   }
   if (grantRule) {
     payload.grant_rule = grantRule;

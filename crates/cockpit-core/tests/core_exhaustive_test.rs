@@ -284,6 +284,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         notify_on: cockpit_core::default_notify_on(),
         allowed_spawn_profiles: Vec::new(),
         auto_approve_tools: Vec::new(),
+        permission_role_ids: Vec::new(),
     };
     let pid = profile.id;
     state.add_profile(profile);
@@ -305,6 +306,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         notify_on: cockpit_core::default_notify_on(),
         allowed_spawn_profiles: Vec::new(),
         auto_approve_tools: Vec::new(),
+        permission_role_ids: Vec::new(),
     };
     assert!(state.update_profile(updated_profile.clone()));
     assert_eq!(state.profiles().first(), Some(&updated_profile));
@@ -350,6 +352,7 @@ fn session_registry_and_cockpit_state_mutations_and_errors(
         notify_on: cockpit_core::default_notify_on(),
         allowed_spawn_profiles: Vec::new(),
         auto_approve_tools: Vec::new(),
+        permission_role_ids: Vec::new(),
     });
     assert!(mig_state.migrate_legacy_agent_configs());
     assert!(!mig_state.migrate_legacy_agent_configs());
@@ -1721,6 +1724,7 @@ fn default_acp_profiles_are_seeded_and_idempotent() {
         notify_on: cockpit_core::default_notify_on(),
         allowed_spawn_profiles: Vec::new(),
         auto_approve_tools: Vec::new(),
+        permission_role_ids: Vec::new(),
     });
     assert!(legacy.ensure_default_acp_profiles());
     let commands: Vec<(&str, &[String])> = legacy
@@ -1773,6 +1777,7 @@ fn migrate_legacy_agent_configs_skips_acp_entries() -> Result<(), Box<dyn std::e
         notify_on: cockpit_core::default_notify_on(),
         allowed_spawn_profiles: Vec::new(),
         auto_approve_tools: Vec::new(),
+        permission_role_ids: Vec::new(),
     };
 
     let active_acp: SessionMetadata = serde_json::from_value(serde_json::json!({

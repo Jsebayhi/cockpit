@@ -8,6 +8,7 @@ pub mod files;
 pub mod ingress;
 pub mod profiles;
 pub mod push;
+pub mod roles;
 pub mod sessions;
 pub mod vt_coalescer;
 pub mod whiteboard;
@@ -63,6 +64,10 @@ pub use profiles::{create_profile, delete_profile, update_profile, ProfilePayloa
 pub use push::{
     get_vapid_key, subscribe_push, test_push, unsubscribe_push, UnsubscribePushRequest,
     VapidKeyResponse,
+};
+pub use roles::{
+    create_permission_role, delete_permission_role, list_permission_roles, update_permission_role,
+    PermissionRolePayloadRequest, PermissionRoleView,
 };
 pub use sessions::{
     archive_session, create_session, delete_session, discard_recoverable_sessions,
@@ -150,12 +155,14 @@ impl From<DomainError> for ApiError {
             | DomainError::SessionNotFound { .. }
             | DomainError::WorkspaceNotFound { .. }
             | DomainError::NavigationContextNotFound { .. }
-            | DomainError::BrowsingContextNotFound { .. } => StatusCode::NOT_FOUND,
+            | DomainError::BrowsingContextNotFound { .. }
+            | DomainError::PermissionRoleNotFound { .. } => StatusCode::NOT_FOUND,
             DomainError::DuplicateTabId { .. }
             | DomainError::DuplicateSessionId { .. }
             | DomainError::DuplicateWorkspaceId { .. }
             | DomainError::DuplicateNavigationContextId { .. }
             | DomainError::DuplicateBrowsingContextId { .. }
+            | DomainError::DuplicatePermissionRoleId { .. }
             | DomainError::CannotDeleteLastNavigationContext { .. }
             | DomainError::NavigationContextInUse { .. }
             | DomainError::CannotDeleteLastBrowsingContext => StatusCode::CONFLICT,
@@ -172,6 +179,7 @@ impl From<DomainError> for ApiError {
             | DomainError::InvalidBrowsingContextId(_)
             | DomainError::InvalidWebTabUrl(_)
             | DomainError::EmptyBrowsingContextName
+            | DomainError::EmptyPermissionRoleName
             | DomainError::UnsupportedSchemaVersion(_) => StatusCode::BAD_REQUEST,
         };
         Self::new(status, err.to_string())

@@ -157,6 +157,21 @@ impl ArchiveStore {
         Ok(true)
     }
 
+    pub fn update_permission_role_ids(
+        &mut self,
+        id: SessionId,
+        role_ids: Vec<cockpit_core::RoleId>,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        entry.session.permission_role_ids = cockpit_core::dedup_role_ids(role_ids);
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
     pub fn update_resume_id(
         &mut self,
         id: SessionId,
@@ -270,6 +285,7 @@ mod tests {
                 notify_on: default_notify_on(),
                 allowed_spawn_profiles: Vec::new(),
                 auto_approve_tools: Vec::new(),
+                permission_role_ids: Vec::new(),
                 profile_id: None,
                 parent_session_id: None,
                 spawn_depth: 0,
