@@ -107,5 +107,27 @@
     .suspended-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
     .suspended-row-title { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .suspended-row-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acp-perms-pill { background: #d2992226; border: 1px solid #d2992288; color: #f0b72f; }
+    .acp-perms-popover {
+      position: fixed; bottom: 42px; right: 16px; z-index: 72; width: 400px; max-width: calc(100vw - 24px);
+      max-height: 460px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: none; flex-direction: column; overflow: hidden;
+    }
+    .acp-perms-popover.open { display: flex; }
+    .acp-perms-popover-hdr {
+      display: flex; justify-content: space-between; align-items: center; padding: 8px 12px;
+      border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 600;
+    }
+    .acp-perms-popover-list { overflow-y: auto; display: flex; flex-direction: column; }
+    .acp-perms-row {
+      display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .acp-perms-row-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .acp-perms-row-session { font-size: 12px; font-weight: 600; color: #f0b72f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acp-perms-row-title { font-size: 12px; color: var(--text); word-break: break-word; }
+    .acp-perms-row-detail { font-size: 11px; color: var(--muted); white-space: pre-wrap; word-break: break-word; max-height: 72px; overflow: hidden; }
+    .acp-perms-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .acp-perms-err { font-size: 11px; color: #f85149; }
 
 

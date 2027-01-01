@@ -462,6 +462,7 @@
     <footer class="session-bar">
       <div id="session-bar-pills" class="session-pills"></div>
       <button type="button" id="btn-open-recovery" class="xs-btn recovery-pill" style="display:none;flex-shrink:0" data-action="open-recovery-modal"></button>
+      <button type="button" id="btn-acp-permissions-inbox" class="xs-btn acp-perms-pill" style="display:none;flex-shrink:0" data-action="toggle-acp-permissions-popover" title="View pending ACP permission requests">✋ 0</button>
       <button type="button" id="btn-open-suspended" class="xs-btn suspended-pill" style="display:none;flex-shrink:0" data-action="toggle-suspended-popover" title="View suspended sessions">⏸ 0</button>
       <button type="button" id="btn-open-archive" class="xs-btn" style="flex-shrink:0" data-action="open-archive-modal" title="Search Archived &amp; All Sessions (Alt+Shift+A)">📦 Archive</button>
       <button id="btn-new-session" class="primary xs-btn" style="flex-shrink:0" data-action="open-session-wizard">+ New Session</button>
@@ -482,6 +483,14 @@
         <button type="button" class="xs-btn" data-action="open-archive-modal">Search all &amp; Archive →</button>
       </div>
       <div id="suspended-popover-list" class="suspended-popover-list"></div>
+    </div>
+
+    <div id="acp-permissions-popover" class="acp-perms-popover">
+      <div class="acp-perms-popover-hdr">
+        <span>✋ Pending Permissions</span>
+        <span id="acp-permissions-popover-count" class="muted">0</span>
+      </div>
+      <div id="acp-permissions-popover-list" class="acp-perms-popover-list"></div>
     </div>
 
     <!-- Modal: Open Web Tab & Manage Browsing Contexts -->

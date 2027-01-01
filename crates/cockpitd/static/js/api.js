@@ -9,7 +9,7 @@ import { applyPane2ToEditor, closeEditorSplit, flushUnsavedEditorChanges, isSame
 import { clearSessionNotifications, connectWs, notifySessionAttention, renderSessionBar, updateSessionHeaderControls } from "./terminal.js";
 import { isWhiteboardOpen, onActiveSessionChanged, refreshWhiteboardMetaForActiveSession, updateWhiteboardButton } from "./whiteboard.js";
 import { hasAnyQueuedPrompts } from "./acp-queue.js";
-import { handleGlobalAcpPermissionEvent, onAcpSessionChanged } from "./acp.js";
+import { handleGlobalAcpPermissionEvent, onAcpSessionChanged, refreshGlobalPermissions } from "./acp.js";
 
 // --- API & State ---
 export const ACP_LIFECYCLE_TIMEOUT_MS = 100_000;
@@ -542,6 +542,7 @@ export async function refreshState() {
     const lanDot = document.getElementById("lan-dot");
     if (lanDot) lanDot.className = "dot " + (store.appState.lan_enabled ? "ok" : "off");
     refreshPlugins().catch(() => {});
+    refreshGlobalPermissions().catch(() => {});
     const activeSess = getActiveSession();
     const sessionChanged = store.lastRenderedSessionId !== (activeSess ? activeSess.id : null);
     store.lastRenderedSessionId = activeSess ? activeSess.id : null;

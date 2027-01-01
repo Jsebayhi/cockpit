@@ -99,6 +99,12 @@ const FLOATING_OVERLAYS = [
       if (closeCallbacks.suspendedPopover) closeCallbacks.suspendedPopover();
     },
   },
+  {
+    selector: "#acp-permissions-popover, #btn-acp-permissions-inbox",
+    close: () => {
+      if (closeCallbacks.acpPermissionsPopover) closeCallbacks.acpPermissionsPopover();
+    },
+  },
 ];
 
 export function closeAllFloatingMenus() {

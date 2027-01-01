@@ -1647,3 +1647,99 @@ async fn permission_grant_scope_ignored_for_non_allow_and_stale_rev_rejected(
     handle.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn get_acp_permissions_lists_and_clears_pending_requests(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("global-perms", AuthConfig::default())?;
+    let empty_req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/acp/permissions")
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let empty_resp = h.router.clone().oneshot(empty_req).await?;
+    assert_eq!(empty_resp.status(), StatusCode::OK);
+    let empty_body = axum::body::to_bytes(empty_resp.into_body(), usize::MAX).await?;
+    let empty_json: serde_json::Value = serde_json::from_slice(&empty_body)?;
+    assert_eq!(empty_json.get("permissions"), Some(&json!([])));
+
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+    let prompt_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "hello" }).to_string()))?;
+    assert_eq!(
+        h.router.clone().oneshot(prompt_req).await?.status(),
+        StatusCode::ACCEPTED
+    );
+
+    let mut listed_id = None;
+    for _ in 0..40 {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/acp/permissions")
+            .extension(IngressChannel::Loopback)
+            .body(Body::empty())?;
+        let resp = h.router.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
+        let json: serde_json::Value = serde_json::from_slice(&body)?;
+        if let Some(first) = json
+            .get("permissions")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|a| a.first())
+        {
+            assert_eq!(
+                first.get("session_id"),
+                Some(&json!(h.session_id.0.to_string()))
+            );
+            assert!(first
+                .get("session_name")
+                .is_some_and(serde_json::Value::is_string));
+            listed_id = first
+                .get("permission")
+                .and_then(|p| p.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = listed_id.ok_or("expected permission in global list")?;
+
+    let deny_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "deny"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(deny_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let after_req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/acp/permissions")
+        .extension(IngressChannel::Loopback)
+        .body(Body::empty())?;
+    let after_resp = h.router.clone().oneshot(after_req).await?;
+    assert_eq!(after_resp.status(), StatusCode::OK);
+    let after_body = axum::body::to_bytes(after_resp.into_body(), usize::MAX).await?;
+    let after_json: serde_json::Value = serde_json::from_slice(&after_body)?;
+    assert_eq!(after_json.get("permissions"), Some(&json!([])));
+
+    handle.shutdown().await;
+    Ok(())
+}

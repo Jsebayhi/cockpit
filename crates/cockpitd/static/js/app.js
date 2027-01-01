@@ -1,3 +1,4 @@
+import { closeAcpPermissionsPopover, toggleAcpPermissionsPopover } from "./acp.js";
 import { isMobileViewport, store } from "./state.js";
 import { initOverlayDismissal, registerMenuClosers } from "./menus.js";
 import { createNamedNavContext, dismissUpdateBanner, refreshState, reloadForUpdate, saveNavCtxId, setClientSession, submitLanPair, toggleNavCtxDropdown } from "./api.js";
@@ -384,6 +385,7 @@ registerMenuClosers({
   scrollbackModal: closeMobileScrollbackReader,
   archiveMenu: closeArchiveMenu,
   suspendedPopover: closeSuspendedPopover,
+  acpPermissionsPopover: closeAcpPermissionsPopover,
 });
 initOverlayDismissal();
 
@@ -509,6 +511,7 @@ const CLICK_ACTIONS = {
   "toggle-sess-advanced": () => toggleSessAdvanced(),
   "toggle-shortcuts-enabled": () => toggleShortcutsEnabled(),
   "toggle-split-orientation": () => toggleSplitOrientation(),
+  "toggle-acp-permissions-popover": (_el, ev) => toggleAcpPermissionsPopover(ev),
   "toggle-suspended-popover": (_el, ev) => toggleSuspendedPopover(ev),
   "toggle-ws-dir-browser": () => toggleWsDirBrowser(),
   "toggle-ws-dropdown": () => toggleWsDropdown(),

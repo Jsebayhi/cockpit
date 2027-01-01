@@ -1058,6 +1058,7 @@ async function denyAllAcpPermissions() {
     acpState.permSubmitting = false;
     renderPermissionDock();
     syncAcpHeaderControls();
+    refreshGlobalPermissions();
   }
 }
 
@@ -1092,6 +1093,7 @@ async function replyAcpPermission(permissionId, reply) {
     acpState.permSubmitting = false;
     renderPermissionDock();
     syncAcpHeaderControls();
+    refreshGlobalPermissions();
   }
 }
 
@@ -1402,8 +1404,183 @@ export function invalidateAcpCache(sessionId) {
   if (sessionId) acpSessionCache.delete(sessionId);
 }
 
+let globalPendingPermissions = [];
+let globalPermsInFlight = false;
+let globalPermsDirty = false;
+const globalPermSubmitting = new Set();
+const globalPermErrors = new Map();
+
+function renderGlobalPermissionsUi() {
+  const pill = getEl("btn-acp-permissions-inbox");
+  const count = globalPendingPermissions.length;
+  if (pill) {
+    pill.style.display = count > 0 ? "" : "none";
+    pill.textContent = `✋ ${count}`;
+  }
+  const hdrCount = getEl("acp-permissions-popover-count");
+  if (hdrCount) hdrCount.textContent = String(count);
+  const pop = getEl("acp-permissions-popover");
+  if (!pop || !pop.classList.contains("open")) return;
+  const listEl = getEl("acp-permissions-popover-list");
+  if (!listEl) return;
+  clearEl(listEl);
+  if (count === 0) {
+    const empty = el("div", "muted", "No pending permission requests.");
+    empty.style.padding = "12px";
+    empty.style.fontSize = "12px";
+    listEl.appendChild(empty);
+    return;
+  }
+  for (const item of globalPendingPermissions) {
+    const perm = item.permission;
+    const key = `${item.session_id}:${perm.id}`;
+    const isActiveSubmitting = acpState.sessionId === item.session_id && acpState.permSubmitting;
+    const row = el("div", "acp-perms-row");
+
+    const hdr = el("div", "acp-perms-row-hdr");
+    hdr.appendChild(el("span", "acp-perms-row-session", item.session_name || "ACP Session"));
+    const jumpBtn = el("button", "xs-btn", "Go to session");
+    jumpBtn.type = "button";
+    jumpBtn.addEventListener("click", () => {
+      closeAcpPermissionsPopover();
+      switchToSession(item.session_id);
+    });
+    hdr.appendChild(jumpBtn);
+    row.appendChild(hdr);
+
+    const titleText = perm.title || (perm.tool_kind ? `Tool: ${perm.tool_kind}` : "Permission required");
+    row.appendChild(el("div", "acp-perms-row-title", titleText));
+
+    const tc = perm.tool_call;
+    if (tc && typeof tc === "object" && tc.rawInput !== undefined && tc.rawInput !== null) {
+      const raw = typeof tc.rawInput === "string" ? tc.rawInput : JSON.stringify(tc.rawInput);
+      if (raw && raw !== "{}") {
+        row.appendChild(el("div", "acp-perms-row-detail", raw.slice(0, 220)));
+      }
+    }
+
+    const actions = el("div", "acp-perms-actions");
+    const options = Array.isArray(perm.options) ? perm.options : [];
+    const allowOnce = options.find((o) => o.kind === "allow_once");
+    const allowAlways = options.find((o) => o.kind === "allow_always");
+    const rejectOnce = options.find((o) => o.kind === "reject_once");
+    const chosen = [
+      allowOnce ? { opt: allowOnce, label: "Allow", cls: "acp-perm-btn allow" } : null,
+      allowAlways ? { opt: allowAlways, label: "Allow Always", cls: "acp-perm-btn allow" } : null,
+      rejectOnce ? { opt: rejectOnce, label: "Deny", cls: "acp-perm-btn deny" } : null,
+    ].filter(Boolean);
+    const rendered = chosen.length > 0
+      ? chosen
+      : options.map((opt) => ({
+        opt,
+        label: opt.name || opt.option_id,
+        cls: opt.kind === "reject_always" ? "acp-perm-btn deny" : "acp-perm-btn",
+      }));
+
+    for (const entry of rendered) {
+      const btn = el("button", `${entry.cls} xs-btn`, entry.label);
+      btn.type = "button";
+      btn.disabled = globalPermSubmitting.has(key) || isActiveSubmitting;
+      btn.addEventListener("click", async () => {
+        if (globalPermSubmitting.has(key)) return;
+        const targetsActive = acpState.sessionId === item.session_id;
+        if (targetsActive && acpState.permSubmitting) return;
+        globalPermSubmitting.add(key);
+        globalPermErrors.delete(key);
+        if (targetsActive) {
+          acpState.permSubmitting = true;
+          renderPermissionDock();
+        }
+        renderGlobalPermissionsUi();
+        try {
+          await api(`/api/v1/sessions/${encodeURIComponent(item.session_id)}/acp/permissions/${encodeURIComponent(perm.id)}`, {
+            method: "POST",
+            body: JSON.stringify({ outcome: "selected", option_id: entry.opt.option_id }),
+          });
+          if (acpState.sessionId === item.session_id) {
+            acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== perm.id);
+            renderPermissionDock();
+            syncAcpHeaderControls();
+          } else {
+            acpSessionCache.delete(item.session_id);
+          }
+        } catch (err) {
+          if (err && (err.status === 404 || err.status === 409)) {
+            globalPermErrors.delete(key);
+            if (acpState.sessionId === item.session_id) {
+              acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== perm.id);
+              renderPermissionDock();
+              syncAcpHeaderControls();
+            }
+          } else {
+            globalPermErrors.set(key, err && err.message ? err.message : "Failed to reply");
+          }
+        } finally {
+          globalPermSubmitting.delete(key);
+          if (targetsActive && acpState.sessionId === item.session_id) {
+            acpState.permSubmitting = false;
+            renderPermissionDock();
+            syncAcpHeaderControls();
+          }
+          await refreshGlobalPermissions();
+        }
+      });
+      actions.appendChild(btn);
+    }
+
+    row.appendChild(actions);
+    const errMsg = globalPermErrors.get(key);
+    if (errMsg) {
+      row.appendChild(el("div", "acp-perms-err", errMsg));
+    }
+    listEl.appendChild(row);
+  }
+}
+
+export async function refreshGlobalPermissions() {
+  if (globalPermsInFlight) {
+    globalPermsDirty = true;
+    return;
+  }
+  globalPermsInFlight = true;
+  try {
+    const res = await api("/api/v1/acp/permissions");
+    globalPendingPermissions = Array.isArray(res && res.permissions) ? res.permissions : [];
+    const activeKeys = new Set(globalPendingPermissions.map((item) => `${item.session_id}:${item.permission.id}`));
+    for (const k of globalPermErrors.keys()) {
+      if (!activeKeys.has(k)) globalPermErrors.delete(k);
+    }
+    renderGlobalPermissionsUi();
+  } catch {
+  } finally {
+    globalPermsInFlight = false;
+    if (globalPermsDirty) {
+      globalPermsDirty = false;
+      refreshGlobalPermissions();
+    }
+  }
+}
+
+export function closeAcpPermissionsPopover() {
+  const pop = getEl("acp-permissions-popover");
+  if (pop) pop.classList.remove("open");
+}
+
+export function toggleAcpPermissionsPopover(ev) {
+  if (ev) ev.stopPropagation();
+  const pop = getEl("acp-permissions-popover");
+  if (!pop) return;
+  const opening = !pop.classList.contains("open");
+  pop.classList.toggle("open", opening);
+  if (opening) {
+    renderGlobalPermissionsUi();
+    refreshGlobalPermissions();
+  }
+}
+
 export function handleGlobalAcpPermissionEvent(ev) {
   if (!ev || !ev.session_id) return;
+  refreshGlobalPermissions();
   if (acpState.sessionId === ev.session_id) {
     const sid = ev.session_id;
     loadAcpSnapshot(sid).then((outcome) => {

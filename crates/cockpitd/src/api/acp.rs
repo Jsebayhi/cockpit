@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use axum::Json;
 use base64::Engine as _;
 use cockpit_acp::{
     read_transcript_page, AcpConfigUpdate, AcpError, AcpEvent, AcpPromptImage, AcpSnapshot,
-    PermissionReply, TranscriptPage, MAX_PROMPT_IMAGES,
+    PendingPermissionView, PermissionReply, TranscriptPage, MAX_PROMPT_IMAGES,
 };
 use cockpit_core::{SessionId, SessionKind};
 use serde::Deserialize;
@@ -531,4 +531,61 @@ pub async fn get_acp_sessions(
     let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
     let list = handle.list_agent_sessions().await.map_err(map_acp_error)?;
     Ok(Json(list))
+}
+
+#[derive(serde::Serialize)]
+pub struct GlobalPendingPermissionView {
+    pub session_id: Uuid,
+    pub session_name: String,
+    pub permission: PendingPermissionView,
+}
+
+#[derive(serde::Serialize)]
+pub struct GlobalPendingPermissionsResponse {
+    pub permissions: Vec<GlobalPendingPermissionView>,
+}
+
+pub async fn get_acp_permissions(
+    State(app): State<Arc<AppState>>,
+) -> Result<Json<GlobalPendingPermissionsResponse>, ApiError> {
+    let live_ids = app.acp.live_session_ids().await;
+    if live_ids.is_empty() {
+        return Ok(Json(GlobalPendingPermissionsResponse {
+            permissions: Vec::new(),
+        }));
+    }
+    let session_names: HashMap<SessionId, String> = app
+        .read_state_async(move |guard| {
+            guard
+                .sessions()
+                .iter()
+                .map(|s| (s.id, s.name.clone()))
+                .collect()
+        })
+        .await?;
+    let mut permissions = Vec::new();
+    for sid in live_ids {
+        let Some(handle) = app.acp.get(sid).await else {
+            continue;
+        };
+        let session_name = session_names
+            .get(&sid)
+            .cloned()
+            .unwrap_or_else(|| "ACP Session".to_owned());
+        let snapshot = handle.snapshot().await;
+        for permission in snapshot.pending_permissions {
+            permissions.push(GlobalPendingPermissionView {
+                session_id: sid.0,
+                session_name: session_name.clone(),
+                permission,
+            });
+        }
+    }
+    permissions.sort_by(|a, b| {
+        a.session_name
+            .to_lowercase()
+            .cmp(&b.session_name.to_lowercase())
+            .then_with(|| a.permission.id.cmp(&b.permission.id))
+    });
+    Ok(Json(GlobalPendingPermissionsResponse { permissions }))
 }
