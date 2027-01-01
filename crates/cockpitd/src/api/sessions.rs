@@ -584,6 +584,8 @@ pub struct SessionRuntimeSettingsRequest {
     pub allowed_spawn_profiles: Option<Vec<ProfileId>>,
     #[serde(default)]
     pub auto_approve_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub resume_id: Option<String>,
 }
 
 fn dedup_profile_ids(raw: Vec<ProfileId>) -> Vec<ProfileId> {
@@ -619,6 +621,21 @@ pub async fn update_session_settings(
         .auto_approve_tools
         .clone()
         .map(cockpit_core::normalize_auto_approve_tools);
+    let resume_id_req = if let Some(ref raw) = req.resume_id {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Some(None)
+        } else if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "resume_id must be at most 256 bytes with no control characters",
+            ));
+        } else {
+            Some(Some(trimmed.to_owned()))
+        }
+    } else {
+        None
+    };
     if let Some(ref globs) = req.detect_fd_globs {
         if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
             return Err(ApiError::new(
@@ -648,6 +665,7 @@ pub async fn update_session_settings(
     let notify_state = notify_on_req.clone();
     let allowed_state = allowed_spawn_req.clone();
     let auto_approve_state = auto_approve_req.clone();
+    let resume_id_state = resume_id_req.clone();
     let rev_counter = app.auto_approve_rev.clone();
     struct LiveRuntimeUpdate {
         spawn_depth: u8,
@@ -723,6 +741,9 @@ pub async fn update_session_settings(
                 } else {
                     None
                 };
+                if let Some(next_resume_id) = resume_id_state {
+                    guard.set_session_resume_id(session_id, next_resume_id)?;
+                }
                 Ok(is_live.then_some(LiveRuntimeUpdate {
                     spawn_depth,
                     allowed_spawn_profiles: final_allowed,
@@ -803,6 +824,11 @@ pub async fn update_session_settings(
         if let Some(next_tools) = auto_approve_req {
             guard
                 .update_auto_approve_tools(session_id, next_tools)
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+        }
+        if let Some(next_resume_id) = resume_id_req {
+            guard
+                .update_resume_id(session_id, next_resume_id)
                 .map_err(|e| ApiError::internal(e.to_string()))?;
         }
         Ok(true)

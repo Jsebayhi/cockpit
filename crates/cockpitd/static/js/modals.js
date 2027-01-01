@@ -1316,6 +1316,35 @@ export async function openSessionSettingsModalFor(sessionId, kind = "live", init
   document.getElementById("live-sess-id").value = sessionId;
   document.getElementById("live-sess-kind").value = kind;
   document.getElementById("session-settings-title").textContent = `⚙️ Session Settings: ${sess.name}`;
+  const infoKind = document.getElementById("live-sess-info-kind");
+  if (infoKind) infoKind.textContent = sess.kind || "tmux";
+  const infoCwd = document.getElementById("live-sess-info-cwd");
+  if (infoCwd) {
+    infoCwd.textContent = sess.working_dir || "—";
+    infoCwd.title = sess.working_dir || "";
+  }
+  const infoReadiness = document.getElementById("live-sess-info-readiness");
+  if (infoReadiness) {
+    infoReadiness.textContent =
+      sess.resume_readiness || (sess.will_start_fresh ? "fresh_start" : sess.can_resume ? "ready" : "—");
+  }
+  const infoTmuxRow = document.getElementById("live-sess-info-tmux-row");
+  const infoTmux = document.getElementById("live-sess-info-tmux");
+  if (infoTmuxRow && infoTmux) {
+    if (sess.kind !== "acp" && sess.tmux_target) {
+      infoTmux.textContent = sess.tmux_target;
+      infoTmuxRow.style.display = "flex";
+    } else {
+      infoTmux.textContent = "";
+      infoTmuxRow.style.display = "none";
+    }
+  }
+  const resumeIdInput = document.getElementById("live-sess-resume-id");
+  if (resumeIdInput) {
+    const initialResumeId = (sess.resume_id || "").trim();
+    resumeIdInput.value = initialResumeId;
+    resumeIdInput.dataset.initialValue = initialResumeId;
+  }
   renderNotifyTriggerChips("live-sess-notify-chips", sess.notify_on || DEFAULT_NOTIFY_ON);
   const spawnSection = document.getElementById("live-sess-spawn-profiles-section");
   const isSubAgent = (sess.spawn_depth || 0) > 0 || Boolean(sess.parent_session_id);
@@ -1522,6 +1551,14 @@ export async function saveSessionSettings(applyAction = false) {
   const autoApproveSection = document.getElementById("live-sess-auto-approve-tools-section");
   if (autoApproveSection && autoApproveSection.style.display !== "none") {
     patchBody.auto_approve_tools = collectAutoApproveToolsChecklist("live-sess-auto-approve-tools-list");
+  }
+  const resumeIdInput = document.getElementById("live-sess-resume-id");
+  if (resumeIdInput) {
+    const nextResumeId = resumeIdInput.value.trim();
+    const initialResumeId = resumeIdInput.dataset.initialValue ?? "";
+    if (nextResumeId !== initialResumeId) {
+      patchBody.resume_id = nextResumeId;
+    }
   }
   await api(`/api/v1/sessions/${sessId}/settings`, {
     method: "PATCH",

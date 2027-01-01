@@ -1426,6 +1426,156 @@ async fn patch_session_settings_normalizes_and_persists_auto_approve_tools(
 }
 
 #[tokio::test]
+async fn patch_session_settings_updates_clears_and_validates_resume_id(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("resume-id-settings", AuthConfig::default())?;
+
+    let set_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": "  abc-123-def  "
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(set_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let read_resume_id = |app: Arc<AppState>, sid: SessionId| async move {
+        app.read_state_async(move |g| {
+            g.sessions()
+                .iter()
+                .find(|s| s.id == sid)
+                .and_then(|s| s.resume_id.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))
+    };
+    assert_eq!(
+        read_resume_id(h.app.clone(), h.session_id).await?,
+        Some("abc-123-def".to_owned())
+    );
+
+    let omit_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "supports_image_paste": true
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(omit_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        read_resume_id(h.app.clone(), h.session_id).await?,
+        Some("abc-123-def".to_owned())
+    );
+
+    let too_long_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": "a".repeat(257)
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(too_long_req).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let ctrl_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": "abc\n123"
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(ctrl_req).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let boundary = "b".repeat(256);
+    let boundary_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": boundary
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(boundary_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        read_resume_id(h.app.clone(), h.session_id).await?,
+        Some(boundary)
+    );
+
+    let clear_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": ""
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(clear_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(read_resume_id(h.app.clone(), h.session_id).await?, None);
+
+    let archived_meta = h
+        .app
+        .read_state_async(move |g| g.sessions().iter().find(|s| s.id == h.session_id).cloned())
+        .await
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or("missing session")?;
+    let archived_id = SessionId(Uuid::new_v4());
+    let mut archived_session = archived_meta.clone();
+    archived_session.id = archived_id;
+    {
+        let mut guard = h.app.archives.lock().map_err(|_| "archive lock poisoned")?;
+        guard.add(cockpit_core::ArchivedSession {
+            session: cockpit_core::RecoverableSession::from(&archived_session),
+            workspace_name: "ws".to_owned(),
+            navigation_context_name: None,
+            archived_at: 1_700_000_000,
+            archived_from: cockpit_core::ArchivedFrom::Live,
+        })?;
+    }
+    let arch_set_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", archived_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "resume_id": "arch-resume-42"
+        }))?))?;
+    assert_eq!(
+        h.router.clone().oneshot(arch_set_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    let saved_arch = h
+        .app
+        .archives
+        .lock()
+        .map_err(|_| "archive lock poisoned")?
+        .get(archived_id)
+        .and_then(|e| e.session.resume_id.clone());
+    assert_eq!(saved_arch, Some("arch-resume-42".to_owned()));
+    Ok(())
+}
+
+#[tokio::test]
 async fn permission_grant_scope_ignored_for_non_allow_and_stale_rev_rejected(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let h = build_harness("perm-deny-grant", AuthConfig::default())?;

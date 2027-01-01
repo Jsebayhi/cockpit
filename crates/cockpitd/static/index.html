@@ -997,6 +997,17 @@
         <button type="button" class="settings-tab" data-action="session-settings-tab" data-arg="launch">🚀 Launch &amp; Env</button>
       </div>
       <div id="session-settings-pane-runtime" class="settings-tab-pane active">
+        <div id="live-sess-detected-info" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px;font-size:12px">
+          <div style="font-weight:600;color:var(--text)">Detected Session Info</div>
+          <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--muted)">Kind</span><span id="live-sess-info-kind" style="font-family:monospace"></span></div>
+          <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--muted)">Working Dir</span><span id="live-sess-info-cwd" style="font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:340px"></span></div>
+          <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--muted)">Resume Readiness</span><span id="live-sess-info-readiness" style="font-family:monospace"></span></div>
+          <div id="live-sess-info-tmux-row" style="display:none;justify-content:space-between;gap:8px"><span style="color:var(--muted)">Tmux Target</span><span id="live-sess-info-tmux" style="font-family:monospace"></span></div>
+        </div>
+        <div class="field">
+          <label for="live-sess-resume-id">Resume ID (optional manual override)</label>
+          <input id="live-sess-resume-id" maxlength="256" placeholder="Auto-detected if empty" />
+        </div>
         <div id="live-sess-notify-chips"></div>
         <div id="live-sess-spawn-profiles-section" class="field">
           <label>Allowed Sub-Agent Profiles (ACP)</label>

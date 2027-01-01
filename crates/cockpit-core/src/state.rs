@@ -1192,6 +1192,36 @@ impl CockpitState {
         })
     }
 
+    pub fn set_session_resume_id(
+        &mut self,
+        session_id: SessionId,
+        resume_id: Option<String>,
+    ) -> Result<(), DomainError> {
+        let normalized = resume_id.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.resume_id = normalized;
+            return Ok(());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.resume_id = normalized;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
     pub fn add_session_auto_approve_tool(
         &mut self,
         session_id: SessionId,

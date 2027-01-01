@@ -157,6 +157,28 @@ impl ArchiveStore {
         Ok(true)
     }
 
+    pub fn update_resume_id(
+        &mut self,
+        id: SessionId,
+        resume_id: Option<String>,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        entry.session.resume_id = resume_id.and_then(|s| {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        });
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
     /// Searches archived sessions using case-insensitive multi-token matching and pagination.
     #[must_use]
     pub fn search(
