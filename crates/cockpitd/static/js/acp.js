@@ -1,5 +1,12 @@
 import { store, isMobileViewport } from "./state.js";
-import { ACP_LIFECYCLE_TIMEOUT_MS, api, getActiveSession, setClientSession } from "./api.js";
+import {
+  ACP_LIFECYCLE_TIMEOUT_MS,
+  api,
+  getActiveSession,
+  setClientSession,
+  switchToSession,
+} from "./api.js";
+import { flushUnsavedEditorChanges } from "./split-markdown.js";
 import { openForkSessionModal, openSessionWizard } from "./modals.js";
 import {
   initAcpMobileKeybar,
@@ -51,6 +58,7 @@ const acpState = {
   sessionId: null,
   eventSource: null,
   snapshotAbortCtrl: null,
+  snapshotSeq: 0,
   loadingSnapshot: false,
   reconnectTimer: null,
   reconnectDelay: 500,
@@ -351,9 +359,9 @@ function renderSubagentsBar() {
   if (parent) {
     const btn = el("button", "acp-subagent-pill parent", `← Parent: ${parent.name}`);
     btn.type = "button";
-    btn.addEventListener("click", () => {
-      setClientSession(parent.id);
-      window.dispatchEvent(new CustomEvent("cockpit:refresh-state"));
+    btn.addEventListener("click", async () => {
+      await flushUnsavedEditorChanges();
+      await switchToSession(parent.id);
     });
     bar.appendChild(btn);
   }
@@ -361,9 +369,9 @@ function renderSubagentsBar() {
     const status = child.agent_status || (child.alive ? "running" : "stopped");
     const btn = el("button", `acp-subagent-pill status-${status}`, `🤖 ${child.name} · ${String(status).replace(/_/g, " ")}`);
     btn.type = "button";
-    btn.addEventListener("click", () => {
-      setClientSession(child.id);
-      window.dispatchEvent(new CustomEvent("cockpit:refresh-state"));
+    btn.addEventListener("click", async () => {
+      await flushUnsavedEditorChanges();
+      await switchToSession(child.id);
     });
     bar.appendChild(btn);
   }
@@ -1140,22 +1148,24 @@ function connectEventStream(sessionId, isReconnect = false) {
 }
 
 export async function loadAcpSnapshot(sessionId, opts = {}) {
-  if (!sessionId) return;
+  if (!sessionId) return "aborted";
   abortPendingSnapshot();
+  const reqSeq = ++acpState.snapshotSeq;
   const ctrl = new AbortController();
   acpState.snapshotAbortCtrl = ctrl;
   acpState.loadingSnapshot = !opts.background;
+  const timeoutMs = opts.background ? 4000 : 15000;
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     ctrl.abort();
-  }, 15000);
+  }, timeoutMs);
   try {
     const snap = await api(`/api/v1/sessions/${sessionId}/acp/snapshot`, {
       signal: ctrl.signal,
       timeoutMs: 0,
     });
-    if (acpState.sessionId !== sessionId) return;
+    if (acpState.sessionId !== sessionId || acpState.snapshotSeq !== reqSeq) return "aborted";
     acpState.snapshot = snap;
     acpState.items = [];
     acpState.lastSeq = 0;
@@ -1180,12 +1190,17 @@ export async function loadAcpSnapshot(sessionId, opts = {}) {
     renderTimelineItems();
     renderPermissionDock();
     syncAcpHeaderControls();
+    return "ok";
   } catch (err) {
-    if ((ctrl.signal.aborted && !timedOut) || acpState.sessionId !== sessionId) return;
-    if (opts.background && acpState.items.length > 0) return;
-    const msg = timedOut ? "Request timed out after 15s" : err.message;
+    if ((ctrl.signal.aborted && !timedOut) || acpState.sessionId !== sessionId || acpState.snapshotSeq !== reqSeq) {
+      return "aborted";
+    }
+    if (opts.background && acpState.items.length > 0) return "error";
+    const secs = Math.round(timeoutMs / 1000);
+    const msg = timedOut ? `Request timed out after ${secs}s` : err.message;
     acpState.items = [{ kind: "note", text: `Unable to load ACP session: ${msg}`, isError: true }];
     renderTimelineItems();
+    return "error";
   } finally {
     clearTimeout(timer);
     if (acpState.snapshotAbortCtrl === ctrl) {
@@ -1325,8 +1340,9 @@ export function onAcpSessionChanged(sess, force = false) {
     renderTimelineItems();
     renderPermissionDock();
     syncAcpHeaderControls();
-    loadAcpSnapshot(sess.id, { background: true }).then(() => {
-      if (acpState.sessionId === sess.id) connectEventStream(sess.id, false);
+    loadAcpSnapshot(sess.id, { background: true }).then((outcome) => {
+      if (acpState.sessionId !== sess.id || outcome === "aborted") return;
+      connectEventStream(sess.id, outcome === "error");
     });
     return;
   }
@@ -1348,8 +1364,9 @@ export function onAcpSessionChanged(sess, force = false) {
   renderLoadingTimeline(sess);
   renderPermissionDock();
   syncAcpHeaderControls();
-  loadAcpSnapshot(sess.id).then(() => {
-    if (acpState.sessionId === sess.id) connectEventStream(sess.id, false);
+  loadAcpSnapshot(sess.id).then((outcome) => {
+    if (acpState.sessionId !== sess.id || outcome === "aborted") return;
+    connectEventStream(sess.id, outcome === "error");
   });
 }
 
@@ -1376,10 +1393,16 @@ export function deactivateAcpSession() {
   renderPermissionDock();
 }
 
+export function invalidateAcpCache(sessionId) {
+  if (sessionId) acpSessionCache.delete(sessionId);
+}
+
 export function handleGlobalAcpPermissionEvent(ev) {
   if (!ev || !ev.session_id) return;
   if (acpState.sessionId === ev.session_id) {
     loadAcpSnapshot(ev.session_id);
+  } else {
+    acpSessionCache.delete(ev.session_id);
   }
 }
 

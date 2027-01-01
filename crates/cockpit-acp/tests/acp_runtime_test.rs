@@ -1664,3 +1664,79 @@ done
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn orphaned_pending_permission_is_cancelled_on_turn_end(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("orphan-perm-turn-end")?;
+    let script_path = tmp.path().join("mock_orphan_perm.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-orphan-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":901,"method":"session/request_permission","params":{"toolCall":{"title":"Run ls"},"options":[{"optionId":"allow_once","name":"Allow"},{"optionId":"deny","name":"Deny"}]}}\n'
+      sleep 0.1
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let args = AcpSpawnArgs {
+        session_id: SessionId::new(),
+        command: "agy".to_owned(),
+        cwd: tmp.path().to_path_buf(),
+        env: HashMap::new(),
+        args: vec!["acp".to_owned()],
+        transcripts_dir: tmp.path().join("transcripts"),
+        resume_acp_session_id: None,
+        fork_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        auto_approve_tools: Vec::new(),
+        notify_cb: None,
+        on_exit: None,
+    };
+
+    let (handle, _) = AcpHandle::spawn_with_command(args, cmd).await?;
+    handle.send_prompt("trigger orphan permission").await?;
+
+    let mut cleared_after_turn_end = false;
+    for _ in 0..80 {
+        let snap = handle.snapshot().await;
+        let saw_turn_end = snap.recent_events.iter().any(|e| e.kind == "turn_end");
+        let saw_cancelled = snap.recent_events.iter().any(|e| {
+            e.kind == "permission_resolved"
+                && e.payload.get("outcome").and_then(|v| v.as_str()) == Some("cancelled")
+        });
+        if saw_turn_end && saw_cancelled && snap.pending_permissions.is_empty() {
+            cleared_after_turn_end = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    assert!(
+        cleared_after_turn_end,
+        "expected orphaned pending permission to be cancelled when turn ended"
+    );
+    handle.shutdown().await;
+    Ok(())
+}

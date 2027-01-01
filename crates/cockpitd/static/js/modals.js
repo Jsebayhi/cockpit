@@ -1528,7 +1528,8 @@ export async function saveSessionSettings(applyAction = false) {
     body: JSON.stringify(patchBody),
   });
   if (autoApproveSection && autoApproveSection.style.display !== "none") {
-    const { syncPendingPermissionsFromSnapshot } = await import("./acp.js");
+    const { invalidateAcpCache, syncPendingPermissionsFromSnapshot } = await import("./acp.js");
+    invalidateAcpCache(sessId);
     syncPendingPermissionsFromSnapshot(sessId);
   }
   if (sessionSettingsEnvLoaded) {

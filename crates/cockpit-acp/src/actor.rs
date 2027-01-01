@@ -2823,6 +2823,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                         }
                     }
                 } else {
+                    handle.cancel_all_pending_permissions().await;
                     handle.sync_shim_meta().await;
                 }
             }
