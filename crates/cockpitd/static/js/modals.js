@@ -1202,8 +1202,7 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
         if (seq !== state.testSeq) return;
         const kind = res?.decision?.kind || "prompt";
         const matched = res?.matched_rule ? ` (${res.matched_rule})` : "";
-        const hb = res?.hard_blocked ? " [safety block]" : "";
-        state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${hb}`;
+        state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}`;
         if (state.testOutEl?.isConnected) {
           state.testOutEl.style.display = "";
           state.testOutEl.textContent = state.draftTestResult;

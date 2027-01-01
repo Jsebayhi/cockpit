@@ -110,8 +110,6 @@ pub struct PendingPermissionView {
     pub default_prefix_len: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggested_rules: Vec<String>,
-    #[serde(default)]
-    pub shell_hard_blocked: bool,
 }
 
 #[must_use]
@@ -292,7 +290,6 @@ fn populate_shell_fields(view: &mut PendingPermissionView, raw_cmd: Option<&str>
         .into_iter()
         .map(|r| redact_sensitive(&r))
         .collect();
-    view.shell_hard_blocked = suggestion.hard_blocked;
 }
 
 enum PermissionRuleDecision {
@@ -2352,7 +2349,6 @@ impl AcpHandle {
             shell_tokens: Vec::new(),
             default_prefix_len: 0,
             suggested_rules: Vec::new(),
-            shell_hard_blocked: false,
         };
 
         enum PermissionRequestOutcome {
@@ -3924,7 +3920,6 @@ mod tests {
                     shell_tokens: Vec::new(),
                     default_prefix_len: 0,
                     suggested_rules: Vec::new(),
-                    shell_hard_blocked: false,
                 },
                 allowed_option_ids: Vec::new(),
             }],

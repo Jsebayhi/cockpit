@@ -1745,7 +1745,7 @@ async fn get_acp_permissions_lists_and_clears_pending_requests(
 }
 
 #[tokio::test]
-async fn post_acp_policy_evaluate_handles_rules_and_hard_blocks(
+async fn post_acp_policy_evaluate_handles_rules_and_precedence(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let h = build_harness("policy-eval", AuthConfig::default())?;
 
@@ -1796,29 +1796,37 @@ async fn post_acp_policy_evaluate_handles_rules_and_hard_blocks(
         Some(&json!("auto_reject"))
     );
 
-    let hard_block = eval(json!({
+    let explicit_python = eval(json!({
         "command": "python3 script.py",
         "rules": ["shell:python3"]
     }))
     .await?;
     assert_eq!(
-        hard_block.get("decision").and_then(|d| d.get("kind")),
-        Some(&json!("prompt"))
+        explicit_python.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("auto_approve"))
     );
-    assert_eq!(hard_block.get("hard_blocked"), Some(&json!(true)));
 
-    let coarse_hard_block = eval(json!({
+    let coarse_python = eval(json!({
         "command": "python3.12 script.py",
         "rules": ["shell"]
     }))
     .await?;
     assert_eq!(
-        coarse_hard_block
+        coarse_python.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("auto_approve"))
+    );
+
+    let ask_overrides_coarse = eval(json!({
+        "command": "python3 script.py",
+        "rules": ["shell", "?shell:python3"]
+    }))
+    .await?;
+    assert_eq!(
+        ask_overrides_coarse
             .get("decision")
             .and_then(|d| d.get("kind")),
         Some(&json!("prompt"))
     );
-    assert_eq!(coarse_hard_block.get("hard_blocked"), Some(&json!(true)));
 
     Ok(())
 }

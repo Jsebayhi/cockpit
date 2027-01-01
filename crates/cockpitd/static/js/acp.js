@@ -946,7 +946,7 @@ function getPermDraft(perm, activeSess) {
     ? getValidatedProfileId(activeSess.profile_id, profiles)
     : "";
   const draft = {
-    mode: perm.shell_hard_blocked ? "deny" : "allow",
+    mode: "allow",
     prefixLen: defaultLen,
     editingPrefix: false,
     customPrefix: tokens.slice(0, defaultLen).join(" "),
@@ -1008,16 +1008,9 @@ function computeSaveButtonMeta(perm, draft, allowOpt) {
     };
   }
   if (draft.mode === "ask") {
-    const denyOpt = findDenyOption(perm.options || []);
     return {
       cls: "ask",
-      label: perm.shell_hard_blocked
-        ? denyOpt
-          ? "Deny once & save Ask"
-          : "Cancel & save Ask"
-        : allowOpt
-          ? "Allow once & save Ask"
-          : "Cancel & save Ask",
+      label: allowOpt ? "Allow once & save Ask" : "Cancel & save Ask",
       disabled: acpState.permSubmitting || missingProfile,
     };
   }
@@ -1056,10 +1049,7 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
   errEl.style.color = "var(--err, #ef4444)";
 
   const syncInlineFeedback = () => {
-    if (perm.shell_hard_blocked && isShell) {
-      warnEl.style.display = "";
-      warnEl.textContent = "Safety blocklist: interpreters, wrappers, or override flags cannot be saved as Allow rules.";
-    } else if (isSingleTokenBroadAllow(perm, draft)) {
+    if (isSingleTokenBroadAllow(perm, draft)) {
       warnEl.style.display = "";
       warnEl.textContent = "Broad 1-token allow rule matches every subcommand. Tap Save again to confirm.";
     } else {
@@ -1144,10 +1134,6 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, sav
     for (const m of modes) {
       const b = el("button", `acp-perm-seg-btn ${m.id}${draft.mode === m.id ? " active" : ""}`, m.label);
       b.type = "button";
-      if (m.id === "allow" && perm.shell_hard_blocked) {
-        b.disabled = true;
-        b.title = "Blocked by safety policy; use Ask or Deny rule instead";
-      }
       b.addEventListener("click", () => {
         draft.mode = m.id;
         draft.broadConfirmed = false;
@@ -1248,7 +1234,7 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   if (grantRule) {
     payload.grant_rule = grantRule;
   }
-  if (isShell && (draft.mode === "deny" || (draft.mode === "ask" && perm.shell_hard_blocked))) {
+  if (isShell && draft.mode === "deny") {
     if (denyOpt) {
       payload.outcome = "selected";
       payload.option_id = denyOpt.option_id;
