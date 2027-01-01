@@ -22,6 +22,7 @@ pub struct AcpSessionLaunch {
     pub env: HashMap<String, String>,
     pub resume_acp_session_id: Option<String>,
     pub fork_acp_session_id: Option<String>,
+    pub auto_approve_tools: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -204,6 +205,7 @@ impl AcpRuntime {
             default_model: launch.config.default_model,
             default_mode: launch.config.default_mode,
             default_thought_level: launch.config.default_thought_level,
+            auto_approve_tools: launch.auto_approve_tools,
         };
         let shim_cfg = self.shim.lock().ok().and_then(|g| g.clone());
         let (handle, warnings) = if let Some((shim_dir, shim_exe)) = shim_cfg {

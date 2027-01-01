@@ -359,6 +359,9 @@ export function openSessionWizard(preferredWsId = null, preferredCtxId = null) {
     writeAgentBehaviorFields("sess-agent", null);
     renderNotifyTriggerChips("sess-notify-chips", DEFAULT_NOTIFY_ON);
     renderSpawnProfilesChecklist("sess-spawn-profiles-list", []);
+    renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", []);
+    const profIdEl = document.getElementById("sess-profile-id");
+    if (profIdEl) profIdEl.value = "";
     const acpModel = document.getElementById("sess-acp-model");
     const acpMode = document.getElementById("sess-acp-mode");
     const acpThought = document.getElementById("sess-acp-thought");
@@ -545,6 +548,9 @@ export function applyPreset(preset) {
   writeAgentBehaviorFields("sess-agent", preset.agent);
   renderNotifyTriggerChips("sess-notify-chips", preset.notify_on || DEFAULT_NOTIFY_ON);
   renderSpawnProfilesChecklist("sess-spawn-profiles-list", preset.allowed_spawn_profiles || []);
+  renderAutoApproveToolsChecklist("sess-auto-approve-tools-list", preset.auto_approve_tools || []);
+  const profIdEl = document.getElementById("sess-profile-id");
+  if (profIdEl) profIdEl.value = preset.id || "";
   if (preset.default_dir) {
     document.getElementById("sess-workdir").value = preset.default_dir;
   } else {
@@ -989,6 +995,34 @@ export function setProfileFormKind(kind) {
   toggleDisplay(document.getElementById("prof-agent-details"), isAcp);
 }
 
+const AUTO_APPROVE_TOOL_KINDS = ["read", "edit", "search", "shell", "subagent", "other"];
+
+function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
+  const list = document.getElementById(containerId);
+  if (!list) return;
+  list.innerHTML = "";
+  const selected = new Set(Array.isArray(selectedKinds) ? selectedKinds : []);
+  for (const kind of AUTO_APPROVE_TOOL_KINDS) {
+    const row = document.createElement("label");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;min-height:36px;padding:4px 0";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = kind;
+    cb.checked = selected.has(kind);
+    const span = document.createElement("span");
+    span.textContent = kind;
+    row.appendChild(cb);
+    row.appendChild(span);
+    list.appendChild(row);
+  }
+}
+
+function collectAutoApproveToolsChecklist(containerId) {
+  const list = document.getElementById(containerId);
+  if (!list) return [];
+  return Array.from(list.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+}
+
 function renderSpawnProfilesChecklist(containerId, selectedIds) {
   const list = document.getElementById(containerId);
   if (!list) return;
@@ -1053,6 +1087,7 @@ export function openProfileForm(profile) {
     renderNotifyTriggerChips("prof-notify-chips", profile.notify_on || DEFAULT_NOTIFY_ON);
     for (const [k, v] of Object.entries(profile.env || {})) addEnvRow("prof-env-rows", k, v);
     renderSpawnProfilesChecklist("prof-spawn-profiles-list", profile.allowed_spawn_profiles || []);
+    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", profile.auto_approve_tools || []);
     setProfileFormKind(kind);
   } else {
     editIdEl.dataset.acp = "";
@@ -1075,6 +1110,7 @@ export function openProfileForm(profile) {
     writeAgentBehaviorFields("prof-agent", null);
     renderNotifyTriggerChips("prof-notify-chips", DEFAULT_NOTIFY_ON);
     renderSpawnProfilesChecklist("prof-spawn-profiles-list", []);
+    renderAutoApproveToolsChecklist("prof-auto-approve-tools-list", []);
     setProfileFormKind("tmux");
   }
 }
@@ -1118,6 +1154,7 @@ export async function saveProfileForm() {
     agent: readAgentBehaviorFields("prof-agent"),
     notify_on: readNotifyTriggerChips("prof-notify-chips"),
     allowed_spawn_profiles: collectSpawnProfilesChecklist("prof-spawn-profiles-list"),
+    auto_approve_tools: collectAutoApproveToolsChecklist("prof-auto-approve-tools-list"),
   };
   if (!payload.name) { alert("Profile name is required."); return; }
   if (editId) {
@@ -1200,6 +1237,8 @@ export async function submitSession() {
   const topCommand = kind === "acp" ? "" : command;
   const topArgs = kind === "acp" ? [] : args;
   const allowed_spawn_profiles = collectSpawnProfilesChecklist("sess-spawn-profiles-list");
+  const auto_approve_tools = collectAutoApproveToolsChecklist("sess-auto-approve-tools-list");
+  const profile_id = document.getElementById("sess-profile-id")?.value.trim() || null;
 
   sessionSubmitInFlight = true;
   const btn = document.getElementById("btn-submit-session");
@@ -1213,13 +1252,13 @@ export async function submitSession() {
       const pname = document.getElementById("save-profile-name").value.trim() || name;
       await api("/api/v1/profiles", {
         method: "POST",
-        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, allowed_spawn_profiles }),
+        body: JSON.stringify({ name: pname, icon: kind === "acp" ? "✦" : "⚡", kind, acp, command: topCommand, args: topArgs, default_dir: working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, allowed_spawn_profiles, auto_approve_tools }),
       });
     }
     const created = await api("/api/v1/sessions", {
       method: "POST",
       timeoutMs: ACP_LIFECYCLE_TIMEOUT_MS,
-      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id, allowed_spawn_profiles }),
+      body: JSON.stringify({ workspace_id, kind, acp, name, command: topCommand, args: topArgs, label, working_dir, env, mouse_mode, supports_image_paste, image_paste_mode, agent, notify_on, navigation_context_id, clone_from_context_id, allowed_spawn_profiles, auto_approve_tools, profile_id }),
     });
     if (created && created.session_id) {
       setClientSession(created.session_id);
@@ -1285,6 +1324,14 @@ export async function openSessionSettingsModalFor(sessionId, kind = "live", init
   }
   if (!isSubAgent) {
     renderSpawnProfilesChecklist("live-sess-spawn-profiles-list", sess.allowed_spawn_profiles || []);
+  }
+  const autoApproveSection = document.getElementById("live-sess-auto-approve-tools-section");
+  const isAcpSessForTools = sess.kind === "acp";
+  if (autoApproveSection) {
+    autoApproveSection.style.display = isAcpSessForTools ? "" : "none";
+  }
+  if (isAcpSessForTools) {
+    renderAutoApproveToolsChecklist("live-sess-auto-approve-tools-list", sess.auto_approve_tools || []);
   }
   document.getElementById("live-sess-image-paste").checked = Boolean(sess.supports_image_paste);
   document.getElementById("live-sess-image-paste-mode").value = sess.image_paste_mode || "auto";
@@ -1472,10 +1519,18 @@ export async function saveSessionSettings(applyAction = false) {
   if (spawnSection && spawnSection.style.display !== "none") {
     patchBody.allowed_spawn_profiles = collectSpawnProfilesChecklist("live-sess-spawn-profiles-list");
   }
+  const autoApproveSection = document.getElementById("live-sess-auto-approve-tools-section");
+  if (autoApproveSection && autoApproveSection.style.display !== "none") {
+    patchBody.auto_approve_tools = collectAutoApproveToolsChecklist("live-sess-auto-approve-tools-list");
+  }
   await api(`/api/v1/sessions/${sessId}/settings`, {
     method: "PATCH",
     body: JSON.stringify(patchBody),
   });
+  if (autoApproveSection && autoApproveSection.style.display !== "none") {
+    const { syncPendingPermissionsFromSnapshot } = await import("./acp.js");
+    syncPendingPermissionsFromSnapshot(sessId);
+  }
   if (sessionSettingsEnvLoaded) {
     const env = collectEnvRows("live-sess-env-rows");
     await api(`/api/v1/sessions/${sessId}/env`, {

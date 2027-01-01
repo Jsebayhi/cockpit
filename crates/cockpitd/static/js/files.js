@@ -131,7 +131,8 @@ export function renderAllWorkspacesView() {
         const activeLocal = getActiveSession();
         row.className = "ws-sess-row" + (activeLocal && s.id === activeLocal.id ? " active" : "");
         const tabCount = s.navigation?.tabs?.length || 0;
-        row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span><span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
+        const childBadge = s.parent_session_id ? `<span class="ws-sess-child-badge" title="Sub-agent session">↳</span>` : "";
+        row.innerHTML = `<span style="display:flex;align-items:center;gap:6px"><span class="dot ${s.alive ? "ok" : "err"}"></span>${childBadge}<span>${escapeHtml(s.name)}</span></span><span style="font-size:11px;color:var(--muted)">${tabCount} tabs</span>`;
         row.onclick = async () => {
           setClientSession(s.id);
           saveNavCtxId(s.workspace_id, s.navigation_context_id);

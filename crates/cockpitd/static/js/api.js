@@ -38,7 +38,9 @@ export async function api(path, opts = {}) {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(body.error || res.statusText);
+    const err = new Error(body.error || res.statusText);
+    err.status = res.status;
+    throw err;
   }
   if (res.status === 204 || res.status === 202) return null;
   const text = await res.text();

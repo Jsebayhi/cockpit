@@ -332,6 +332,7 @@
               <select id="acp-mode-select" class="acp-pill-select" data-change-action="acp-config-mode" title="ACP Mode" style="display:none"></select>
               <select id="acp-thought-select" class="acp-pill-select" data-change-action="acp-config-thought" title="Thought Level" style="display:none"></select>
               <span id="acp-token-pill" class="acp-token-pill" style="display:none"></span>
+              <button type="button" id="acp-auto-approve-pill" class="acp-token-pill" data-action="open-session-settings" title="Auto-approved tool kinds (click to manage)" style="display:none"></button>
             </div>
             <button type="button" id="btn-whiteboard" class="icon-btn" style="display:none;align-items:center" data-action="toggle-whiteboard" title="Open Session Whiteboard (Alt+Shift+B)">🎨 Board<span id="wb-btn-badge" class="wb-btn-badge"></span></button>
             <button type="button" id="btn-session-settings" class="icon-btn" data-action="open-session-settings" title="Session Settings (Alerts &amp; Agent)">⚙️</button>
@@ -375,6 +376,7 @@
           </div>
           <div id="acp-mob-hud" class="acp-mob-hud" role="region" aria-label="Session status"></div>
           <div id="acp-plan-strip" class="acp-plan-strip" hidden></div>
+          <div id="acp-subagents-bar" class="acp-subagents-bar" hidden></div>
           <button type="button" id="acp-earlier-banner" class="acp-earlier-banner" data-action="acp-load-earlier" hidden>↑ Load earlier turns</button>
           <div class="acp-timeline-wrap">
             <div id="acp-timeline" class="acp-timeline"></div>
@@ -795,6 +797,12 @@
         <div id="sess-spawn-profiles-list" class="spawn-profiles-checklist"></div>
         <div class="hint">Pre-filled from the selected profile. Only checked ACP profiles can be spawned by this session via <code>cockpitd ctl</code>.</div>
       </div>
+      <input type="hidden" id="sess-profile-id" />
+      <div id="sess-auto-approve-tools-section" class="field">
+        <label>Auto-Approved Tool Kinds (ACP)</label>
+        <div id="sess-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
+        <div class="hint">Pre-filled from the selected profile. Checked tool kinds run without permission prompts in this session.</div>
+      </div>
       <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
         <input type="checkbox" id="chk-save-profile" data-change-action="save-profile-toggle" />
         Save configuration as reusable profile preset
@@ -859,6 +867,11 @@
           <label>Allowed Sub-Agent Profiles (ACP)</label>
           <div id="prof-spawn-profiles-list" style="display:flex;flex-direction:column;gap:4px;max-height:180px;overflow-y:auto"></div>
           <div style="font-size:11px;color:var(--muted)">Default-deny: leave empty to disable sub-agent spawning for this profile.</div>
+        </div>
+        <div class="field" id="prof-auto-approve-tools-section">
+          <label>Auto-Approved Tool Kinds (ACP)</label>
+          <div id="prof-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
+          <div style="font-size:11px;color:var(--muted)">Checked tool kinds run automatically without permission prompts for sessions using this profile.</div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="prof-mouse" checked />
@@ -980,6 +993,11 @@
           <label>Allowed Sub-Agent Profiles (ACP)</label>
           <div id="live-sess-spawn-profiles-list" class="spawn-profiles-checklist"></div>
           <div class="hint">Changes take effect immediately on live sessions (sessions launched before this upgrade require one restart/resume to receive <code>COCKPIT_CAP_SOCKET</code>).</div>
+        </div>
+        <div id="live-sess-auto-approve-tools-section" class="field" style="display:none">
+          <label>Auto-Approved Tool Kinds (ACP)</label>
+          <div id="live-sess-auto-approve-tools-list" class="spawn-profiles-checklist"></div>
+          <div class="hint">Checked tool kinds are approved immediately without waiting for prompts.</div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" id="live-sess-image-paste" />

@@ -171,6 +171,7 @@ fn make_acp_profile(id: ProfileId, name: &str, script_path: &Path) -> SessionPro
         agent: AgentBehavior::default(),
         notify_on: Vec::new(),
         allowed_spawn_profiles: Vec::new(),
+        auto_approve_tools: Vec::new(),
     }
 }
 
@@ -191,6 +192,7 @@ fn make_tmux_profile(id: ProfileId, name: &str) -> SessionProfile {
         agent: AgentBehavior::default(),
         notify_on: Vec::new(),
         allowed_spawn_profiles: Vec::new(),
+        auto_approve_tools: Vec::new(),
     }
 }
 

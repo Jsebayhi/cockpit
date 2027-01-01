@@ -470,6 +470,23 @@ pub struct SessionProfile {
     pub notify_on: Vec<AttentionState>,
     #[serde(default)]
     pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default)]
+    pub auto_approve_tools: Vec<String>,
+}
+
+pub const AUTO_APPROVE_TOOL_KINDS: &[&str] =
+    &["read", "edit", "search", "shell", "subagent", "other"];
+
+#[must_use]
+pub fn normalize_auto_approve_tools(raw: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let lower = item.trim().to_ascii_lowercase();
+        if AUTO_APPROVE_TOOL_KINDS.contains(&lower.as_str()) && !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
 }
 
 /// Live-editable runtime settings for a running session (excluding startup-only `start_extra_argv`).
@@ -537,6 +554,10 @@ pub struct SessionMetadata {
     pub notify_on: Vec<AttentionState>,
     #[serde(default)]
     pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default)]
+    pub auto_approve_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<SessionId>,
     #[serde(default)]
@@ -583,6 +604,10 @@ pub struct RecoverableSession {
     pub notify_on: Vec<AttentionState>,
     #[serde(default)]
     pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default)]
+    pub auto_approve_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<SessionId>,
     #[serde(default)]
@@ -616,6 +641,8 @@ impl From<&SessionMetadata> for RecoverableSession {
             resume_id: meta.resume_id.clone(),
             notify_on: meta.notify_on.clone(),
             allowed_spawn_profiles: meta.allowed_spawn_profiles.clone(),
+            auto_approve_tools: meta.auto_approve_tools.clone(),
+            profile_id: meta.profile_id,
             parent_session_id: meta.parent_session_id,
             spawn_depth: meta.spawn_depth,
             spawn_state: meta.spawn_state,

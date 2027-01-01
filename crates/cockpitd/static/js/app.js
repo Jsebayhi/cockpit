@@ -671,6 +671,9 @@ if ("serviceWorker" in navigator) {
   window.addEventListener("cockpit:open-file", (ev) => {
     if (ev.detail && ev.detail.path) openTerminalFileLink(ev.detail.path);
   });
+  window.addEventListener("cockpit:refresh-state", () => {
+    refreshState();
+  });
   await refreshState();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) flushUnsavedEditorChanges();

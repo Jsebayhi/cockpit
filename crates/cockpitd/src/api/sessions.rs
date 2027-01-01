@@ -157,6 +157,10 @@ pub struct CreateSessionRequest {
     pub env: HashMap<String, String>,
     #[serde(default)]
     pub allowed_spawn_profiles: Vec<cockpit_core::ProfileId>,
+    #[serde(default)]
+    pub auto_approve_tools: Vec<String>,
+    #[serde(default)]
+    pub profile_id: Option<cockpit_core::ProfileId>,
     pub mouse_mode: Option<bool>,
     pub supports_image_paste: Option<bool>,
     pub image_paste_mode: Option<ImagePasteMode>,
@@ -196,6 +200,8 @@ pub async fn create_session(
             allowed_spawn_profiles.push(pid);
         }
     }
+    let auto_approve_tools = cockpit_core::normalize_auto_approve_tools(req.auto_approve_tools);
+    let profile_id_for_save = req.profile_id;
 
     let workspace_id = WorkspaceId(req.workspace_id);
     let requested_ctx_id = req.navigation_context_id.map(NavigationContextId);
@@ -285,6 +291,7 @@ pub async fn create_session(
                 env: env_for_launch,
                 resume_acp_session_id: None,
                 fork_acp_session_id: None,
+                auto_approve_tools: auto_approve_tools.clone(),
             })
             .await
         {
@@ -336,6 +343,8 @@ pub async fn create_session(
                     Some(acp_session_id),
                 )?;
                 staged.set_session_allowed_spawn_profiles(session_id, allowed_for_save)?;
+                staged.set_session_auto_approve_tools(session_id, auto_approve_tools)?;
+                staged.set_session_profile_id(session_id, profile_id_for_save)?;
                 Ok(())
             })
             .await;
@@ -573,6 +582,8 @@ pub struct SessionRuntimeSettingsRequest {
     pub notify_on: Option<Vec<AttentionState>>,
     #[serde(default)]
     pub allowed_spawn_profiles: Option<Vec<ProfileId>>,
+    #[serde(default)]
+    pub auto_approve_tools: Option<Vec<String>>,
 }
 
 fn dedup_profile_ids(raw: Vec<ProfileId>) -> Vec<ProfileId> {
@@ -604,6 +615,10 @@ pub async fn update_session_settings(
     }
     let notify_on_req = req.notify_on.clone().map(normalize_notify_on).transpose()?;
     let allowed_spawn_req = req.allowed_spawn_profiles.clone().map(dedup_profile_ids);
+    let auto_approve_req = req
+        .auto_approve_tools
+        .clone()
+        .map(cockpit_core::normalize_auto_approve_tools);
     if let Some(ref globs) = req.detect_fd_globs {
         if globs.len() > 16 || globs.iter().any(|s| s.len() > 256) {
             return Err(ApiError::new(
@@ -632,9 +647,16 @@ pub async fn update_session_settings(
     let req_state = req.clone();
     let notify_state = notify_on_req.clone();
     let allowed_state = allowed_spawn_req.clone();
+    let auto_approve_state = auto_approve_req.clone();
+    struct LiveRuntimeUpdate {
+        spawn_depth: u8,
+        allowed_spawn_profiles: Vec<ProfileId>,
+        applied_auto_approve: Option<Vec<String>>,
+    }
+
     match app
         .mutate_and_save_async(
-            move |guard| -> Result<Option<(u8, Vec<ProfileId>)>, ApiError> {
+            move |guard| -> Result<Option<LiveRuntimeUpdate>, ApiError> {
                 let live_meta = guard.sessions().iter().find(|s| s.id == session_id);
                 let suspended_meta = guard
                     .suspended_sessions()
@@ -691,14 +713,27 @@ pub async fn update_session_settings(
                 } else {
                     current_allowed
                 };
-                Ok(is_live.then_some((spawn_depth, final_allowed)))
+                let applied_auto_approve = if let Some(next_tools) = auto_approve_state {
+                    guard.set_session_auto_approve_tools(session_id, next_tools.clone())?;
+                    Some(next_tools)
+                } else {
+                    None
+                };
+                Ok(is_live.then_some(LiveRuntimeUpdate {
+                    spawn_depth,
+                    allowed_spawn_profiles: final_allowed,
+                    applied_auto_approve,
+                }))
             },
         )
         .await
     {
         Ok(live_cap_state) => {
-            if let Some((depth, final_allowed)) = live_cap_state {
-                if crate::cap::should_bind_cap_socket(depth, &final_allowed) {
+            if let Some(update) = live_cap_state {
+                if crate::cap::should_bind_cap_socket(
+                    update.spawn_depth,
+                    &update.allowed_spawn_profiles,
+                ) {
                     if !app.cap.is_bound(session_id) {
                         if let Err(err) = app.cap.bind_session(&app, session_id) {
                             tracing::warn!(
@@ -710,6 +745,11 @@ pub async fn update_session_settings(
                     }
                 } else {
                     app.cap.unbind_sessions(&[session_id]);
+                }
+                if let Some(next_tools) = update.applied_auto_approve {
+                    if let Some(handle) = app.acp.get(session_id).await {
+                        let _ = handle.set_auto_approve_tools(next_tools).await;
+                    }
                 }
             }
             app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
@@ -754,6 +794,11 @@ pub async fn update_session_settings(
         if let Some(next_allowed) = allowed_spawn_req {
             guard
                 .update_allowed_spawn_profiles(session_id, next_allowed)
+                .map_err(|e| ApiError::internal(e.to_string()))?;
+        }
+        if let Some(next_tools) = auto_approve_req {
+            guard
+                .update_auto_approve_tools(session_id, next_tools)
                 .map_err(|e| ApiError::internal(e.to_string()))?;
         }
         Ok(true)
@@ -1044,6 +1089,7 @@ pub(crate) async fn launch_and_register_recoverable(
                 env: env_for_launch,
                 resume_acp_session_id: rec.resume_id.clone(),
                 fork_acp_session_id: None,
+                auto_approve_tools: rec.auto_approve_tools.clone(),
             })
             .await
         {
@@ -1097,6 +1143,8 @@ pub(crate) async fn launch_and_register_recoverable(
                     Some(acp_session_id),
                 )?;
                 staged.set_session_allowed_spawn_profiles(sid, allowed_for_save)?;
+                staged.set_session_auto_approve_tools(sid, rec.auto_approve_tools)?;
+                staged.set_session_profile_id(sid, rec.profile_id)?;
                 if set_active {
                     let _ = staged.switch_session(sid);
                 }
@@ -1506,6 +1554,8 @@ struct ForkSourceSnapshot {
     notify_on: Vec<AttentionState>,
     resume_id: Option<String>,
     allowed_spawn_profiles: Vec<cockpit_core::ProfileId>,
+    auto_approve_tools: Vec<String>,
+    profile_id: Option<cockpit_core::ProfileId>,
 }
 
 pub async fn fork_session(
@@ -1534,6 +1584,8 @@ pub async fn fork_session(
                 notify_on,
                 resume_id,
                 allowed_spawn_profiles,
+                auto_approve_tools,
+                profile_id,
             ) = if let Some(live) = guard.sessions().iter().find(|s| s.id == source_id) {
                 (
                     true,
@@ -1549,6 +1601,8 @@ pub async fn fork_session(
                     live.notify_on.clone(),
                     live.resume_id.clone(),
                     live.allowed_spawn_profiles.clone(),
+                    live.auto_approve_tools.clone(),
+                    live.profile_id,
                 )
             } else if let Some(susp) = guard
                 .suspended_sessions()
@@ -1570,6 +1624,8 @@ pub async fn fork_session(
                     s.notify_on.clone(),
                     s.resume_id.clone(),
                     s.allowed_spawn_profiles.clone(),
+                    s.auto_approve_tools.clone(),
+                    s.profile_id,
                 )
             } else {
                 return Err(ApiError::new(StatusCode::NOT_FOUND, "session not found"));
@@ -1610,6 +1666,8 @@ pub async fn fork_session(
                 notify_on,
                 resume_id,
                 allowed_spawn_profiles,
+                auto_approve_tools,
+                profile_id,
             })
         })
         .await??;
@@ -1791,6 +1849,7 @@ pub async fn fork_session(
             env: env_for_launch,
             resume_acp_session_id: None,
             fork_acp_session_id: Some(source_acp_session_id),
+            auto_approve_tools: src.auto_approve_tools.clone(),
         })
         .await
     {
@@ -1813,6 +1872,8 @@ pub async fn fork_session(
     let mut env_for_save = src.env;
     crate::cap::strip_cockpit_env_keys(&mut env_for_save);
     let allowed_for_save = src.allowed_spawn_profiles;
+    let auto_approve_for_save = src.auto_approve_tools;
+    let profile_id_for_save = src.profile_id;
     let workspace_id = src.workspace_id;
     let nav_id = src.navigation_context_id;
     let register_result = app
@@ -1834,6 +1895,8 @@ pub async fn fork_session(
                 Some(acp_id_for_save),
             )?;
             staged.set_session_allowed_spawn_profiles(new_session_id, allowed_for_save)?;
+            staged.set_session_auto_approve_tools(new_session_id, auto_approve_for_save)?;
+            staged.set_session_profile_id(new_session_id, profile_id_for_save)?;
             staged.set_session_spawn_lineage(new_session_id, None, 0, None, None, None)?;
             Ok(())
         })

@@ -6,8 +6,9 @@ pub mod shim;
 pub mod transcript;
 
 pub use actor::{
-    AcpCapabilities, AcpConfigUpdate, AcpError, AcpEvent, AcpHandle, AcpNotifyEvent, AcpSnapshot,
-    CheckpointForkGuard, PendingPermissionView, PermissionOptionView, PermissionReply, TokenUsage,
+    classify_tool_kind, AcpCapabilities, AcpConfigUpdate, AcpError, AcpEvent, AcpHandle,
+    AcpNotifyEvent, AcpSnapshot, CheckpointForkGuard, PendingPermissionView, PermissionOptionView,
+    PermissionReply, TokenUsage,
 };
 pub use manager::{AcpRuntime, AcpSessionLaunch, AcpStartResult, MAX_LIVE_ACP_SESSIONS};
 pub use process::{build_acp_command, build_acp_shim_command, is_denied_env_key, AcpChildProcess};

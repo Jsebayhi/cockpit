@@ -476,6 +476,7 @@ impl CockpitState {
                     agent: crate::AgentBehavior::default(),
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
+                    auto_approve_tools: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -496,6 +497,7 @@ impl CockpitState {
                     agent: crate::AgentBehavior::agy(),
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
+                    auto_approve_tools: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -513,6 +515,7 @@ impl CockpitState {
                     agent: crate::AgentBehavior::gemini(),
                     notify_on: default_notify_on(),
                     allowed_spawn_profiles: Vec::new(),
+                    auto_approve_tools: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -537,6 +540,7 @@ impl CockpitState {
                         AttentionState::Errored,
                     ],
                     allowed_spawn_profiles: Vec::new(),
+                    auto_approve_tools: Vec::new(),
                 },
                 SessionProfile {
                     id: ProfileId::new(),
@@ -558,6 +562,7 @@ impl CockpitState {
                         AttentionState::Errored,
                     ],
                     allowed_spawn_profiles: Vec::new(),
+                    auto_approve_tools: Vec::new(),
                 },
             ]);
         }
@@ -592,6 +597,7 @@ impl CockpitState {
                     AttentionState::Errored,
                 ],
                 allowed_spawn_profiles: Vec::new(),
+                auto_approve_tools: Vec::new(),
             },
             SessionProfile {
                 id: ProfileId::new(),
@@ -613,6 +619,7 @@ impl CockpitState {
                     AttentionState::Errored,
                 ],
                 allowed_spawn_profiles: Vec::new(),
+                auto_approve_tools: Vec::new(),
             },
         ]);
         true
@@ -625,6 +632,8 @@ impl CockpitState {
 
     pub fn add_profile(&mut self, mut profile: SessionProfile) {
         profile.notify_on = dedup_attention_states(profile.notify_on);
+        profile.auto_approve_tools =
+            crate::normalize_auto_approve_tools(profile.auto_approve_tools);
         self.profiles.push(profile);
     }
 
@@ -633,6 +642,8 @@ impl CockpitState {
             return false;
         };
         profile.notify_on = dedup_attention_states(profile.notify_on);
+        profile.auto_approve_tools =
+            crate::normalize_auto_approve_tools(profile.auto_approve_tools);
         *existing = profile;
         true
     }
@@ -881,6 +892,8 @@ impl CockpitState {
             resume_id: None,
             notify_on: default_notify_on(),
             allowed_spawn_profiles: Vec::new(),
+            auto_approve_tools: Vec::new(),
+            profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
             spawn_state: None,
@@ -978,6 +991,8 @@ impl CockpitState {
                 AttentionState::Errored,
             ],
             allowed_spawn_profiles: Vec::new(),
+            auto_approve_tools: Vec::new(),
+            profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
             spawn_state: None,
@@ -1130,6 +1145,97 @@ impl CockpitState {
         Err(DomainError::SessionNotFound {
             session: session_id,
         })
+    }
+
+    pub fn set_session_profile_id(
+        &mut self,
+        session_id: SessionId,
+        profile_id: Option<ProfileId>,
+    ) -> Result<(), DomainError> {
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.profile_id = profile_id;
+            return Ok(());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.profile_id = profile_id;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
+    pub fn set_session_auto_approve_tools(
+        &mut self,
+        session_id: SessionId,
+        tools: Vec<String>,
+    ) -> Result<(), DomainError> {
+        let normalized = crate::normalize_auto_approve_tools(tools);
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            meta.auto_approve_tools = normalized;
+            return Ok(());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            suspended.session.auto_approve_tools = normalized;
+            return Ok(());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
+    pub fn add_session_auto_approve_tool(
+        &mut self,
+        session_id: SessionId,
+        tool_kind: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
+        if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+            for t in normalized {
+                if !meta.auto_approve_tools.contains(&t) {
+                    meta.auto_approve_tools.push(t);
+                }
+            }
+            return Ok(meta.auto_approve_tools.clone());
+        }
+        if let Some(suspended) = self
+            .suspended_sessions
+            .iter_mut()
+            .find(|s| s.session.id == session_id)
+        {
+            for t in normalized {
+                if !suspended.session.auto_approve_tools.contains(&t) {
+                    suspended.session.auto_approve_tools.push(t);
+                }
+            }
+            return Ok(suspended.session.auto_approve_tools.clone());
+        }
+        Err(DomainError::SessionNotFound {
+            session: session_id,
+        })
+    }
+
+    pub fn add_profile_auto_approve_tool(
+        &mut self,
+        profile_id: ProfileId,
+        tool_kind: &str,
+    ) -> Option<Vec<String>> {
+        let profile = self.profiles.iter_mut().find(|p| p.id == profile_id)?;
+        let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
+        for t in normalized {
+            if !profile.auto_approve_tools.contains(&t) {
+                profile.auto_approve_tools.push(t);
+            }
+        }
+        Some(profile.auto_approve_tools.clone())
     }
 
     pub fn set_session_spawn_lineage(

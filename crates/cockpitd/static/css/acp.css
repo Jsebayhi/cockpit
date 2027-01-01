@@ -1297,3 +1297,71 @@
     color: #fff;
   }
 }
+
+.acp-subagents-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.acp-subagent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.acp-subagent-pill.parent {
+  border-color: var(--accent);
+}
+
+.acp-subagent-card summary {
+  gap: 8px;
+}
+
+.acp-subagent-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.acp-subagent-role-badge {
+  font-weight: 600;
+}
+
+.acp-subagent-meta-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.acp-subagent-conv-id,
+.acp-subagent-log-path {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.ws-sess-child-badge {
+  color: var(--muted);
+  font-size: 11px;
+  margin-right: 2px;
+}
+
+#acp-auto-approve-pill {
+  cursor: pointer;
+  background: transparent;
+}

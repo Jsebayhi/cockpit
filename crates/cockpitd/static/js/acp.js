@@ -281,12 +281,54 @@ export function getAcpStateSnapshot() {
   };
 }
 
+function renderSubagentsBar() {
+  const bar = getEl("acp-subagents-bar");
+  if (!bar) return;
+  clearEl(bar);
+  const sid = acpState.sessionId;
+  if (!sid) {
+    bar.hidden = true;
+    return;
+  }
+  const sessions = Array.isArray(store.appState && store.appState.sessions) ? store.appState.sessions : [];
+  const active = sessions.find((s) => s.id === sid) || null;
+  const parent = active && active.parent_session_id
+    ? sessions.find((s) => s.id === active.parent_session_id) || null
+    : null;
+  const children = sessions.filter((s) => s.parent_session_id === sid);
+  if (!parent && !(active && active.parent_session_id) && children.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  if (parent) {
+    const btn = el("button", "acp-subagent-pill parent", `← Parent: ${parent.name}`);
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      setClientSession(parent.id);
+      window.dispatchEvent(new CustomEvent("cockpit:refresh-state"));
+    });
+    bar.appendChild(btn);
+  }
+  for (const child of children) {
+    const status = child.agent_status || (child.alive ? "running" : "stopped");
+    const btn = el("button", `acp-subagent-pill status-${status}`, `🤖 ${child.name} · ${String(status).replace(/_/g, " ")}`);
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      setClientSession(child.id);
+      window.dispatchEvent(new CustomEvent("cockpit:refresh-state"));
+    });
+    bar.appendChild(btn);
+  }
+}
+
 export function syncAcpHeaderControls() {
   const snap = acpState.snapshot;
   const modelSel = getEl("acp-model-select");
   const modeSel = getEl("acp-mode-select");
   const thoughtSel = getEl("acp-thought-select");
   const tokenPill = getEl("acp-token-pill");
+  const autoApprovePill = getEl("acp-auto-approve-pill");
   const forkBtn = getEl("btn-fork-session");
   const mobCfgBtn = getEl("acp-mob-config-btn");
   const mobTokPill = getEl("acp-mob-token-pill");
@@ -299,6 +341,7 @@ export function syncAcpHeaderControls() {
     if (modeSel) modeSel.style.display = "none";
     if (thoughtSel) thoughtSel.style.display = "none";
     if (tokenPill) tokenPill.style.display = "none";
+    if (autoApprovePill) autoApprovePill.style.display = "none";
     if (forkBtn) forkBtn.style.display = "none";
     if (mobTokPill) mobTokPill.style.display = "none";
     if (mobCfgBtn) mobCfgBtn.textContent = "Model · Mode ▾";
@@ -310,6 +353,7 @@ export function syncAcpHeaderControls() {
     }
     syncQueueTray();
     syncMobileHud();
+    renderSubagentsBar();
     return;
   }
 
@@ -317,6 +361,15 @@ export function syncAcpHeaderControls() {
   populateSelect(modeSel, snap.available_modes, snap.current_mode, "Mode");
   if (forkBtn) {
     forkBtn.style.display = snap.supports_fork_session ? "" : "none";
+  }
+  if (autoApprovePill) {
+    const tools = Array.isArray(snap.auto_approve_tools) ? snap.auto_approve_tools : [];
+    if (tools.length > 0) {
+      autoApprovePill.style.display = "inline-flex";
+      autoApprovePill.textContent = `✓ Auto: ${tools.join(", ")}`;
+    } else {
+      autoApprovePill.style.display = "none";
+    }
   }
 
   const thoughtOpt = getThoughtConfigOption();
@@ -354,6 +407,7 @@ export function syncAcpHeaderControls() {
   }
   syncQueueTray();
   syncMobileHud();
+  renderSubagentsBar();
 }
 
 function handleOpenToolFile(filePath) {
@@ -662,6 +716,10 @@ function ingestEvent(ev, renderImmediately) {
       renderPermissionDock();
       syncAcpHeaderControls();
     }
+  } else if (kind === "permission_auto_approved") {
+    const toolKind = payload.tool_kind || "tool";
+    const title = payload.title ? `: ${payload.title}` : "";
+    acpState.items.push({ kind: "note", text: `✓ Auto-approved ${toolKind}${title}`, isError: false });
   } else if (kind === "turn_end" || kind === "turn_completed") {
     const reason = payload.stopReason ? String(payload.stopReason).replace(/_/g, " ") : "done";
     acpState.items.push({ kind: "note", text: `Turn completed (${reason})`, isError: false, turnStatus: reason });
@@ -738,6 +796,10 @@ function ingestEvent(ev, renderImmediately) {
       }
       syncAcpHeaderControls();
     }
+  } else if (kind === "permission_auto_approved") {
+    const toolKind = payload.tool_kind || "tool";
+    const title = payload.title ? `: ${payload.title}` : "";
+    targetItems.push({ kind: "note", text: `✓ Auto-approved ${toolKind}${title}`, isError: false });
   } else if (kind === "system_note") {
     acpState.items.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
   } else if (kind === "config_updated") {
@@ -796,6 +858,7 @@ export function renderPermissionDock() {
 
   const actions = document.createElement("div");
   actions.className = "acp-perm-actions";
+  const allowOpt = (current.options || []).find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always") || null;
   for (const opt of current.options || []) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -806,6 +869,33 @@ export function renderPermissionDock() {
     btn.textContent = opt.name || opt.option_id;
     btn.addEventListener("click", () => replyAcpPermission(current.id, { outcome: "selected", option_id: opt.option_id }));
     actions.appendChild(btn);
+  }
+  const activeSess = activeAcpSession();
+  if (allowOpt && current.tool_kind) {
+    const sessBtn = document.createElement("button");
+    sessBtn.type = "button";
+    sessBtn.disabled = acpState.permSubmitting;
+    sessBtn.className = "acp-perm-btn allow";
+    sessBtn.textContent = `Allow ${current.tool_kind} (session)`;
+    sessBtn.addEventListener("click", () => replyAcpPermission(current.id, {
+      outcome: "selected",
+      option_id: allowOpt.option_id,
+      grant_scope: "session",
+    }));
+    actions.appendChild(sessBtn);
+    if (activeSess && activeSess.profile_id) {
+      const profBtn = document.createElement("button");
+      profBtn.type = "button";
+      profBtn.disabled = acpState.permSubmitting;
+      profBtn.className = "acp-perm-btn allow";
+      profBtn.textContent = `Always allow ${current.tool_kind} (profile)`;
+      profBtn.addEventListener("click", () => replyAcpPermission(current.id, {
+        outcome: "selected",
+        option_id: allowOpt.option_id,
+        grant_scope: "profile",
+      }));
+      actions.appendChild(profBtn);
+    }
   }
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
@@ -824,6 +914,26 @@ export function renderPermissionDock() {
   dock.appendChild(actions);
 }
 
+function isStalePermissionError(err) {
+  if (!err) return false;
+  if (err.status === 404) return true;
+  return /not found|already resolved/i.test(String(err.message || err));
+}
+
+export async function syncPendingPermissionsFromSnapshot(sessionId) {
+  if (!sessionId || acpState.sessionId !== sessionId) return;
+  try {
+    const snap = await api(`/api/v1/sessions/${sessionId}/acp/snapshot`);
+    if (acpState.sessionId !== sessionId) return;
+    acpState.pendingPermissions = Array.isArray(snap.pending_permissions) ? snap.pending_permissions.slice() : [];
+    if (acpState.snapshot) {
+      acpState.snapshot.auto_approve_tools = Array.isArray(snap.auto_approve_tools) ? snap.auto_approve_tools.slice() : [];
+    }
+    renderPermissionDock();
+    syncAcpHeaderControls();
+  } catch (_) {}
+}
+
 async function denyAllAcpPermissions() {
   const sid = acpState.sessionId;
   if (!sid || acpState.permSubmitting) return;
@@ -832,6 +942,7 @@ async function denyAllAcpPermissions() {
   acpState.permSubmitting = true;
   renderPermissionDock();
   const failures = [];
+  let sawStale = false;
   try {
     for (const id of ids) {
       try {
@@ -843,8 +954,18 @@ async function denyAllAcpPermissions() {
         acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
       } catch (err) {
         if (acpState.sessionId !== sid) return;
-        failures.push(err.message);
+        if (isStalePermissionError(err)) {
+          acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== id);
+          sawStale = true;
+        } else {
+          failures.push(err.message);
+        }
       }
+    }
+    if (sawStale && acpState.sessionId === sid) {
+      acpState.items.push({ kind: "note", text: "Cleared already-resolved permission request(s).", isError: false });
+      renderTimelineItems();
+      syncPendingPermissionsFromSnapshot(sid);
     }
     if (failures.length > 0 && acpState.sessionId === sid) {
       acpState.items.push({ kind: "note", text: `Some permissions could not be denied: ${failures[0]}`, isError: true });
@@ -870,10 +991,20 @@ async function replyAcpPermission(permissionId, reply) {
     });
     if (acpState.sessionId !== sid) return;
     acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== permissionId);
+    if (reply && reply.grant_scope) {
+      syncPendingPermissionsFromSnapshot(sid);
+    }
   } catch (err) {
     if (acpState.sessionId !== sid) return;
-    acpState.items.push({ kind: "note", text: `Permission reply failed: ${err.message}`, isError: true });
-    renderTimelineItems();
+    if (isStalePermissionError(err)) {
+      acpState.pendingPermissions = acpState.pendingPermissions.filter((p) => p.id !== permissionId);
+      acpState.items.push({ kind: "note", text: "Permission request was already resolved and has been cleared.", isError: false });
+      renderTimelineItems();
+      syncPendingPermissionsFromSnapshot(sid);
+    } else {
+      acpState.items.push({ kind: "note", text: `Permission reply failed: ${err.message}`, isError: true });
+      renderTimelineItems();
+    }
   } finally {
     if (acpState.sessionId !== sid) return;
     acpState.permSubmitting = false;
@@ -901,6 +1032,9 @@ function connectEventStream(sessionId) {
 
   es.onopen = () => {
     acpState.reconnectDelay = 500;
+    if (acpState.lastSeq > 0) {
+      syncPendingPermissionsFromSnapshot(sessionId);
+    }
   };
   es.onmessage = (msg) => {
     if (acpState.sessionId !== sessionId) return;
@@ -1013,6 +1147,10 @@ function ingestTimelineEntry(targetItems, ev) {
     targetItems.push({ kind: "note", text: `Session ended (${reason})`, isError: !isClean });
   } else if (kind === "error") {
     targetItems.push({ kind: "note", text: payload.message || "ACP error", isError: true });
+  } else if (kind === "permission_auto_approved") {
+    const toolKind = payload.tool_kind || "tool";
+    const title = payload.title ? `: ${payload.title}` : "";
+    targetItems.push({ kind: "note", text: `✓ Auto-approved ${toolKind}${title}`, isError: false });
   } else if (kind === "system_note") {
     targetItems.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
   }

@@ -265,6 +265,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
             const isAct = activeSess && activeSess.id === s.id;
             const cmdBin = s.kind === "acp" ? ((s.acp?.command || "").split("/").pop() || "acp") : (((s.command || "shell").trim().split(/\s+/)[0] || "shell").split("/").pop());
             const kindPrefix = s.kind === "acp" ? "✦ " : "";
+            const childBadge = s.parent_session_id ? `<span class="ws-sess-child-badge" title="Sub-agent session">↳</span>` : "";
             const wrap = document.createElement("div");
             wrap.className = "mob-sess-row-wrap";
             const row = document.createElement("button");
@@ -273,7 +274,7 @@ export function openMobileSessionsSheet(tabOverride = null) {
             row.innerHTML = `
               <span class="dot ${s.alive ? "ok" : "err"}"></span>
               <span class="mob-sheet-row-main">
-                <span class="mob-sheet-row-title"><span class="mob-row-name">${kindPrefix}${escapeHtml(s.name)}</span>${sessionAttentionBadgeHtml(s)}${s.label ? `<span>· ${escapeHtml(s.label)}</span>` : ""}</span>
+                <span class="mob-sheet-row-title"><span class="mob-row-name">${childBadge}${kindPrefix}${escapeHtml(s.name)}</span>${sessionAttentionBadgeHtml(s)}${s.label ? `<span>· ${escapeHtml(s.label)}</span>` : ""}</span>
                 <span class="mob-sheet-row-sub">📁 ${escapeHtml(sessWs ? sessWs.name : "Workspace")} · ${escapeHtml(cmdBin)}</span>
               </span>`;
             row.onclick = async () => {

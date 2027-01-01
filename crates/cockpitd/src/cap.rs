@@ -493,6 +493,8 @@ struct SpawnPlan {
     acp_cfg: AcpProfileConfig,
     env: HashMap<String, String>,
     notify_on: Vec<AttentionState>,
+    auto_approve_tools: Vec<String>,
+    profile_id: ProfileId,
     cwd: PathBuf,
     prompt: Option<String>,
     parent_depth: u8,
@@ -566,6 +568,7 @@ async fn run_spawn_init(
             env,
             resume_acp_session_id: None,
             fork_acp_session_id: None,
+            auto_approve_tools: plan.auto_approve_tools.clone(),
         })
         .await;
 
@@ -764,6 +767,8 @@ pub async fn handle_cap_request(
                         acp_cfg,
                         env,
                         notify_on: target_profile.notify_on.clone(),
+                        auto_approve_tools: target_profile.auto_approve_tools.clone(),
+                        profile_id: target_profile.id,
                         cwd: canon_cwd,
                         prompt,
                         parent_depth: parent.spawn_depth,
@@ -785,6 +790,8 @@ pub async fn handle_cap_request(
             let acp_cfg = plan.acp_cfg.clone();
             let env_for_save = plan.env.clone();
             let notify_on = plan.notify_on.clone();
+            let auto_approve_for_save = plan.auto_approve_tools.clone();
+            let profile_id_for_save = plan.profile_id;
             let cwd_str = plan.cwd.to_string_lossy().into_owned();
             let child_depth = plan.parent_depth.saturating_add(1);
             let handle_for_save = cap_handle.clone();
@@ -849,6 +856,12 @@ pub async fn handle_cap_request(
                         .map_err(|e| CapResponse::err(CapErrorCode::Internal, format!("{e:?}")))?;
                     staged
                         .set_session_allowed_spawn_profiles(child_id, Vec::new())
+                        .map_err(|e| CapResponse::err(CapErrorCode::Internal, format!("{e:?}")))?;
+                    staged
+                        .set_session_auto_approve_tools(child_id, auto_approve_for_save)
+                        .map_err(|e| CapResponse::err(CapErrorCode::Internal, format!("{e:?}")))?;
+                    staged
+                        .set_session_profile_id(child_id, Some(profile_id_for_save))
                         .map_err(|e| CapResponse::err(CapErrorCode::Internal, format!("{e:?}")))?;
                     staged
                         .set_session_spawn_lineage(

@@ -197,6 +197,7 @@ done
         default_model: None,
         default_mode: None,
         default_thought_level: None,
+        auto_approve_tools: Vec::new(),
         notify_cb: None,
         on_exit: None,
     };
@@ -440,6 +441,8 @@ async fn archived_acp_transcript_reads_and_deletes_with_archive(
             resume_id: Some("remote-arch-1".to_owned()),
             notify_on: Vec::new(),
             allowed_spawn_profiles: Vec::new(),
+            auto_approve_tools: Vec::new(),
+            profile_id: None,
             parent_session_id: None,
             spawn_depth: 0,
             spawn_state: None,
@@ -669,6 +672,7 @@ done
         default_model: None,
         default_mode: None,
         default_thought_level: None,
+        auto_approve_tools: Vec::new(),
         notify_cb: None,
         on_exit: None,
     };
@@ -1389,5 +1393,34 @@ done
     };
     assert_eq!(after_count, before_count);
     let _ = h.app.acp.terminate_session(parent_id).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_session_settings_normalizes_and_persists_auto_approve_tools(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("auto-approve-settings", AuthConfig::default())?;
+    let patch_req = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/sessions/{}/settings", h.session_id.0))
+        .header("content-type", "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(serde_json::to_vec(&json!({
+            "auto_approve_tools": ["EDIT", "read", "bogus", "edit"]
+        }))?))?;
+    let patch_resp = h.router.clone().oneshot(patch_req).await?;
+    assert_eq!(patch_resp.status(), StatusCode::NO_CONTENT);
+
+    let saved = h
+        .app
+        .read_state_async(move |g| {
+            g.sessions()
+                .iter()
+                .find(|s| s.id == h.session_id)
+                .map(|s| s.auto_approve_tools.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(saved, Some(vec!["edit".to_owned(), "read".to_owned()]));
     Ok(())
 }

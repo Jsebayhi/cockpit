@@ -142,6 +142,21 @@ impl ArchiveStore {
         Ok(true)
     }
 
+    pub fn update_auto_approve_tools(
+        &mut self,
+        id: SessionId,
+        tools: Vec<String>,
+    ) -> io::Result<bool> {
+        let mut staged = self.entries.clone();
+        let Some(entry) = staged.iter_mut().find(|e| e.session.id == id) else {
+            return Ok(false);
+        };
+        entry.session.auto_approve_tools = cockpit_core::normalize_auto_approve_tools(tools);
+        crate::push::save_json_private(&self.path, &staged)?;
+        self.entries = staged;
+        Ok(true)
+    }
+
     /// Searches archived sessions using case-insensitive multi-token matching and pagination.
     #[must_use]
     pub fn search(
@@ -232,6 +247,8 @@ mod tests {
                 resume_id: Some("sess-123".to_owned()),
                 notify_on: default_notify_on(),
                 allowed_spawn_profiles: Vec::new(),
+                auto_approve_tools: Vec::new(),
+                profile_id: None,
                 parent_session_id: None,
                 spawn_depth: 0,
                 spawn_state: None,

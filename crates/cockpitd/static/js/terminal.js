@@ -732,7 +732,8 @@ export function renderSessionBar() {
       const labelPart = s.label ? ` <span style="opacity:0.7">(${escapeHtml(s.label)})</span>` : "";
       const badgePart = sessionAttentionBadgeHtml(s);
       const kindPrefix = s.kind === "acp" ? "✦ " : "";
-      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${kindPrefix}${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
+      const childBadge = s.parent_session_id ? `<span class="ws-sess-child-badge" title="Sub-agent session">↳</span>` : "";
+      pill.innerHTML = `<span class="dot ${s.alive ? "ok" : "err"}"></span><span>${childBadge}${kindPrefix}${escapeHtml(s.name)}</span>${badgePart}${labelPart}`;
       pill.onclick = async () => {
         await flushUnsavedEditorChanges();
         setClientSession(s.id);

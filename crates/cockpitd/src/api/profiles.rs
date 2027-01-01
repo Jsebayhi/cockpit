@@ -38,6 +38,8 @@ pub struct ProfilePayloadRequest {
     pub notify_on: Option<Vec<AttentionState>>,
     #[serde(default)]
     pub allowed_spawn_profiles: Vec<ProfileId>,
+    #[serde(default)]
+    pub auto_approve_tools: Vec<String>,
 }
 
 fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionProfile, ApiError> {
@@ -98,6 +100,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
             allowed_spawn_profiles.push(pid);
         }
     }
+    let auto_approve_tools = cockpit_core::normalize_auto_approve_tools(req.auto_approve_tools);
     Ok(SessionProfile {
         id,
         name: trimmed.to_owned(),
@@ -114,6 +117,7 @@ fn build_profile(id: ProfileId, req: ProfilePayloadRequest) -> Result<SessionPro
         agent,
         notify_on,
         allowed_spawn_profiles,
+        auto_approve_tools,
     })
 }
 

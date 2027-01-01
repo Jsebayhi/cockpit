@@ -351,11 +351,106 @@ export function classifyToolKind(payload) {
   const kind = String((payload && payload.kind) || "").toLowerCase();
   const title = String((payload && payload.title) || "").toLowerCase();
   const probe = `${kind} ${title}`;
+  if (/(invoke_subagent|define_subagent|send_message|manage_subagents|subagent|spawn_agent)/.test(probe)) return "subagent";
   if (/(edit|write|patch|replace|create|delete|modify)/.test(probe)) return "edit";
   if (/(read|view|open|cat|stat|list_dir|ls)/.test(probe)) return "read";
   if (/(search|grep|find|glob|rg|locate)/.test(probe)) return "search";
   if (/(bash|shell|exec|command|terminal|run|cmd)/.test(probe)) return "shell";
   return "other";
+}
+
+function parseJsonLike(val) {
+  if (!val) return null;
+  if (typeof val === "object") return val;
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeLocalLogPath(rawUri) {
+  if (typeof rawUri !== "string") return null;
+  const trimmed = rawUri.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("file://")) return trimmed.slice("file://".length);
+  return trimmed;
+}
+
+export function renderSubagentCard(payload, onOpenFile) {
+  const details = el("details", "acp-card acp-subagent-card");
+  const status = String((payload && payload.status) || "pending");
+  const input = parseJsonLike(payload && payload.rawInput) || {};
+  const texts = extractToolTextOutputs(payload);
+  let outputObj = parseJsonLike(payload && payload.rawOutput);
+  if (!outputObj) {
+    for (const txt of texts) {
+      const parsed = parseJsonLike(txt);
+      if (parsed && (parsed.conversationId || parsed.logAbsoluteUri || parsed.result)) {
+        outputObj = parsed;
+        break;
+      }
+    }
+  }
+  const nestedResult = outputObj && outputObj.result && typeof outputObj.result === "object"
+    ? outputObj.result
+    : outputObj;
+  const role = input.role || input.Role || (payload && (payload.title || payload.kind)) || "Sub-Agent";
+  const typeName = input.typeName || input.TypeName || "";
+  const model = input.model || input.Model || "";
+  const prompt = input.prompt || input.Prompt || input.message || input.Message || "";
+  const conversationId = (nestedResult && nestedResult.conversationId) || (outputObj && outputObj.conversationId) || "";
+  const rawLogUri = (nestedResult && nestedResult.logAbsoluteUri) || (outputObj && outputObj.logAbsoluteUri) || "";
+  const logPath = normalizeLocalLogPath(rawLogUri);
+  const isRunning = status === "pending" || status === "in_progress" || Boolean(outputObj && outputObj.running === true);
+  const badgeStatus = status === "failed" ? "failed" : isRunning ? "running" : "completed";
+  if (status === "failed") details.open = true;
+
+  const summary = el("summary");
+  const titleWrap = el("span", "acp-card-title acp-subagent-title");
+  titleWrap.appendChild(el("span", "acp-subagent-role-badge", `🤖 ${role}`));
+  if (typeName) titleWrap.appendChild(el("span", "acp-subagent-meta-badge", typeName));
+  if (model) titleWrap.appendChild(el("span", "acp-subagent-meta-badge", model));
+  summary.appendChild(titleWrap);
+
+  const meta = el("span", "acp-card-meta");
+  if (logPath && typeof onOpenFile === "function") {
+    const inspectBtn = el("button", "xs-btn", "Inspect Log");
+    inspectBtn.type = "button";
+    inspectBtn.title = `Open ${logPath} in Editor`;
+    inspectBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onOpenFile(logPath);
+    });
+    meta.appendChild(inspectBtn);
+  }
+  meta.appendChild(el("span", `acp-tool-status ${badgeStatus === "running" ? "in_progress" : badgeStatus}`, badgeStatus));
+  summary.appendChild(meta);
+  details.appendChild(summary);
+
+  const body = el("div", "acp-card-body");
+  if (conversationId) {
+    body.appendChild(el("div", "acp-subagent-conv-id", `Conversation: ${conversationId}`));
+  }
+  if (prompt) {
+    body.appendChild(el("pre", "acp-code-pre", String(prompt).slice(0, 1200)));
+  }
+  if (logPath) {
+    body.appendChild(el("div", "acp-subagent-log-path", logPath));
+  }
+  for (const txt of texts) {
+    body.appendChild(el("pre", "acp-code-pre", txt.slice(0, 4000)));
+  }
+  if (!body.hasChildNodes()) {
+    body.appendChild(el("div", "acp-thought-body", "No additional sub-agent details."));
+  }
+  details.appendChild(body);
+  return details;
 }
 
 export function createTurnBlock(turnNumber, label, statusText, isActive) {
@@ -376,7 +471,7 @@ export function createTurnBlock(turnNumber, label, statusText, isActive) {
 export function createToolBurstStrip(entries, burstKey, savedOpen, getSavedOpen, onToggle, onOpenFile) {
   const details = el("details", "acp-burst");
   details.dataset.cardKey = burstKey;
-  const counts = { read: 0, edit: 0, shell: 0, search: 0, other: 0 };
+  const counts = { subagent: 0, read: 0, edit: 0, shell: 0, search: 0, other: 0 };
   const filePaths = [];
   const seenFiles = new Set();
   let thoughtCount = 0;
@@ -404,7 +499,7 @@ export function createToolBurstStrip(entries, burstKey, savedOpen, getSavedOpen,
   left.appendChild(el("span", "acp-burst-icon", hasFailure ? "⚠" : "⚡"));
   const parts = [];
   if (thoughtCount > 0) parts.push(`${thoughtCount} thought`);
-  for (const key of ["read", "edit", "search", "shell", "other"]) {
+  for (const key of ["subagent", "read", "edit", "search", "shell", "other"]) {
     if (counts[key] > 0) parts.push(`${counts[key]} ${key}`);
   }
   left.appendChild(el("span", "acp-burst-counts", parts.join(" · ") || `${entries.length} steps`));
@@ -444,7 +539,9 @@ export function createToolBurstStrip(entries, burstKey, savedOpen, getSavedOpen,
       }
       body.appendChild(card);
     } else if (entry.kind === "tool") {
-      const card = renderToolCard(entry.payload, onOpenFile);
+      const card = classifyToolKind(entry.payload) === "subagent"
+        ? renderSubagentCard(entry.payload, onOpenFile)
+        : renderToolCard(entry.payload, onOpenFile);
       const key = `tool:${entry.toolCallId || entry.seq || `${burstKey}:${idx}`}`;
       card.dataset.cardKey = key;
       const innerSaved = typeof getSavedOpen === "function" ? getSavedOpen(key) : undefined;

@@ -405,16 +405,58 @@ pub async fn post_acp_cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(serde::Deserialize)]
+pub struct PermissionReplyRequest {
+    #[serde(flatten)]
+    pub reply: PermissionReply,
+    #[serde(default)]
+    pub grant_scope: Option<String>,
+}
+
 pub async fn post_acp_permission(
     State(app): State<Arc<AppState>>,
     AxumPath((raw_id, permission_id)): AxumPath<(Uuid, Uuid)>,
-    Json(reply): Json<PermissionReply>,
+    Json(req): Json<PermissionReplyRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let handle = resolve_live_acp_handle(&app, SessionId(raw_id)).await?;
-    handle
-        .reply_permission(permission_id, reply)
+    let session_id = SessionId(raw_id);
+    let handle = resolve_live_acp_handle(&app, session_id).await?;
+    let grant_scope = req
+        .grant_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| *s == "session" || *s == "profile")
+        .map(str::to_owned);
+    let is_selected = matches!(req.reply, PermissionReply::Selected { .. });
+    let tool_kind = handle
+        .reply_permission(permission_id, req.reply)
         .await
         .map_err(map_acp_error)?;
+    if is_selected {
+        if let Some(scope) = grant_scope {
+            if !tool_kind.is_empty() {
+                let kind_for_state = tool_kind.clone();
+                let next_tools = app
+                    .mutate_and_save_async(move |guard| -> Result<Vec<String>, ApiError> {
+                        let tools =
+                            guard.add_session_auto_approve_tool(session_id, &kind_for_state)?;
+                        if scope == "profile" {
+                            if let Some(pid) = guard
+                                .sessions()
+                                .iter()
+                                .find(|s| s.id == session_id)
+                                .and_then(|s| s.profile_id)
+                            {
+                                let _ = guard.add_profile_auto_approve_tool(pid, &kind_for_state);
+                            }
+                        }
+                        Ok(tools)
+                    })
+                    .await?;
+                let _ = handle.set_auto_approve_tools(next_tools).await;
+                app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
+            }
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
