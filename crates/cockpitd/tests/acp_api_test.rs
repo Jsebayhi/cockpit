@@ -1424,3 +1424,76 @@ async fn patch_session_settings_normalizes_and_persists_auto_approve_tools(
     assert_eq!(saved, Some(vec!["edit".to_owned(), "read".to_owned()]));
     Ok(())
 }
+
+#[tokio::test]
+async fn permission_grant_scope_ignored_for_non_allow_and_stale_rev_rejected(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("perm-deny-grant", AuthConfig::default())?;
+    let handle = spawn_mock_handle(&h.app, h.session_id, &h.workspace_root).await?;
+
+    let _ = handle
+        .set_auto_approve_tools_rev(vec!["read".to_owned()], 5)
+        .await;
+    let _ = handle
+        .set_auto_approve_tools_rev(vec!["shell".to_owned()], 3)
+        .await;
+    assert_eq!(
+        handle.snapshot().await.auto_approve_tools,
+        vec!["read".to_owned()]
+    );
+    let _ = handle.set_auto_approve_tools_rev(Vec::new(), 6).await;
+
+    let prompt_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "hello" }).to_string()))?;
+    let prompt_resp = h.router.clone().oneshot(prompt_req).await?;
+    assert_eq!(prompt_resp.status(), StatusCode::ACCEPTED);
+
+    let mut perm_id = None;
+    for _ in 0..40 {
+        let snap = handle.snapshot().await;
+        if let Some(p) = snap.pending_permissions.first() {
+            perm_id = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = perm_id.ok_or("expected pending permission")?;
+
+    let deny_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "deny",
+                "grant_scope": "session"
+            })
+            .to_string(),
+        ))?;
+    let deny_resp = h.router.clone().oneshot(deny_req).await?;
+    assert_eq!(deny_resp.status(), StatusCode::NO_CONTENT);
+
+    let saved = h
+        .app
+        .read_state_async(move |g| {
+            g.sessions()
+                .iter()
+                .find(|s| s.id == h.session_id)
+                .map(|s| s.auto_approve_tools.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(saved, Some(Vec::new()));
+
+    handle.shutdown().await;
+    Ok(())
+}

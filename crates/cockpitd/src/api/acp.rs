@@ -426,17 +426,32 @@ pub async fn post_acp_permission(
         .map(str::trim)
         .filter(|s| *s == "session" || *s == "profile")
         .map(str::to_owned);
-    let is_selected = matches!(req.reply, PermissionReply::Selected { .. });
-    let tool_kind = handle
+    if grant_scope.as_deref() == Some("profile") {
+        let is_subagent = app.state.lock().ok().is_some_and(|guard| {
+            guard
+                .sessions()
+                .iter()
+                .find(|s| s.id == session_id)
+                .is_some_and(|s| s.parent_session_id.is_some())
+        });
+        if is_subagent {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "sub-agent sessions cannot grant profile-level auto-approve",
+            ));
+        }
+    }
+    let (tool_kind, is_allow_option) = handle
         .reply_permission(permission_id, req.reply)
         .await
         .map_err(map_acp_error)?;
-    if is_selected {
+    if is_allow_option {
         if let Some(scope) = grant_scope {
             if !tool_kind.is_empty() {
                 let kind_for_state = tool_kind.clone();
-                let next_tools = app
-                    .mutate_and_save_async(move |guard| -> Result<Vec<String>, ApiError> {
+                let rev_counter = app.auto_approve_rev.clone();
+                let (next_tools, rev) = app
+                    .mutate_and_save_async(move |guard| -> Result<(Vec<String>, u64), ApiError> {
                         let tools =
                             guard.add_session_auto_approve_tool(session_id, &kind_for_state)?;
                         if scope == "profile" {
@@ -449,10 +464,13 @@ pub async fn post_acp_permission(
                                 let _ = guard.add_profile_auto_approve_tool(pid, &kind_for_state);
                             }
                         }
-                        Ok(tools)
+                        let rev = rev_counter
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            .saturating_add(1);
+                        Ok((tools, rev))
                     })
                     .await?;
-                let _ = handle.set_auto_approve_tools(next_tools).await;
+                let _ = handle.set_auto_approve_tools_rev(next_tools, rev).await;
                 app.emit_event(serde_json::json!({ "type": "state_changed" }).to_string());
             }
         }

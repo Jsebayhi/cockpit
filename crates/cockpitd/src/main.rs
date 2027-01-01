@@ -810,7 +810,7 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     app_state.attach_acp_bridge();
 
     let mut live_acp_ids = std::collections::HashSet::new();
-    let acp_candidates: Vec<(cockpit_core::SessionId, String, PathBuf)> = app_state
+    let acp_candidates: Vec<(cockpit_core::SessionId, String, PathBuf, Vec<String>)> = app_state
         .state
         .lock()
         .map(|guard| {
@@ -832,14 +832,17 @@ async fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
                                 .map(|w| PathBuf::from(w.root_path()))
                         })
                         .unwrap_or_else(|| PathBuf::from("."));
-                    (s.id, s.command.clone(), cwd)
+                    (s.id, s.command.clone(), cwd, s.auto_approve_tools.clone())
                 })
                 .collect()
         })
         .unwrap_or_default();
-    for (sid, command, cwd) in acp_candidates {
+    for (sid, command, cwd, auto_approve_tools) in acp_candidates {
         match app_state.acp.reattach_session(sid, command, cwd).await {
-            Ok(_) => {
+            Ok(handle) => {
+                if !auto_approve_tools.is_empty() {
+                    let _ = handle.set_auto_approve_tools(auto_approve_tools).await;
+                }
                 live_acp_ids.insert(sid);
                 tracing::info!(session_id = ?sid, "reattached live acp-shim session on startup");
             }

@@ -648,10 +648,11 @@ pub async fn update_session_settings(
     let notify_state = notify_on_req.clone();
     let allowed_state = allowed_spawn_req.clone();
     let auto_approve_state = auto_approve_req.clone();
+    let rev_counter = app.auto_approve_rev.clone();
     struct LiveRuntimeUpdate {
         spawn_depth: u8,
         allowed_spawn_profiles: Vec<ProfileId>,
-        applied_auto_approve: Option<Vec<String>>,
+        applied_auto_approve: Option<(Vec<String>, u64)>,
     }
 
     match app
@@ -715,7 +716,10 @@ pub async fn update_session_settings(
                 };
                 let applied_auto_approve = if let Some(next_tools) = auto_approve_state {
                     guard.set_session_auto_approve_tools(session_id, next_tools.clone())?;
-                    Some(next_tools)
+                    let rev = rev_counter
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .saturating_add(1);
+                    Some((next_tools, rev))
                 } else {
                     None
                 };
@@ -746,9 +750,9 @@ pub async fn update_session_settings(
                 } else {
                     app.cap.unbind_sessions(&[session_id]);
                 }
-                if let Some(next_tools) = update.applied_auto_approve {
+                if let Some((next_tools, rev)) = update.applied_auto_approve {
                     if let Some(handle) = app.acp.get(session_id).await {
-                        let _ = handle.set_auto_approve_tools(next_tools).await;
+                        let _ = handle.set_auto_approve_tools_rev(next_tools, rev).await;
                     }
                 }
             }

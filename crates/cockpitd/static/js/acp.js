@@ -296,7 +296,7 @@ function renderSubagentsBar() {
     ? sessions.find((s) => s.id === active.parent_session_id) || null
     : null;
   const children = sessions.filter((s) => s.parent_session_id === sid);
-  if (!parent && !(active && active.parent_session_id) && children.length === 0) {
+  if (!parent && children.length === 0) {
     bar.hidden = true;
     return;
   }
@@ -796,10 +796,6 @@ function ingestEvent(ev, renderImmediately) {
       }
       syncAcpHeaderControls();
     }
-  } else if (kind === "permission_auto_approved") {
-    const toolKind = payload.tool_kind || "tool";
-    const title = payload.title ? `: ${payload.title}` : "";
-    targetItems.push({ kind: "note", text: `✓ Auto-approved ${toolKind}${title}`, isError: false });
   } else if (kind === "system_note") {
     acpState.items.push({ kind: "note", text: payload.text || "", isError: false, isDivider: true });
   } else if (kind === "config_updated") {
@@ -858,7 +854,10 @@ export function renderPermissionDock() {
 
   const actions = document.createElement("div");
   actions.className = "acp-perm-actions";
-  const allowOpt = (current.options || []).find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always") || null;
+  const options = current.options || [];
+  const allowOpt = options.find((opt) => opt.kind === "allow_once")
+    || options.find((opt) => opt.kind === "allow_always")
+    || null;
   for (const opt of current.options || []) {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -916,8 +915,14 @@ export function renderPermissionDock() {
 
 function isStalePermissionError(err) {
   if (!err) return false;
-  if (err.status === 404) return true;
-  return /not found|already resolved/i.test(String(err.message || err));
+  const msg = String(err.message || err);
+  if (err.status === 409) {
+    return /permission.*not found|already resolved/i.test(msg);
+  }
+  if (err.status === 404) {
+    return /permission.*not found|session not found/i.test(msg);
+  }
+  return false;
 }
 
 export async function syncPendingPermissionsFromSnapshot(sessionId) {

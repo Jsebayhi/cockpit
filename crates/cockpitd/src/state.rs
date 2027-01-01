@@ -122,6 +122,7 @@ pub struct AppState {
     pub cap: Arc<crate::cap::CapRegistry>,
     pub transcripts_dir: PathBuf,
     pub permission_notified: Mutex<HashSet<uuid::Uuid>>,
+    pub auto_approve_rev: Arc<std::sync::atomic::AtomicU64>,
     pub static_dir: Option<PathBuf>,
 }
 
@@ -186,6 +187,7 @@ impl AppState {
             cap,
             transcripts_dir,
             permission_notified: Mutex::new(HashSet::new()),
+            auto_approve_rev: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             static_dir: crate::paths::resolve_static_dir(),
         }
     }
