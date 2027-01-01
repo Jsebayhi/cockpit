@@ -360,7 +360,9 @@ function renderSubagentsBar() {
     const btn = el("button", "acp-subagent-pill parent", `← Parent: ${parent.name}`);
     btn.type = "button";
     btn.addEventListener("click", async () => {
+      const fromSid = acpState.sessionId;
       await flushUnsavedEditorChanges();
+      if (acpState.sessionId !== fromSid) return;
       await switchToSession(parent.id);
     });
     bar.appendChild(btn);
@@ -370,7 +372,9 @@ function renderSubagentsBar() {
     const btn = el("button", `acp-subagent-pill status-${status}`, `🤖 ${child.name} · ${String(status).replace(/_/g, " ")}`);
     btn.type = "button";
     btn.addEventListener("click", async () => {
+      const fromSid = acpState.sessionId;
       await flushUnsavedEditorChanges();
+      if (acpState.sessionId !== fromSid) return;
       await switchToSession(child.id);
     });
     bar.appendChild(btn);
@@ -1127,8 +1131,9 @@ function connectEventStream(sessionId, isReconnect = false) {
     }
     if (ev && ev.kind === "resync_required") {
       closeEventStream();
-      loadAcpSnapshot(sessionId).then(() => {
-        if (acpState.sessionId === sessionId) connectEventStream(sessionId, false);
+      loadAcpSnapshot(sessionId).then((outcome) => {
+        if (acpState.sessionId !== sessionId || outcome === "aborted") return;
+        connectEventStream(sessionId, outcome === "error");
       });
       return;
     }
@@ -1400,7 +1405,13 @@ export function invalidateAcpCache(sessionId) {
 export function handleGlobalAcpPermissionEvent(ev) {
   if (!ev || !ev.session_id) return;
   if (acpState.sessionId === ev.session_id) {
-    loadAcpSnapshot(ev.session_id);
+    const sid = ev.session_id;
+    loadAcpSnapshot(sid).then((outcome) => {
+      if (acpState.sessionId !== sid || outcome === "aborted") return;
+      if (!acpState.eventSource) {
+        connectEventStream(sid, outcome === "error");
+      }
+    });
   } else {
     acpSessionCache.delete(ev.session_id);
   }

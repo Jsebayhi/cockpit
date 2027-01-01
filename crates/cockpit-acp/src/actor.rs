@@ -2754,6 +2754,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                 }
                             }
                             drop(guard);
+                            handle.cancel_all_pending_permissions().await;
                             handle.sync_shim_meta().await;
                         }
                         AutoContinueOutcome::AbortedBlocked => {
@@ -2819,6 +2820,7 @@ fn spawn_prompt_waiter(handle: AcpHandle, rx: oneshot::Receiver<Result<Value, Js
                                 }
                             }
                             drop(guard);
+                            handle.cancel_all_pending_permissions().await;
                             handle.sync_shim_meta().await;
                         }
                     }
