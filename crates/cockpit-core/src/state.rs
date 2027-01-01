@@ -1231,8 +1231,10 @@ impl CockpitState {
         if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session_id) {
             for t in normalized {
                 if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
-                    meta.auto_approve_tools
-                        .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+                    meta.auto_approve_tools.retain(|e| {
+                        crate::shell_policy::shell_rule_prefix_key(e).as_deref()
+                            != Some(key.as_str())
+                    });
                 }
                 if !meta.auto_approve_tools.contains(&t) {
                     meta.auto_approve_tools.push(t);
@@ -1247,10 +1249,10 @@ impl CockpitState {
         {
             for t in normalized {
                 if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
-                    suspended
-                        .session
-                        .auto_approve_tools
-                        .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+                    suspended.session.auto_approve_tools.retain(|e| {
+                        crate::shell_policy::shell_rule_prefix_key(e).as_deref()
+                            != Some(key.as_str())
+                    });
                 }
                 if !suspended.session.auto_approve_tools.contains(&t) {
                     suspended.session.auto_approve_tools.push(t);
@@ -1272,9 +1274,9 @@ impl CockpitState {
         let normalized = crate::normalize_auto_approve_tools(vec![tool_kind.to_owned()]);
         for t in normalized {
             if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&t) {
-                profile
-                    .auto_approve_tools
-                    .retain(|e| crate::shell_policy::shell_rule_prefix_key(e) != Some(key));
+                profile.auto_approve_tools.retain(|e| {
+                    crate::shell_policy::shell_rule_prefix_key(e).as_deref() != Some(key.as_str())
+                });
             }
             if !profile.auto_approve_tools.contains(&t) {
                 profile.auto_approve_tools.push(t);

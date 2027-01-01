@@ -288,7 +288,7 @@
     .acp-perm-dock.mobile-compact {
       padding: 8px 10px;
       gap: 6px;
-      max-height: 128px;
+      max-height: 156px;
     }
     .acp-perm-dock.mobile-compact .acp-perm-cmd-box {
       font-size: 11.5px;
@@ -343,5 +343,9 @@
     }
     .perm-coarse-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .acp-perm-queue-btn {
+      min-width: 36px;
+      min-height: 36px;
     }
 

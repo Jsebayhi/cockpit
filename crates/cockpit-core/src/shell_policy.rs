@@ -56,6 +56,20 @@ const HARD_DENIED_BINARIES: &[&str] = &[
     "ltrace",
     "gdb",
     "lldb",
+    "busybox",
+    "setsid",
+    "unshare",
+    "nsenter",
+    "chroot",
+    "flock",
+    "parallel",
+    "taskset",
+    "chrt",
+    "time",
+];
+
+const VERSIONED_INTERPRETER_PREFIXES: &[&str] = &[
+    "python", "python2", "python3", "perl", "ruby", "php", "lua", "node",
 ];
 
 const TWO_LEVEL_CLIS: &[(&str, &str)] = &[
@@ -168,19 +182,18 @@ pub fn is_shell_rule(rule: &str) -> bool {
 }
 
 #[must_use]
-pub fn shell_rule_prefix_key(rule: &str) -> Option<&str> {
+pub fn shell_rule_prefix_key(rule: &str) -> Option<String> {
     let trimmed = rule.trim();
-    if let Some(rest) = trimmed.strip_prefix(SHELL_DENY_PREFIX) {
-        return Some(rest.trim());
-    }
-    if let Some(rest) = trimmed.strip_prefix(SHELL_ASK_PREFIX) {
-        return Some(rest.trim());
-    }
-    if let Some(rest) = trimmed.strip_prefix(SHELL_ALLOW_PREFIX) {
-        return Some(rest.trim());
-    }
     let (_, rest) = split_rule_tag(trimmed)?;
-    Some(rest.trim())
+    let collapsed = rest
+        .split([' ', '\t'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed)
 }
 
 fn split_rule_tag(trimmed: &str) -> Option<(ShellRuleDecision, &str)> {
@@ -291,9 +304,25 @@ fn binary_basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
 }
 
+fn is_versioned_binary(base: &str, prefix: &str) -> bool {
+    if base == prefix {
+        return true;
+    }
+    base.strip_prefix(prefix).is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || c == '.')
+    })
+}
+
 fn is_hard_denied_binary(bin: &str) -> bool {
     let base = binary_basename(bin).to_ascii_lowercase();
-    HARD_DENIED_BINARIES.contains(&base.as_str())
+    if HARD_DENIED_BINARIES.contains(&base.as_str()) {
+        return true;
+    }
+    VERSIONED_INTERPRETER_PREFIXES
+        .iter()
+        .any(|prefix| is_versioned_binary(&base, prefix))
 }
 
 fn flag_matches(token: &str, flags: &[&str]) -> bool {
@@ -317,7 +346,10 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
                 t,
                 &[
                     "-c",
+                    "-C",
+                    "--config",
                     "--config-env",
+                    "--template",
                     "--git-dir",
                     "--work-tree",
                     "--ext-diff",
@@ -341,18 +373,39 @@ fn has_dangerous_override_flag(base: &str, args: &[String]) -> bool {
                     "--shell-arg",
                     "-d",
                     "--working-directory",
+                    "--chooser",
                 ],
             )
         }),
         "find" => args.iter().any(|t| {
             matches!(
                 t.as_str(),
-                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete"
+                "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-delete"
+                    | "-fprint"
+                    | "-fprint0"
+                    | "-fprintf"
+                    | "-fls"
             )
         }),
-        "tar" => args
-            .iter()
-            .any(|t| flag_matches(t, &["--checkpoint-action", "--to-command", "--rsh-command"])),
+        "tar" => args.iter().any(|t| {
+            flag_matches(
+                t,
+                &[
+                    "-I",
+                    "-F",
+                    "--use-compress-program",
+                    "--info-script",
+                    "--new-volume-script",
+                    "--checkpoint-action",
+                    "--to-command",
+                    "--rsh-command",
+                ],
+            )
+        }),
         _ => false,
     }
 }
@@ -519,7 +572,7 @@ fn tokenize_raw(command: &str) -> Option<Vec<RawToken>> {
 }
 
 fn normalize_lexical_path(base: &str, target: &str) -> Option<String> {
-    if target.is_empty() || target.starts_with('~') || target.contains('$') {
+    if target.is_empty() || target == "-" || target.starts_with('~') || target.contains('$') {
         return None;
     }
     let combined = if target.starts_with('/') {
@@ -611,7 +664,17 @@ fn rule_matches_segment(rule: &ShellRule, segment: &[String]) -> bool {
     if segment.len() < rule.tokens.len() {
         return false;
     }
-    rule.tokens.iter().zip(segment.iter()).all(|(r, s)| r == s)
+    rule.tokens
+        .iter()
+        .zip(segment.iter())
+        .enumerate()
+        .all(|(idx, (r, s))| {
+            if idx == 0 {
+                binary_basename(r).eq_ignore_ascii_case(binary_basename(s))
+            } else {
+                r == s
+            }
+        })
 }
 
 #[must_use]
@@ -699,20 +762,20 @@ pub fn trace_shell_command(
         }
     }
 
-    if has_coarse_shell {
-        return ShellEvalTrace {
-            decision: ShellEvalResult::AutoApprove,
-            matched_rule: Some("shell".to_owned()),
-            hard_blocked,
-            unwrapped_dir,
-        };
-    }
-
     if hard_blocked {
         return ShellEvalTrace {
             decision: ShellEvalResult::Prompt,
             matched_rule: None,
             hard_blocked: true,
+            unwrapped_dir,
+        };
+    }
+
+    if has_coarse_shell {
+        return ShellEvalTrace {
+            decision: ShellEvalResult::AutoApprove,
+            matched_rule: Some("shell".to_owned()),
+            hard_blocked: false,
             unwrapped_dir,
         };
     }
@@ -1002,16 +1065,92 @@ mod tests {
     fn prefix_key_extracts_normalized_body() {
         assert_eq!(
             shell_rule_prefix_key("shell:git status"),
-            Some("git status")
+            Some("git status".to_owned())
         );
         assert_eq!(
             shell_rule_prefix_key("?shell:git status"),
-            Some("git status")
+            Some("git status".to_owned())
         );
         assert_eq!(
             shell_rule_prefix_key("!shell:git status"),
-            Some("git status")
+            Some("git status".to_owned())
         );
+        assert_eq!(
+            shell_rule_prefix_key("shell:git   status"),
+            Some("git status".to_owned())
+        );
+        assert_eq!(shell_rule_prefix_key("shell:"), None);
+        assert_eq!(shell_rule_prefix_key("shell:   "), None);
         assert_eq!(shell_rule_prefix_key("shell"), None);
+    }
+
+    #[test]
+    fn binary_basename_matches_full_path_rules() {
+        let rules = vec!["!shell:rm".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("/usr/bin/rm foo.txt", &rules, None),
+            ShellEvalResult::AutoReject {
+                matched_rule: "!shell:rm".to_owned()
+            }
+        );
+        let allow_rules = vec!["shell:git status".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("/usr/bin/git status", &allow_rules, None),
+            ShellEvalResult::AutoApprove
+        );
+    }
+
+    #[test]
+    fn coarse_shell_does_not_bypass_hard_blocked_commands() {
+        let rules = vec!["shell".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("python3 script.py", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("python3.12 script.py", &rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command("busybox sh -c id", &rules, None),
+            ShellEvalResult::Prompt
+        );
+    }
+
+    #[test]
+    fn override_flags_and_cd_dash_require_prompt() {
+        let git_rules = vec!["shell:git".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("git -C /tmp status", &git_rules, None),
+            ShellEvalResult::Prompt
+        );
+        assert_eq!(
+            evaluate_shell_command(
+                "git clone --config core.fsmonitor=id repo",
+                &git_rules,
+                None
+            ),
+            ShellEvalResult::Prompt
+        );
+        let tar_rules = vec!["shell:tar".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("tar -I sh -xf a.tar", &tar_rules, None),
+            ShellEvalResult::Prompt
+        );
+        let find_rules = vec!["shell:find".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("find . -fprintf /tmp/x '%p'", &find_rules, None),
+            ShellEvalResult::Prompt
+        );
+        let just_rules = vec!["shell:just".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("just --chooser sh", &just_rules, None),
+            ShellEvalResult::Prompt
+        );
+        let cargo_rules = vec!["shell:cargo test".to_owned()];
+        assert_eq!(
+            evaluate_shell_command("cd - && cargo test", &cargo_rules, Some("/repo")),
+            ShellEvalResult::Prompt
+        );
     }
 }

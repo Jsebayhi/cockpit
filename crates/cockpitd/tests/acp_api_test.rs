@@ -1743,3 +1743,258 @@ async fn get_acp_permissions_lists_and_clears_pending_requests(
     handle.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn post_acp_policy_evaluate_handles_rules_and_hard_blocks(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("policy-eval", AuthConfig::default())?;
+
+    let eval = |payload: serde_json::Value| {
+        let router = h.router.clone();
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/v1/acp/policy/evaluate")
+                .header(header::CONTENT_TYPE, "application/json")
+                .extension(IngressChannel::Loopback)
+                .body(Body::from(payload.to_string()))?;
+            let resp = router.oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await?;
+            let parsed: serde_json::Value = serde_json::from_slice(&body)?;
+            Ok::<serde_json::Value, Box<dyn std::error::Error>>(parsed)
+        }
+    };
+
+    let allow = eval(json!({
+        "command": "git status",
+        "rules": ["shell:git status"]
+    }))
+    .await?;
+    assert_eq!(
+        allow.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("auto_approve"))
+    );
+
+    let ask = eval(json!({
+        "command": "git push --force",
+        "rules": ["shell:git", "?shell:git push"]
+    }))
+    .await?;
+    assert_eq!(
+        ask.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("prompt"))
+    );
+
+    let deny = eval(json!({
+        "command": "rm -rf /tmp/foo",
+        "rules": ["shell:rm", "!shell:rm"]
+    }))
+    .await?;
+    assert_eq!(
+        deny.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("auto_reject"))
+    );
+
+    let hard_block = eval(json!({
+        "command": "python3 script.py",
+        "rules": ["shell:python3"]
+    }))
+    .await?;
+    assert_eq!(
+        hard_block.get("decision").and_then(|d| d.get("kind")),
+        Some(&json!("prompt"))
+    );
+    assert_eq!(hard_block.get("hard_blocked"), Some(&json!(true)));
+
+    let coarse_hard_block = eval(json!({
+        "command": "python3.12 script.py",
+        "rules": ["shell"]
+    }))
+    .await?;
+    assert_eq!(
+        coarse_hard_block
+            .get("decision")
+            .and_then(|d| d.get("kind")),
+        Some(&json!("prompt"))
+    );
+    assert_eq!(coarse_hard_block.get("hard_blocked"), Some(&json!(true)));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn post_acp_permission_validates_grant_scope_and_persists_profile_rule(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let h = build_harness("perm-grant-profile", AuthConfig::default())?;
+    let profile_id = cockpit_core::ProfileId(Uuid::new_v4());
+    let profile: cockpit_core::SessionProfile = serde_json::from_value(json!({
+        "id": profile_id.0,
+        "name": "Dev Profile",
+        "kind": "acp",
+        "command": "agy",
+        "args": ["acp"]
+    }))?;
+    h.app
+        .mutate_and_save_async(move |g| {
+            g.add_profile(profile);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+
+    let script_path = h.workspace_root.join("mock_acp_shell.sh");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"remote-1","models":{"currentModelId":"m1","availableModels":[{"modelId":"m1","name":"Model One"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":901,"method":"session/request_permission","params":{"toolCall":{"title":"Run git status","kind":"execute","rawInput":{"command":"git status"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}\n'
+      ;;
+    *'"id":901'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "999"
+      ;;
+  esac
+done
+"#;
+    fs::write(&script_path, script)?;
+    let mut perms = fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&script_path, perms)?;
+
+    let mut cmd = Command::new(&script_path);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let args = AcpSpawnArgs {
+        session_id: h.session_id,
+        command: "agy".to_owned(),
+        cwd: h.workspace_root.clone(),
+        env: HashMap::new(),
+        args: vec!["acp".to_owned()],
+        transcripts_dir: h.app.transcripts_dir.clone(),
+        resume_acp_session_id: None,
+        fork_acp_session_id: None,
+        default_model: None,
+        default_mode: None,
+        default_thought_level: None,
+        auto_approve_tools: Vec::new(),
+        notify_cb: None,
+        on_exit: None,
+    };
+    let (handle, _warnings) = AcpHandle::spawn_with_command(args, cmd).await?;
+    h.app.acp.register_handle(handle.clone()).await;
+
+    let prompt_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/sessions/{}/acp/prompt", h.session_id.0))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(json!({ "text": "check status" }).to_string()))?;
+    assert_eq!(
+        h.router.clone().oneshot(prompt_req).await?.status(),
+        StatusCode::ACCEPTED
+    );
+
+    let mut pid = None;
+    for _ in 0..40 {
+        let snap = handle.snapshot().await;
+        if let Some(p) = snap.pending_permissions.first() {
+            pid = Some(p.id);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = pid.ok_or("expected pending shell permission")?;
+
+    let bad_scope_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "workspace"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(bad_scope_req).await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let missing_profile_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "profile",
+                "grant_profile_id": Uuid::new_v4()
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router
+            .clone()
+            .oneshot(missing_profile_req)
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let grant_req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/sessions/{}/acp/permissions/{}",
+            h.session_id.0, pid
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(IngressChannel::Loopback)
+        .body(Body::from(
+            json!({
+                "outcome": "selected",
+                "option_id": "allow_once",
+                "grant_scope": "profile",
+                "grant_profile_id": profile_id.0,
+                "grant_rule": "shell:git status"
+            })
+            .to_string(),
+        ))?;
+    assert_eq!(
+        h.router.clone().oneshot(grant_req).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+
+    let profile_rules = h
+        .app
+        .read_state_async(move |g| {
+            g.profiles()
+                .iter()
+                .find(|p| p.id == profile_id)
+                .map(|p| p.auto_approve_tools.clone())
+        })
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(profile_rules, Some(vec!["shell:git status".to_owned()]));
+
+    handle.shutdown().await;
+    Ok(())
+}

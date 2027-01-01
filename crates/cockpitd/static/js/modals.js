@@ -1013,10 +1013,14 @@ function shellRuleDecision(rule) {
 function shellRulePrefixKey(rule) {
   const s = String(rule || "").trim();
   const lower = s.toLowerCase();
-  if (lower.startsWith("!shell:")) return s.slice(7).trim();
-  if (lower.startsWith("?shell:")) return s.slice(7).trim();
-  if (lower.startsWith("shell:")) return s.slice(6).trim();
-  return "";
+  const body = lower.startsWith("!shell:")
+    ? s.slice(7)
+    : lower.startsWith("?shell:")
+      ? s.slice(7)
+      : lower.startsWith("shell:")
+        ? s.slice(6)
+        : "";
+  return body.trim().replace(/\s+/g, " ");
 }
 
 function sortShellRulesByPrecedence(rules) {
@@ -1036,6 +1040,12 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
   const state = {
     coarse: new Set(incoming.filter((r) => AUTO_APPROVE_TOOL_KINDS.includes(r))),
     shellRules: sortShellRulesByPrecedence(incoming.filter(isShellRuleString)),
+    draftMode: "shell:",
+    draftAdd: "",
+    draftTest: "",
+    draftTestResult: "",
+    testSeq: 0,
+    testBusy: false,
   };
   ruleEditorState.set(containerId, state);
 
@@ -1108,11 +1118,19 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
       const o = document.createElement("option");
       o.value = m.val;
       o.textContent = m.lbl;
+      if (m.val === state.draftMode) o.selected = true;
       modeSel.appendChild(o);
+    });
+    modeSel.addEventListener("change", () => {
+      state.draftMode = modeSel.value;
     });
     const addInp = document.createElement("input");
     addInp.type = "text";
     addInp.placeholder = "git status";
+    addInp.value = state.draftAdd;
+    addInp.addEventListener("input", () => {
+      state.draftAdd = addInp.value;
+    });
     const addBtn = document.createElement("button");
     addBtn.type = "button";
     addBtn.className = "xs-btn";
@@ -1125,6 +1143,7 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
       state.shellRules = state.shellRules.filter((r) => shellRulePrefixKey(r) !== key);
       state.shellRules.push(rule);
       state.shellRules = sortShellRulesByPrecedence(state.shellRules);
+      state.draftAdd = "";
       rerender();
     };
     addBtn.addEventListener("click", doAdd);
@@ -1144,16 +1163,30 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
     const testInp = document.createElement("input");
     testInp.type = "text";
     testInp.placeholder = "Test command… (e.g. git push --force)";
+    testInp.value = state.draftTest;
+    testInp.addEventListener("input", () => {
+      state.draftTest = testInp.value;
+    });
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "xs-btn";
-    testBtn.textContent = "Test";
+    testBtn.textContent = state.testBusy ? "Testing…" : "Test";
+    testBtn.disabled = state.testBusy;
     const testOut = document.createElement("div");
     testOut.className = "perm-rule-test-result";
-    testOut.style.display = "none";
-    testBtn.addEventListener("click", async () => {
+    if (state.draftTestResult) {
+      testOut.style.display = "";
+      testOut.textContent = state.draftTestResult;
+    } else {
+      testOut.style.display = "none";
+    }
+    const doTest = async () => {
       const cmd = testInp.value.trim();
       if (!cmd) return;
+      const seq = ++state.testSeq;
+      state.testBusy = true;
+      testBtn.disabled = true;
+      testBtn.textContent = "Testing…";
       try {
         const res = await api("/api/v1/acp/policy/evaluate", {
           method: "POST",
@@ -1162,14 +1195,31 @@ function renderAutoApproveToolsChecklist(containerId, selectedKinds) {
             rules: collectAutoApproveToolsChecklist(containerId),
           }),
         });
-        testOut.style.display = "";
+        if (seq !== state.testSeq) return;
         const kind = res?.decision?.kind || "prompt";
         const matched = res?.matched_rule ? ` (${res.matched_rule})` : "";
         const hb = res?.hard_blocked ? " [safety block]" : "";
-        testOut.textContent = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${hb}`;
-      } catch (err) {
+        state.draftTestResult = `${kind === "auto_approve" ? "✓ Auto-Allow" : kind === "auto_reject" ? "⊘ Auto-Reject" : "? Prompt"}${matched}${hb}`;
         testOut.style.display = "";
-        testOut.textContent = `Error: ${err.message || err}`;
+        testOut.textContent = state.draftTestResult;
+      } catch (err) {
+        if (seq !== state.testSeq) return;
+        state.draftTestResult = `Error: ${err.message || err}`;
+        testOut.style.display = "";
+        testOut.textContent = state.draftTestResult;
+      } finally {
+        if (seq === state.testSeq) {
+          state.testBusy = false;
+          testBtn.disabled = false;
+          testBtn.textContent = "Test";
+        }
+      }
+    };
+    testBtn.addEventListener("click", doTest);
+    testInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doTest();
       }
     });
     testRow.appendChild(testInp);

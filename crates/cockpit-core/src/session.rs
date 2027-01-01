@@ -492,7 +492,8 @@ pub fn normalize_auto_approve_tools(raw: Vec<String>) -> Vec<String> {
         if let Some(canonical) = crate::shell_policy::normalize_shell_rule(trimmed) {
             if let Some(key) = crate::shell_policy::shell_rule_prefix_key(&canonical) {
                 out.retain(|existing| {
-                    crate::shell_policy::shell_rule_prefix_key(existing) != Some(key)
+                    crate::shell_policy::shell_rule_prefix_key(existing).as_deref()
+                        != Some(key.as_str())
                 });
             }
             out.push(canonical);

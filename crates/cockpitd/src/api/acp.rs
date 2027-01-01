@@ -424,12 +424,17 @@ pub async fn post_acp_permission(
 ) -> Result<StatusCode, ApiError> {
     let session_id = SessionId(raw_id);
     let handle = resolve_live_acp_handle(&app, session_id).await?;
-    let grant_scope = req
-        .grant_scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| *s == "session" || *s == "profile")
-        .map(str::to_owned);
+    let grant_scope = match req.grant_scope.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some("session") => Some("session".to_owned()),
+        Some("profile") => Some("profile".to_owned()),
+        Some(_) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid grant_scope; expected 'session' or 'profile'",
+            ));
+        }
+    };
     let mut target_profile_id: Option<cockpit_core::ProfileId> = None;
     if grant_scope.as_deref() == Some("profile") {
         let guard = app

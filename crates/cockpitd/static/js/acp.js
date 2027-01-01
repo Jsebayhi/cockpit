@@ -902,29 +902,58 @@ function ingestEvent(ev, renderImmediately) {
 
 const permRuleDrafts = new Map();
 let permQueueIdx = 0;
+let activeRuleSheetPermId = null;
+let permRuleSheetOpener = null;
+let permViewportListenerBound = false;
 
 function isMobilePermViewport() {
   return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
 }
 
+function bindPermViewportListener() {
+  if (permViewportListenerBound || typeof window === "undefined" || !window.matchMedia) return;
+  permViewportListenerBound = true;
+  const mq = window.matchMedia("(max-width: 768px)");
+  const onChange = () => {
+    if (!mq.matches && activeRuleSheetPermId) {
+      closePermRuleSheet();
+    }
+    if (acpState.pendingPermissions && acpState.pendingPermissions.length > 0) {
+      renderPermissionDock();
+    }
+  };
+  if (mq.addEventListener) mq.addEventListener("change", onChange);
+  else if (mq.addListener) mq.addListener(onChange);
+}
+
+function getValidatedProfileId(rawId, profiles) {
+  if (!rawId) return "";
+  return profiles.some((p) => p.id === rawId) ? rawId : "";
+}
+
 function getPermDraft(perm, activeSess) {
+  const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
   const existing = permRuleDrafts.get(perm.id);
-  if (existing) return existing;
+  if (existing) {
+    existing.profileId = getValidatedProfileId(existing.profileId, profiles);
+    return existing;
+  }
   const tokens = Array.isArray(perm.shell_tokens) ? perm.shell_tokens : [];
   const defaultLen = Number(perm.default_prefix_len) > 0
     ? Math.min(Number(perm.default_prefix_len), tokens.length)
     : Math.min(tokens.length, 1);
-  const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
-  const defaultProfId = (activeSess && activeSess.profile_id)
-    || (profiles.length > 0 ? profiles[0].id : "");
+  const launchProfId = activeSess && activeSess.profile_id
+    ? getValidatedProfileId(activeSess.profile_id, profiles)
+    : "";
   const draft = {
     mode: perm.shell_hard_blocked ? "deny" : "allow",
     prefixLen: defaultLen,
     editingPrefix: false,
     customPrefix: tokens.slice(0, defaultLen).join(" "),
     scope: "session",
-    profileId: defaultProfId,
+    profileId: launchProfId,
     broadConfirmed: false,
+    error: "",
   };
   permRuleDrafts.set(perm.id, draft);
   return draft;
@@ -961,17 +990,86 @@ function findDenyOption(options) {
     || null;
 }
 
+function computeSaveButtonMeta(perm, draft, allowOpt) {
+  const isShell = perm.tool_kind === "shell";
+  const missingProfile = draft.scope === "profile" && !draft.profileId;
+  if (!isShell) {
+    return {
+      cls: "allow",
+      label: allowOpt ? `Allow ${perm.tool_kind} (${draft.scope})` : `No allow option`,
+      disabled: acpState.permSubmitting || !allowOpt || missingProfile,
+    };
+  }
+  if (draft.mode === "deny") {
+    return {
+      cls: "deny",
+      label: "Save Deny Rule",
+      disabled: acpState.permSubmitting || missingProfile,
+    };
+  }
+  if (draft.mode === "ask") {
+    return {
+      cls: "ask",
+      label: perm.shell_hard_blocked ? "Deny once & save Ask" : "Allow once & save Ask",
+      disabled: acpState.permSubmitting || missingProfile,
+    };
+  }
+  const broadConfirm = isSingleTokenBroadAllow(perm, draft) && draft.broadConfirmed;
+  return {
+    cls: "allow",
+    label: broadConfirm ? "Confirm Broad Allow" : "Save Allow Rule",
+    disabled: acpState.permSubmitting || !allowOpt || missingProfile,
+  };
+}
+
 export function closePermRuleSheet() {
   const sheet = getEl("perm-rule-sheet");
   if (sheet) sheet.classList.remove("open");
+  activeRuleSheetPermId = null;
+  if (permRuleSheetOpener && typeof permRuleSheetOpener.focus === "function" && permRuleSheetOpener.isConnected) {
+    permRuleSheetOpener.focus();
+  }
+  permRuleSheetOpener = null;
 }
 
-function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
+function buildRuleControls(perm, draft, activeSess, onChange, compactLabels, saveBtnRef) {
   const wrap = el("div", "acp-perm-rule-controls");
   wrap.style.cssText = "display:flex;flex-direction:column;gap:8px";
 
   const isShell = perm.tool_kind === "shell";
   const tokens = Array.isArray(perm.shell_tokens) ? perm.shell_tokens : [];
+  const options = perm.options || [];
+  const allowOpt = findAllowOption(options);
+
+  const warnEl = el("div", "acp-perm-warn");
+  const errEl = el("div", "acp-perm-warn");
+  errEl.style.color = "var(--err, #ef4444)";
+
+  const syncInlineFeedback = () => {
+    if (perm.shell_hard_blocked && isShell) {
+      warnEl.style.display = "";
+      warnEl.textContent = "Safety blocklist: interpreters, wrappers, or override flags cannot be saved as Allow rules.";
+    } else if (isSingleTokenBroadAllow(perm, draft)) {
+      warnEl.style.display = "";
+      warnEl.textContent = "Broad 1-token allow rule matches every subcommand. Tap Save again to confirm.";
+    } else {
+      warnEl.style.display = "none";
+      warnEl.textContent = "";
+    }
+    if (draft.error) {
+      errEl.style.display = "";
+      errEl.textContent = draft.error;
+    } else {
+      errEl.style.display = "none";
+      errEl.textContent = "";
+    }
+    if (saveBtnRef && saveBtnRef.btn) {
+      const meta = computeSaveButtonMeta(perm, draft, allowOpt);
+      saveBtnRef.btn.className = `acp-perm-btn ${meta.cls}`;
+      saveBtnRef.btn.textContent = meta.label;
+      saveBtnRef.btn.disabled = meta.disabled;
+    }
+  };
 
   if (isShell && (tokens.length > 0 || draft.editingPrefix)) {
     const tokRow = el("div", "acp-perm-tokens");
@@ -983,6 +1081,7 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
           draft.prefixLen = idx + 1;
           draft.customPrefix = tokens.slice(0, draft.prefixLen).join(" ");
           draft.broadConfirmed = false;
+          draft.error = "";
           onChange();
         });
         tokRow.appendChild(chip);
@@ -992,6 +1091,7 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
       editBtn.addEventListener("click", () => {
         draft.editingPrefix = true;
         draft.customPrefix = tokens.slice(0, draft.prefixLen).join(" ");
+        draft.error = "";
         onChange();
       });
       tokRow.appendChild(editBtn);
@@ -1004,6 +1104,8 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
       inp.addEventListener("input", () => {
         draft.customPrefix = inp.value;
         draft.broadConfirmed = false;
+        draft.error = "";
+        syncInlineFeedback();
       });
       tokRow.appendChild(inp);
       if (tokens.length > 0) {
@@ -1012,6 +1114,7 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
         backBtn.addEventListener("click", () => {
           draft.editingPrefix = false;
           draft.broadConfirmed = false;
+          draft.error = "";
           onChange();
         });
         tokRow.appendChild(backBtn);
@@ -1038,6 +1141,7 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
       b.addEventListener("click", () => {
         draft.mode = m.id;
         draft.broadConfirmed = false;
+        draft.error = "";
         onChange();
       });
       modeSeg.appendChild(b);
@@ -1051,11 +1155,13 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
   const scopes = isSubagent || profiles.length === 0
     ? [{ id: "session", label: "Session" }]
     : [{ id: "session", label: "Session" }, { id: "profile", label: "Profile" }];
+  if (isSubagent || profiles.length === 0) draft.scope = "session";
   for (const s of scopes) {
     const b = el("button", `acp-perm-seg-btn${draft.scope === s.id ? " active" : ""}`, s.label);
     b.type = "button";
     b.addEventListener("click", () => {
       draft.scope = s.id;
+      draft.error = "";
       onChange();
     });
     scopeSeg.appendChild(b);
@@ -1065,6 +1171,11 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
   if (draft.scope === "profile" && profiles.length > 0 && !isSubagent) {
     const sel = document.createElement("select");
     sel.className = "acp-perm-select";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Select profile…";
+    if (!draft.profileId) placeholder.selected = true;
+    sel.appendChild(placeholder);
     for (const p of profiles) {
       const o = document.createElement("option");
       o.value = p.id;
@@ -1074,18 +1185,16 @@ function buildRuleControls(perm, draft, activeSess, onChange, compactLabels) {
     }
     sel.addEventListener("change", () => {
       draft.profileId = sel.value;
+      draft.error = "";
+      syncInlineFeedback();
     });
     bar.appendChild(sel);
   }
 
   wrap.appendChild(bar);
-
-  if (perm.shell_hard_blocked && isShell) {
-    wrap.appendChild(el("div", "acp-perm-warn", "Safety blocklist: interpreters, wrappers, or override flags cannot be saved as Allow rules."));
-  } else if (isSingleTokenBroadAllow(perm, draft)) {
-    wrap.appendChild(el("div", "acp-perm-warn", "Broad 1-token allow rule matches every subcommand. Tap Save again to confirm."));
-  }
-
+  wrap.appendChild(warnEl);
+  wrap.appendChild(errEl);
+  syncInlineFeedback();
   return wrap;
 }
 
@@ -1094,6 +1203,15 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   const allowOpt = findAllowOption(options);
   const denyOpt = findDenyOption(options);
   const isShell = perm.tool_kind === "shell";
+  const profiles = Array.isArray(store.appState?.profiles) ? store.appState.profiles : [];
+  if (draft.scope === "profile") {
+    draft.profileId = getValidatedProfileId(draft.profileId, profiles);
+    if (!draft.profileId) {
+      draft.error = "Select a target profile before saving a profile-level rule.";
+      onReRender();
+      return;
+    }
+  }
   if (isShell && isSingleTokenBroadAllow(perm, draft) && !draft.broadConfirmed) {
     draft.broadConfirmed = true;
     onReRender();
@@ -1101,10 +1219,16 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   }
   const grantRule = isShell ? buildGrantRuleFromDraft(perm, draft) : null;
   if (isShell && !grantRule) {
-    acpState.items.push({ kind: "note", text: "Enter a non-empty shell command prefix before saving a rule.", isError: true });
-    renderTimelineItems();
+    draft.error = "Enter a non-empty shell command prefix before saving a rule.";
+    onReRender();
     return;
   }
+  if (!isShell && !allowOpt) {
+    draft.error = "No allow option is available for this permission request.";
+    onReRender();
+    return;
+  }
+  draft.error = "";
   const payload = {
     grant_scope: draft.scope,
   };
@@ -1114,7 +1238,7 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   if (grantRule) {
     payload.grant_rule = grantRule;
   }
-  if (isShell && draft.mode === "deny") {
+  if (isShell && (draft.mode === "deny" || (draft.mode === "ask" && perm.shell_hard_blocked))) {
     if (denyOpt) {
       payload.outcome = "selected";
       payload.option_id = denyOpt.option_id;
@@ -1131,7 +1255,7 @@ function submitRuleFromDraft(perm, draft, onReRender) {
   replyAcpPermission(perm.id, payload);
 }
 
-function openPermRuleSheet(perm) {
+function openPermRuleSheet(perm, openerEl) {
   const sheet = getEl("perm-rule-sheet");
   const body = getEl("perm-rule-sheet-body");
   const footer = getEl("perm-rule-sheet-footer");
@@ -1145,6 +1269,9 @@ function openPermRuleSheet(perm) {
       if (e.target === sheet) closePermRuleSheet();
     });
   }
+  const wasClosed = !sheet.classList.contains("open");
+  if (openerEl && wasClosed) permRuleSheetOpener = openerEl;
+  activeRuleSheetPermId = perm.id;
   const activeSess = activeAcpSession();
   const draft = getPermDraft(perm, activeSess);
   const rerender = () => openPermRuleSheet(perm);
@@ -1152,22 +1279,30 @@ function openPermRuleSheet(perm) {
   clearEl(body);
   clearEl(footer);
 
+  const allowOpt = findAllowOption(perm.options || []);
+  const saveMeta = computeSaveButtonMeta(perm, draft, allowOpt);
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = `acp-perm-btn ${saveMeta.cls}`;
+  saveBtn.textContent = saveMeta.label;
+  saveBtn.disabled = saveMeta.disabled;
+  saveBtn.addEventListener("click", () => submitRuleFromDraft(perm, draft, rerender));
+  const saveBtnRef = { btn: saveBtn };
+
   const cmdText = perm.shell_command || perm.title || "Tool execution";
   body.appendChild(el("div", "acp-perm-cmd-box", cmdText));
-  body.appendChild(buildRuleControls(perm, draft, activeSess, rerender, true));
-
-  const saveBtn = el("button", `acp-perm-btn ${draft.mode === "deny" ? "deny" : draft.mode === "ask" ? "ask" : "allow"}`);
-  saveBtn.type = "button";
-  saveBtn.disabled = acpState.permSubmitting;
-  const labelAction = draft.mode === "deny" ? "Save Deny Rule" : draft.mode === "ask" ? "Save Ask Rule" : (isSingleTokenBroadAllow(perm, draft) && draft.broadConfirmed ? "Confirm Broad Allow" : "Save Allow Rule");
-  saveBtn.textContent = perm.tool_kind === "shell" ? labelAction : `Allow ${perm.tool_kind}`;
-  saveBtn.addEventListener("click", () => submitRuleFromDraft(perm, draft, rerender));
+  body.appendChild(buildRuleControls(perm, draft, activeSess, rerender, true, saveBtnRef));
   footer.appendChild(saveBtn);
 
   sheet.classList.add("open");
+  if (wasClosed) {
+    const focusTarget = sheet.querySelector("input, button:not(:disabled), select");
+    if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+  }
 }
 
 export function renderPermissionDock() {
+  bindPermViewportListener();
   const dock = getEl("acp-perm-dock");
   if (!dock) return;
   clearEl(dock);
@@ -1182,6 +1317,9 @@ export function renderPermissionDock() {
   const activeIds = new Set(perms.map((p) => p.id));
   for (const key of permRuleDrafts.keys()) {
     if (!activeIds.has(key)) permRuleDrafts.delete(key);
+  }
+  if (activeRuleSheetPermId && !activeIds.has(activeRuleSheetPermId)) {
+    closePermRuleSheet();
   }
   if (permQueueIdx >= perms.length) permQueueIdx = perms.length - 1;
   if (permQueueIdx < 0) permQueueIdx = 0;
@@ -1255,7 +1393,7 @@ export function renderPermissionDock() {
     const ruleBtn = el("button", "acp-perm-btn ask", "Save rule ▴");
     ruleBtn.type = "button";
     ruleBtn.disabled = acpState.permSubmitting;
-    ruleBtn.addEventListener("click", () => openPermRuleSheet(current));
+    ruleBtn.addEventListener("click", () => openPermRuleSheet(current, ruleBtn));
     mobActions.appendChild(ruleBtn);
 
     const allowBtn = el("button", "acp-perm-btn allow", allowOpt ? "Allow once" : "OK");
@@ -1297,16 +1435,17 @@ export function renderPermissionDock() {
   dock.appendChild(actions);
 
   if (current.tool_kind) {
-    dock.appendChild(buildRuleControls(current, draft, activeSess, renderPermissionDock, false));
-    const saveRow = el("div", "acp-perm-actions");
-    const saveCls = isShell && draft.mode === "deny" ? "deny" : isShell && draft.mode === "ask" ? "ask" : "allow";
-    const saveLabel = isShell
-      ? (draft.mode === "deny" ? "Save Deny Rule" : draft.mode === "ask" ? "Save Ask Rule" : (isSingleTokenBroadAllow(current, draft) && draft.broadConfirmed ? "Confirm Broad Allow" : "Save Allow Rule"))
-      : `Allow ${current.tool_kind} (${draft.scope})`;
-    const saveBtn = el("button", `acp-perm-btn ${saveCls}`, saveLabel);
+    const saveMeta = computeSaveButtonMeta(current, draft, allowOpt);
+    const saveBtn = document.createElement("button");
     saveBtn.type = "button";
-    saveBtn.disabled = acpState.permSubmitting;
+    saveBtn.className = `acp-perm-btn ${saveMeta.cls}`;
+    saveBtn.textContent = saveMeta.label;
+    saveBtn.disabled = saveMeta.disabled;
     saveBtn.addEventListener("click", () => submitRuleFromDraft(current, draft, renderPermissionDock));
+    const saveBtnRef = { btn: saveBtn };
+
+    dock.appendChild(buildRuleControls(current, draft, activeSess, renderPermissionDock, false, saveBtnRef));
+    const saveRow = el("div", "acp-perm-actions");
     saveRow.appendChild(saveBtn);
     dock.appendChild(saveRow);
   }

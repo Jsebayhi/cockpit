@@ -31,6 +31,10 @@ const closeCallbacks = {
     const ov = document.getElementById("mob-reader-overlay");
     if (ov) ov.classList.remove("open");
   },
+  permRuleSheet: () => {
+    const sheet = document.getElementById("perm-rule-sheet");
+    if (sheet) sheet.classList.remove("open");
+  },
 };
 
 export function registerMenuClosers(overrides) {
@@ -145,6 +149,10 @@ export function initOverlayDismissal() {
       const mobSheet = document.getElementById("mob-sheet-backdrop");
       if (mobSheet && mobSheet.classList.contains("open")) {
         closeCallbacks.mobileSheet();
+      }
+      const permSheet = document.getElementById("perm-rule-sheet");
+      if (permSheet && permSheet.classList.contains("open")) {
+        closeCallbacks.permRuleSheet();
       }
       const mobReader = document.getElementById("mob-reader-overlay");
       if (mobReader && mobReader.classList.contains("open")) {

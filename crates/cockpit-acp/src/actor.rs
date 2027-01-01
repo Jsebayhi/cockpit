@@ -1602,6 +1602,8 @@ impl AcpHandle {
                     return Vec::new();
                 }
                 guard.auto_approve_rev = rev;
+            } else if guard.auto_approve_rev > 0 {
+                return Vec::new();
             }
             guard.auto_approve_tools = normalized.clone();
             let cwd = guard.cwd.clone();
@@ -1737,6 +1739,9 @@ impl AcpHandle {
                 }
             };
             let normalized_grant = if let Some(raw_rule) = grant_rule {
+                if pending.view.tool_kind != "shell" {
+                    return Err(AcpError::InvalidPermissionOption);
+                }
                 let parsed = cockpit_core::shell_policy::parse_shell_rule(raw_rule)
                     .ok_or(AcpError::InvalidPermissionOption)?;
                 match parsed.decision {
