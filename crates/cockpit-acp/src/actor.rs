@@ -1820,11 +1820,13 @@ impl AcpHandle {
                 guard.pending_permissions.drain().map(|(_, v)| v).collect();
             let had_pending = !drained.is_empty();
             if had_pending && !guard.closed {
-                guard.status = if guard.prompt_in_flight {
-                    "working".to_owned()
-                } else {
-                    "idle".to_owned()
-                };
+                if guard.status == "needs_input" {
+                    guard.status = if guard.prompt_in_flight {
+                        "working".to_owned()
+                    } else {
+                        "idle".to_owned()
+                    };
+                }
                 {
                     let mut t_guard = self.transcript.lock().await;
                     for item in &drained {
