@@ -29,7 +29,7 @@ use crate::shim::{
     write_shim_msg, ShimClientMsg, ShimServerMsg, MAX_SHIM_SERVER_LINE_BYTES,
     MAX_SHIM_STDERR_LINES, SHIM_PROTOCOL_VERSION,
 };
-use crate::transcript::{TranscriptEntry, TranscriptStore};
+use crate::transcript::{read_transcript_tail, TranscriptEntry, TranscriptStore};
 
 const CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(90);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -585,6 +585,30 @@ impl SharedState {
         event
     }
 
+    fn hydrate_ring(&mut self, entries: Vec<TranscriptEntry>) {
+        for entry in entries {
+            let event = AcpEvent {
+                seq: entry.seq,
+                ts_ms: entry.ts_ms,
+                kind: entry.kind,
+                payload: entry.payload,
+            };
+            let approx_bytes = serde_json::to_string(&event).map(|s| s.len()).unwrap_or(64);
+            while self.ring.len() >= MAX_RING_EVENTS
+                || self.ring_bytes.saturating_add(approx_bytes) > MAX_RING_BYTES
+            {
+                if let Some((_, old_len)) = self.ring.pop_front() {
+                    self.ring_bytes = self.ring_bytes.saturating_sub(old_len);
+                } else {
+                    break;
+                }
+            }
+            self.ring_bytes = self.ring_bytes.saturating_add(approx_bytes);
+            self.next_seq = self.next_seq.max(event.seq.saturating_add(1));
+            self.ring.push_back((event, approx_bytes));
+        }
+    }
+
     fn snapshot(&self, stderr_tail: Vec<String>) -> AcpSnapshot {
         AcpSnapshot {
             session_id: self.session_id,
@@ -990,6 +1014,31 @@ impl AcpHandle {
         );
         let initial_next_id = parsed_meta.next_rpc_id.max(1);
         state.apply_shim_meta(parsed_meta);
+        if start_seq > 0 {
+            let transcripts_dir = args.transcripts_dir.clone();
+            let session_id = args.session_id;
+            match tokio::task::spawn_blocking(move || {
+                read_transcript_tail(&transcripts_dir, session_id, MAX_RING_EVENTS)
+            })
+            .await
+            {
+                Ok(Ok(entries)) => {
+                    state.hydrate_ring(entries);
+                }
+                Ok(Err(err)) => {
+                    state.warnings.push(format!(
+                        "failed to hydrate transcript history: {}",
+                        redact_sensitive(&err.to_string())
+                    ));
+                }
+                Err(join_err) => {
+                    state.warnings.push(format!(
+                        "failed to hydrate transcript history: {}",
+                        redact_sensitive(&join_err.to_string())
+                    ));
+                }
+            }
+        }
         if gap {
             state.warnings.push(
                 "acp-shim replay buffer overflowed while detached; some events may be missing"
@@ -3224,7 +3273,8 @@ mod tests {
     use super::{
         classify_tool_kind, pick_auto_approve_option, AcpHandle, AcpSpawnArgs,
         PendingPermissionView, PermissionOptionView, PersistedPendingPermission, SharedState,
-        ShimSessionMeta, TokenUsage, MAX_AUTO_CONTINUES_ON_MAX_TOKENS,
+        ShimSessionMeta, TokenUsage, TranscriptEntry, MAX_AUTO_CONTINUES_ON_MAX_TOKENS,
+        MAX_RING_BYTES, MAX_RING_EVENTS,
     };
 
     struct TestDir(PathBuf);
@@ -3643,5 +3693,76 @@ mod tests {
             " subagent ".to_owned(),
         ]);
         assert_eq!(out, vec!["edit", "read", "subagent"]);
+    }
+
+    #[test]
+    fn hydrate_ring_populates_snapshot_and_enforces_bounds() {
+        let session_id = SessionId(Uuid::new_v4());
+        let mut state = SharedState::new(
+            session_id,
+            "cmd".to_owned(),
+            "/tmp".to_owned(),
+            10,
+            Vec::new(),
+        );
+        let mut entries = Vec::new();
+        for seq in 1..=(MAX_RING_EVENTS as u64 + 5) {
+            entries.push(TranscriptEntry {
+                seq,
+                ts_ms: seq * 100,
+                kind: "user_message".to_owned(),
+                payload: json!({ "content": { "type": "text", "text": format!("e-{seq}") } }),
+            });
+        }
+        state.hydrate_ring(entries);
+        let snap = state.snapshot(Vec::new());
+        assert_eq!(snap.recent_events.len(), MAX_RING_EVENTS);
+        assert_eq!(snap.recent_events.first().map(|e| e.seq), Some(6));
+        assert_eq!(
+            snap.recent_events.last().map(|e| e.seq),
+            Some(MAX_RING_EVENTS as u64 + 5)
+        );
+        assert_eq!(snap.last_seq, MAX_RING_EVENTS as u64 + 5);
+        assert_eq!(state.next_seq, MAX_RING_EVENTS as u64 + 6);
+        assert!(state.ring_bytes <= MAX_RING_BYTES);
+
+        let mut byte_state = SharedState::new(
+            session_id,
+            "cmd".to_owned(),
+            "/tmp".to_owned(),
+            0,
+            Vec::new(),
+        );
+        let big_text = "x".repeat(MAX_RING_BYTES / 2);
+        byte_state.hydrate_ring(vec![
+            TranscriptEntry {
+                seq: 1,
+                ts_ms: 1,
+                kind: "user_message".to_owned(),
+                payload: json!({ "content": { "type": "text", "text": big_text } }),
+            },
+            TranscriptEntry {
+                seq: 2,
+                ts_ms: 2,
+                kind: "user_message".to_owned(),
+                payload: json!({ "content": { "type": "text", "text": big_text } }),
+            },
+            TranscriptEntry {
+                seq: 3,
+                ts_ms: 3,
+                kind: "user_message".to_owned(),
+                payload: json!({ "content": { "type": "text", "text": big_text } }),
+            },
+        ]);
+        assert!(byte_state.ring_bytes <= MAX_RING_BYTES);
+        assert_eq!(byte_state.ring.len(), 1);
+        assert_eq!(
+            byte_state
+                .snapshot(Vec::new())
+                .recent_events
+                .first()
+                .map(|e| e.seq),
+            Some(3)
+        );
     }
 }

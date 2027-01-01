@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -295,6 +295,48 @@ pub fn read_transcript_page(
     })
 }
 
+pub fn read_transcript_tail(
+    dir: &Path,
+    session_id: SessionId,
+    max_events: usize,
+) -> io::Result<Vec<TranscriptEntry>> {
+    if max_events == 0 {
+        return Ok(Vec::new());
+    }
+    let path = transcript_path(dir, session_id);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(err),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "transcript file must not be a symlink",
+        ));
+    }
+    let file = File::open(&path)?;
+    let mut reader = BufReader::new(file.take(MAX_TRANSCRIPT_BYTES.saturating_add(1)));
+    let mut buf = VecDeque::with_capacity(max_events.min(512));
+    let mut raw_line = Vec::new();
+    loop {
+        raw_line.clear();
+        let bytes_read = reader.read_until(b'\n', &mut raw_line)?;
+        if bytes_read == 0 {
+            break;
+        }
+        if let Ok(entry) = serde_json::from_slice::<TranscriptEntry>(&raw_line) {
+            if buf.len() == max_events {
+                buf.pop_front();
+            }
+            buf.push_back(entry);
+        }
+    }
+    Ok(buf.into_iter().collect())
+}
+
 pub fn delete_transcript(dir: &Path, session_id: SessionId) -> io::Result<()> {
     let path = transcript_path(dir, session_id);
     match fs::symlink_metadata(&path) {
@@ -469,4 +511,82 @@ pub fn sweep_orphan_transcripts(dir: &Path, keep_ids: &HashSet<SessionId>) -> io
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> io::Result<Self> {
+            let dir = std::env::temp_dir().join(format!(
+                "cockpit_transcript_tail_{}_{}",
+                label,
+                uuid::Uuid::new_v4()
+            ));
+            fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_entry(seq: u64, text: &str) -> TranscriptEntry {
+        TranscriptEntry {
+            seq,
+            ts_ms: seq.saturating_mul(10),
+            kind: "user_message".to_owned(),
+            payload: json!({ "content": { "type": "text", "text": text } }),
+        }
+    }
+
+    #[test]
+    fn read_transcript_tail_handles_missing_and_zero_limit() -> io::Result<()> {
+        let dir = TestDir::new("missing")?;
+        let sid = SessionId(uuid::Uuid::new_v4());
+        assert!(read_transcript_tail(&dir.0, sid, 10)?.is_empty());
+        assert!(read_transcript_tail(&dir.0, sid, 0)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn read_transcript_tail_returns_trailing_entries_and_skips_malformed_lines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TestDir::new("trailing")?;
+        let sid = SessionId(uuid::Uuid::new_v4());
+        let path = transcript_path(&dir.0, sid);
+        let mut bytes = Vec::new();
+        for seq in 1..=5 {
+            bytes.extend_from_slice(
+                serde_json::to_string(&make_entry(seq, &format!("msg-{seq}")))?.as_bytes(),
+            );
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(b"{not valid json\n");
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        bytes.extend_from_slice(serde_json::to_string(&make_entry(6, "msg-6"))?.as_bytes());
+        bytes.push(b'\n');
+        fs::write(&path, bytes)?;
+
+        let all = read_transcript_tail(&dir.0, sid, 10)?;
+        assert_eq!(
+            all.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+
+        let tail = read_transcript_tail(&dir.0, sid, 3)?;
+        assert_eq!(
+            tail.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![4, 5, 6]
+        );
+
+        assert!(read_transcript_tail(&dir.0, sid, 0)?.is_empty());
+        Ok(())
+    }
 }

@@ -1187,7 +1187,12 @@ export async function loadAcpSnapshot(sessionId, opts = {}) {
       ? snap.latest_plan
       : null;
     const recent = Array.isArray(snap.recent_events) ? snap.recent_events : [];
-    acpState.ringStartSeq = recent.length > 0 && typeof recent[0].seq === "number" ? recent[0].seq : null;
+    const snapLastSeq = typeof snap.last_seq === "number" ? snap.last_seq : 0;
+    acpState.ringStartSeq = recent.length > 0 && typeof recent[0].seq === "number"
+      ? recent[0].seq
+      : snapLastSeq > 0
+        ? snapLastSeq + 1
+        : null;
     acpState.hasMoreEarlier = Boolean(acpState.ringStartSeq !== null && acpState.ringStartSeq > 1);
     acpState.pendingPermissions = Array.isArray(snap.pending_permissions) ? snap.pending_permissions.slice() : [];
     acpState.slashCommands = Array.isArray(snap.available_commands) ? snap.available_commands.slice() : [];
