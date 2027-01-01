@@ -28,8 +28,10 @@ import {
   mergeSlashCommands,
   openSlashSheet,
   openUniversalResumeSheet,
+  renderMentionPopup,
   renderSlashPopup,
 } from "./acp-commands.js";
+import { ensureWorkspaceFileIndex, fuzzyScoreFile } from "./files.js";
 import {
   createToolBurstStrip,
   createTurnBlock,
@@ -50,6 +52,7 @@ import {
 const MAX_TIMELINE_ITEMS = 512;
 const MAX_CACHED_ACP_SESSIONS = 12;
 const MAX_PROMPT_IMAGES = 4;
+const MAX_MENTION_RESULTS = 25;
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 const acpSessionCache = new Map();
@@ -72,6 +75,10 @@ const acpState = {
   pendingPermissions: [],
   slashCommands: [],
   slashSelectedIdx: 0,
+  popupMode: null,
+  mentionMatches: [],
+  mentionRange: null,
+  mentionRequestSeq: 0,
   promptInFlight: false,
   latestPlan: null,
   ringStartSeq: null,
@@ -1321,6 +1328,7 @@ export function onAcpSessionChanged(sess, force = false) {
   closeEventStream();
   abortPendingSnapshot();
   cancelPendingTimelineRender();
+  hideSlashPopup();
   if (acpState.sessionId !== sess.id) {
     resetPromptHistoryCursor();
   }
@@ -1382,6 +1390,7 @@ export function deactivateAcpSession() {
   closeEventStream();
   abortPendingSnapshot();
   cancelPendingTimelineRender();
+  hideSlashPopup();
   resetPromptHistoryCursor();
   acpState.sessionId = null;
   acpState.snapshot = null;
@@ -1943,6 +1952,11 @@ async function loadAgentSessionById(targetId) {
 function hideSlashPopup() {
   const popup = getEl("acp-slash-popup");
   if (popup) popup.classList.remove("open");
+  acpState.popupMode = null;
+  acpState.mentionMatches = [];
+  acpState.mentionRange = null;
+  acpState.slashSelectedIdx = 0;
+  acpState.mentionRequestSeq += 1;
 }
 
 function executeSlashCommand(cmd) {
@@ -2023,24 +2037,164 @@ export function openAcpSlashSheet() {
   openSlashSheet(matches, executeSlashCommand);
 }
 
+function extractMentionToken(value, selectionStart, selectionEnd) {
+  if (typeof value !== "string" || selectionStart == null || selectionStart !== selectionEnd) {
+    return null;
+  }
+  let wordStart = selectionStart;
+  while (wordStart > 0 && !/\s/.test(value[wordStart - 1])) {
+    wordStart -= 1;
+  }
+  if (value[wordStart] !== "@") return null;
+  return {
+    start: wordStart,
+    end: selectionStart,
+    query: value.slice(wordStart + 1, selectionStart),
+  };
+}
+
+function getSlashMatches(query) {
+  return mergeSlashCommands(acpState.slashCommands, query, {
+    supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
+  });
+}
+
+function applyMentionSelection(filePath) {
+  const input = getEl("acp-composer-input");
+  const range = acpState.mentionRange;
+  if (!input || !filePath || !range) {
+    hideSlashPopup();
+    return;
+  }
+  const start = Math.max(0, Math.min(range.start, input.value.length));
+  const end = Math.max(start, Math.min(range.end, input.value.length));
+  const token = `@${filePath} `;
+  input.value = input.value.slice(0, start) + token + input.value.slice(end);
+  hideSlashPopup();
+  input.focus();
+  input.setSelectionRange(start + token.length, start + token.length);
+  autoSizeComposer(input);
+}
+
+function renderActivePopupSelection() {
+  const input = getEl("acp-composer-input");
+  const popup = getEl("acp-slash-popup");
+  if (!input || !popup) return;
+  if (acpState.popupMode === "mention") {
+    const matches = acpState.mentionMatches;
+    if (matches.length === 0) {
+      hideSlashPopup();
+      return;
+    }
+    if (acpState.slashSelectedIdx >= matches.length) acpState.slashSelectedIdx = 0;
+    renderMentionPopup(popup, matches, acpState.slashSelectedIdx, applyMentionSelection);
+    return;
+  }
+  if (acpState.popupMode === "slash") {
+    const matches = getSlashMatches(input.value.slice(1));
+    if (matches.length === 0) {
+      hideSlashPopup();
+      return;
+    }
+    if (acpState.slashSelectedIdx >= matches.length) acpState.slashSelectedIdx = 0;
+    renderSlashPopup(popup, matches, acpState.slashSelectedIdx, executeSlashCommand);
+  }
+}
+
+function getActivePopupCount() {
+  if (acpState.popupMode === "mention") return acpState.mentionMatches.length;
+  const input = getEl("acp-composer-input");
+  if (acpState.popupMode === "slash" && input) return getSlashMatches(input.value.slice(1)).length;
+  return 0;
+}
+
+function stepActivePopup(delta) {
+  const len = Math.max(1, getActivePopupCount());
+  acpState.slashSelectedIdx = (acpState.slashSelectedIdx + delta + len) % len;
+  renderActivePopupSelection();
+}
+
+function acceptActivePopupSelection() {
+  const input = getEl("acp-composer-input");
+  if (acpState.popupMode === "mention") {
+    const filePath = acpState.mentionMatches[acpState.slashSelectedIdx];
+    const range = acpState.mentionRange;
+    const liveToken = input ? extractMentionToken(input.value, input.selectionStart, input.selectionEnd) : null;
+    if (!filePath || !range || !liveToken || liveToken.start !== range.start || liveToken.end !== range.end) {
+      hideSlashPopup();
+      return;
+    }
+    applyMentionSelection(filePath);
+    return;
+  }
+  if (acpState.popupMode === "slash" && input) {
+    const matches = getSlashMatches(input.value.slice(1));
+    if (matches[acpState.slashSelectedIdx]) {
+      executeSlashCommand(matches[acpState.slashSelectedIdx]);
+    }
+  }
+}
+
+async function updateMentionPopup(input, token) {
+  const wsId = activeAcpSession()?.workspace_id || store.selectedWorkspaceId || null;
+  if (!wsId) {
+    hideSlashPopup();
+    return;
+  }
+  hideSlashPopup();
+  const reqSeq = acpState.mentionRequestSeq;
+  const sid = acpState.sessionId;
+  const files = await ensureWorkspaceFileIndex(wsId);
+  const activeWsId = activeAcpSession()?.workspace_id || store.selectedWorkspaceId || null;
+  if (reqSeq !== acpState.mentionRequestSeq || sid !== acpState.sessionId || activeWsId !== wsId) return;
+  const liveToken = extractMentionToken(input.value, input.selectionStart, input.selectionEnd);
+  if (!liveToken || liveToken.start !== token.start || liveToken.query !== token.query) return;
+  const list = Array.isArray(files) ? files : [];
+  let matches;
+  if (liveToken.query === "") {
+    matches = list.slice(0, MAX_MENTION_RESULTS);
+  } else {
+    matches = list
+      .map((path) => ({ path, score: fuzzyScoreFile(liveToken.query, path) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path))
+      .slice(0, MAX_MENTION_RESULTS)
+      .map((entry) => entry.path);
+  }
+  if (matches.length === 0) {
+    hideSlashPopup();
+    return;
+  }
+  acpState.popupMode = "mention";
+  acpState.mentionMatches = matches;
+  acpState.mentionRange = { start: liveToken.start, end: liveToken.end };
+  renderActivePopupSelection();
+}
+
 function updateSlashPopup() {
   const input = getEl("acp-composer-input");
   const popup = getEl("acp-slash-popup");
   if (!input || !popup) return;
   const val = input.value;
-  if (!val.startsWith("/") || val.includes(" ") || val.includes("\n")) {
-    hideSlashPopup();
+  if (val.startsWith("/") && !val.includes(" ") && !val.includes("\n")) {
+    acpState.mentionRequestSeq += 1;
+    acpState.popupMode = "slash";
+    acpState.mentionMatches = [];
+    acpState.mentionRange = null;
+    const matches = getSlashMatches(val.slice(1));
+    if (matches.length === 0) {
+      hideSlashPopup();
+      return;
+    }
+    renderActivePopupSelection();
     return;
   }
-  const matches = mergeSlashCommands(acpState.slashCommands, val.slice(1), {
-    supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-  });
-  if (matches.length === 0) {
-    hideSlashPopup();
+  const mentionToken = extractMentionToken(val, input.selectionStart, input.selectionEnd);
+  if (mentionToken) {
+    updateMentionPopup(input, mentionToken);
     return;
   }
-  if (acpState.slashSelectedIdx >= matches.length) acpState.slashSelectedIdx = 0;
-  renderSlashPopup(popup, matches, acpState.slashSelectedIdx, executeSlashCommand);
+  hideSlashPopup();
 }
 
 export function insertPathIntoAcpComposer(relPath) {
@@ -2065,23 +2219,26 @@ export function initAcpComposerBindings() {
     acpState.slashSelectedIdx = 0;
     updateSlashPopup();
   });
+  input.addEventListener("click", () => {
+    updateSlashPopup();
+  });
+  input.addEventListener("keyup", (ev) => {
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight" || ev.key === "Home" || ev.key === "End") {
+      updateSlashPopup();
+    }
+  });
   input.addEventListener("keydown", (ev) => {
     const popup = getEl("acp-slash-popup");
     const popupOpen = popup && popup.classList.contains("open");
     if (popupOpen) {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
-        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-      });
       if (ev.key === "ArrowDown") {
         ev.preventDefault();
-        acpState.slashSelectedIdx = (acpState.slashSelectedIdx + 1) % Math.max(1, matches.length);
-        updateSlashPopup();
+        stepActivePopup(1);
         return;
       }
       if (ev.key === "ArrowUp") {
         ev.preventDefault();
-        acpState.slashSelectedIdx = (acpState.slashSelectedIdx - 1 + Math.max(1, matches.length)) % Math.max(1, matches.length);
-        updateSlashPopup();
+        stepActivePopup(-1);
         return;
       }
       if (ev.key === "Escape") {
@@ -2089,9 +2246,9 @@ export function initAcpComposerBindings() {
         hideSlashPopup();
         return;
       }
-      if ((ev.key === "Tab" || ev.key === "Enter") && matches[acpState.slashSelectedIdx]) {
+      if ((ev.key === "Tab" || ev.key === "Enter") && getActivePopupCount() > 0) {
         ev.preventDefault();
-        executeSlashCommand(matches[acpState.slashSelectedIdx]);
+        acceptActivePopupSelection();
         return;
       }
     }
@@ -2107,21 +2264,11 @@ export function initAcpComposerBindings() {
       return Boolean(popup && popup.classList.contains("open"));
     },
     stepSlashPopup: (delta) => {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
-        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-      });
-      const len = Math.max(1, matches.length);
-      acpState.slashSelectedIdx = (acpState.slashSelectedIdx + delta + len) % len;
-      updateSlashPopup();
+      stepActivePopup(delta);
     },
     hideSlashPopup,
     acceptSlashPopup: () => {
-      const matches = mergeSlashCommands(acpState.slashCommands, input.value.slice(1), {
-        supportsFork: Boolean(acpState.snapshot && acpState.snapshot.supports_fork_session),
-      });
-      if (matches[acpState.slashSelectedIdx]) {
-        executeSlashCommand(matches[acpState.slashSelectedIdx]);
-      }
+      acceptActivePopupSelection();
     },
     isTurnActive: isAcpTurnActive,
     cancelTurn: cancelAcpPrompt,

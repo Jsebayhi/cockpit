@@ -196,23 +196,27 @@ function handleActionKey(key, input, callbacks) {
   if (key === "left") {
     const { head } = getCursorEndpoints(input);
     moveCursor(input, head - 1);
+    if (typeof callbacks.syncSlashPopup === "function") callbacks.syncSlashPopup();
     return;
   }
   if (key === "right") {
     const { head } = getCursorEndpoints(input);
     moveCursor(input, head + 1);
+    if (typeof callbacks.syncSlashPopup === "function") callbacks.syncSlashPopup();
     return;
   }
   if (key === "home") {
     const { head } = getCursorEndpoints(input);
     const { lineStart } = findLineBounds(input.value, head);
     moveCursor(input, lineStart);
+    if (typeof callbacks.syncSlashPopup === "function") callbacks.syncSlashPopup();
     return;
   }
   if (key === "end") {
     const { head } = getCursorEndpoints(input);
     const { lineEnd } = findLineBounds(input.value, head);
     moveCursor(input, lineEnd);
+    if (typeof callbacks.syncSlashPopup === "function") callbacks.syncSlashPopup();
     return;
   }
   if (key === "undo") {

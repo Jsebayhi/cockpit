@@ -67,6 +67,34 @@ export function renderSlashPopup(popup, matches, selectedIdx, onPick) {
   popup.classList.add("open");
 }
 
+export function renderMentionPopup(popup, matches, selectedIdx, onPick) {
+  if (!popup) return;
+  while (popup.firstChild) popup.removeChild(popup.firstChild);
+  if (!matches || matches.length === 0) {
+    popup.classList.remove("open");
+    return;
+  }
+  matches.forEach((filePath, idx) => {
+    const slashIdx = filePath.lastIndexOf("/");
+    const base = slashIdx >= 0 ? filePath.slice(slashIdx + 1) : filePath;
+    const dir = slashIdx >= 0 ? filePath.slice(0, slashIdx) : "";
+    const btn = el("button", `acp-slash-item${idx === selectedIdx ? " active" : ""}`);
+    btn.type = "button";
+    btn.title = filePath;
+    const left = el("span", "acp-slash-left");
+    left.appendChild(el("span", "acp-slash-name", base));
+    left.appendChild(el("span", "acp-slash-badge cockpit", "File"));
+    btn.appendChild(left);
+    btn.appendChild(el("span", "acp-slash-desc", dir));
+    btn.addEventListener("click", () => onPick(filePath));
+    popup.appendChild(btn);
+    if (idx === selectedIdx && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  });
+  popup.classList.add("open");
+}
+
 function clearSheetNode(node) {
   if (!node) return;
   while (node.firstChild) node.removeChild(node.firstChild);
