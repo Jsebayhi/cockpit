@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use base64::Engine as _;
+use cockpit_acp::PermissionOptionView;
 use cockpit_core::{AttentionState, SessionId};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use ring::agreement;
@@ -762,6 +763,115 @@ pub async fn dispatch_attention_push(
     let _ = send_json_to_all(&store, payload).await;
 }
 
+fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = 0;
+    for (idx, ch) in input.char_indices() {
+        let next = idx.saturating_add(ch.len_utf8());
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    input.get(..end).unwrap_or("").to_owned()
+}
+
+fn fit_body_to_limit(payload: &mut serde_json::Value, raw_body: &str) -> usize {
+    let encoded_len = serde_json::to_vec(payload).map_or(usize::MAX, |b| b.len());
+    if encoded_len <= MAX_PLAINTEXT_BYTES {
+        return encoded_len;
+    }
+    let mut budget = raw_body
+        .len()
+        .saturating_sub(encoded_len.saturating_sub(MAX_PLAINTEXT_BYTES));
+    loop {
+        let truncated = truncate_utf8_bytes(raw_body, budget);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("body".to_owned(), serde_json::Value::String(truncated));
+        }
+        let len = serde_json::to_vec(payload).map_or(usize::MAX, |b| b.len());
+        if len <= MAX_PLAINTEXT_BYTES || budget == 0 {
+            return len;
+        }
+        budget = budget.saturating_sub(len.saturating_sub(MAX_PLAINTEXT_BYTES).max(16));
+    }
+}
+
+pub fn build_permission_push_payload(
+    session_id: SessionId,
+    session_name: &str,
+    permission_id: Uuid,
+    title: Option<&str>,
+    options: &[PermissionOptionView],
+) -> serde_json::Value {
+    let safe_name = truncate_utf8_bytes(session_name, 120);
+    let notif_title = format!("✋ {safe_name} needs approval");
+    let raw_body = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Tool execution requires approval.");
+    let allow_option_id = options
+        .iter()
+        .find(|o| o.kind.as_deref() == Some("allow_once"))
+        .map(|o| o.option_id.as_str());
+    let deny_option_id = options
+        .iter()
+        .find(|o| o.kind.as_deref() == Some("reject_once"))
+        .map(|o| o.option_id.as_str());
+    let tag = format!("cockpit-perm-{}-{}", session_id.0, permission_id);
+
+    let mut payload = serde_json::json!({
+        "title": notif_title,
+        "body": raw_body,
+        "session_id": session_id,
+        "tag": tag,
+    });
+    if let (Some(allow_id), Some(deny_id)) = (allow_option_id, deny_option_id) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "permission".to_owned(),
+                serde_json::json!({
+                    "permission_id": permission_id,
+                    "allow_option_id": allow_id,
+                    "deny_option_id": deny_id,
+                }),
+            );
+        }
+    }
+
+    if fit_body_to_limit(&mut payload, raw_body) > MAX_PLAINTEXT_BYTES {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.remove("permission");
+            obj.insert(
+                "body".to_owned(),
+                serde_json::Value::String(raw_body.to_owned()),
+            );
+        }
+        let _ = fit_body_to_limit(&mut payload, raw_body);
+    }
+    payload
+}
+
+pub async fn dispatch_permission_push(
+    store: Arc<Mutex<PushStore>>,
+    session_id: SessionId,
+    session_name: String,
+    permission_id: Uuid,
+    title: Option<String>,
+    options: Vec<PermissionOptionView>,
+) {
+    let payload = build_permission_push_payload(
+        session_id,
+        &session_name,
+        permission_id,
+        title.as_deref(),
+        &options,
+    );
+    let _ = send_json_to_all(&store, payload).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -801,6 +911,131 @@ mod tests {
 
         let too_big = vec![b'a'; MAX_PLAINTEXT_BYTES + 1];
         assert!(encrypt_aes128gcm(ua_pub.as_ref(), &auth, &too_big).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn permission_push_payload_selects_allow_once_and_reject_once_only() {
+        let sid = SessionId::new();
+        let pid = Uuid::new_v4();
+        let options = vec![
+            PermissionOptionView {
+                option_id: "always".to_owned(),
+                name: "Allow always".to_owned(),
+                kind: Some("allow_always".to_owned()),
+            },
+            PermissionOptionView {
+                option_id: "once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: Some("allow_once".to_owned()),
+            },
+            PermissionOptionView {
+                option_id: "deny".to_owned(),
+                name: "Deny".to_owned(),
+                kind: Some("reject_once".to_owned()),
+            },
+        ];
+        let payload =
+            build_permission_push_payload(sid, "worker", pid, Some("Run cargo test"), &options);
+        assert_eq!(
+            payload.get("tag").and_then(serde_json::Value::as_str),
+            Some(format!("cockpit-perm-{}-{}", sid.0, pid).as_str())
+        );
+        let perm = payload.get("permission");
+        assert!(perm.is_some());
+        assert_eq!(
+            perm.and_then(|p| p.get("allow_option_id"))
+                .and_then(serde_json::Value::as_str),
+            Some("once")
+        );
+        assert_eq!(
+            perm.and_then(|p| p.get("deny_option_id"))
+                .and_then(serde_json::Value::as_str),
+            Some("deny")
+        );
+
+        let always_only = vec![
+            PermissionOptionView {
+                option_id: "always".to_owned(),
+                name: "Allow always".to_owned(),
+                kind: Some("allow_always".to_owned()),
+            },
+            PermissionOptionView {
+                option_id: "deny".to_owned(),
+                name: "Deny".to_owned(),
+                kind: Some("reject_once".to_owned()),
+            },
+        ];
+        let omitted_always =
+            build_permission_push_payload(sid, "worker", pid, Some("Run"), &always_only);
+        assert!(omitted_always.get("permission").is_none());
+
+        let missing_deny = vec![PermissionOptionView {
+            option_id: "once".to_owned(),
+            name: "Allow once".to_owned(),
+            kind: Some("allow_once".to_owned()),
+        }];
+        let omitted_deny =
+            build_permission_push_payload(sid, "worker", pid, Some("Run"), &missing_deny);
+        assert!(omitted_deny.get("permission").is_none());
+    }
+
+    #[test]
+    fn permission_push_payload_truncates_utf8_within_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sid = SessionId::new();
+        let pid = Uuid::new_v4();
+        let long_body = "é🚀".repeat(2000);
+        let options = vec![
+            PermissionOptionView {
+                option_id: "once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: Some("allow_once".to_owned()),
+            },
+            PermissionOptionView {
+                option_id: "deny".to_owned(),
+                name: "Deny".to_owned(),
+                kind: Some("reject_once".to_owned()),
+            },
+        ];
+        let payload = build_permission_push_payload(sid, "worker", pid, Some(&long_body), &options);
+        let encoded = serde_json::to_vec(&payload)?;
+        assert!(encoded.len() <= MAX_PLAINTEXT_BYTES);
+        assert!(payload
+            .get("body")
+            .is_some_and(serde_json::Value::is_string));
+
+        let huge_options = vec![
+            PermissionOptionView {
+                option_id: "a".repeat(3000),
+                name: "Allow once".to_owned(),
+                kind: Some("allow_once".to_owned()),
+            },
+            PermissionOptionView {
+                option_id: "d".repeat(3000),
+                name: "Deny".to_owned(),
+                kind: Some("reject_once".to_owned()),
+            },
+        ];
+        let fallback_payload =
+            build_permission_push_payload(sid, &"é".repeat(100), pid, Some("   "), &huge_options);
+        let fallback_encoded = serde_json::to_vec(&fallback_payload)?;
+        assert!(fallback_encoded.len() <= MAX_PLAINTEXT_BYTES);
+        assert!(fallback_payload.get("permission").is_none());
+        assert_eq!(
+            fallback_payload
+                .get("body")
+                .and_then(serde_json::Value::as_str),
+            Some("Tool execution requires approval.")
+        );
+
+        let none_title_payload = build_permission_push_payload(sid, "worker", pid, None, &options);
+        assert_eq!(
+            none_title_payload
+                .get("body")
+                .and_then(serde_json::Value::as_str),
+            Some("Tool execution requires approval.")
+        );
         Ok(())
     }
 

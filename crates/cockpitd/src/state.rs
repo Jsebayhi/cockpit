@@ -399,6 +399,31 @@ impl AppState {
                                     AttentionState::NeedsInput,
                                 )
                                 .await;
+                            if should_notify {
+                                if let Some(handle) = worker_app.acp.get(session_id).await {
+                                    if let Some(perm) = handle
+                                        .snapshot()
+                                        .await
+                                        .pending_permissions
+                                        .into_iter()
+                                        .find(|p| p.id == permission_id)
+                                    {
+                                        let push_store = Arc::clone(&worker_app.push);
+                                        let options = perm.options;
+                                        tokio::spawn(async move {
+                                            crate::push::dispatch_permission_push(
+                                                push_store,
+                                                session_id,
+                                                name,
+                                                permission_id,
+                                                Some(title),
+                                                options,
+                                            )
+                                            .await;
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
